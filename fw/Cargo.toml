@@ -1,0 +1,25 @@
+[package]
+name = "kinda-fw"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# All esp-rs crates come from one esp-hal `main` commit: the S31 drivers we need
+# (LCD_CAM, RMT, SDMMC, PSRAM) are not in a release yet. Bump all of them together.
+[dependencies]
+esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "unstable", "log-04"] }
+esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "embassy", "log-04"] }
+esp-bootloader-esp-idf = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31"] }
+esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "panic-handler", "log-04"] }
+esp-log = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "log-04"] }
+embassy-executor = "0.10"
+embassy-time = "0.5"
+log = "0.4"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+debug = true
+lto = "fat"
+codegen-units = 1
