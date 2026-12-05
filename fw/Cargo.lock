@@ -1136,7 +1136,15 @@ dependencies = [
  "esp-log",
  "esp-rtos",
  "esp32s31",
+ "kinda-ui",
  "log",
+]
+
+[[package]]
+name = "kinda-ui"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
 ]
 
 [[package]]

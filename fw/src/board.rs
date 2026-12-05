@@ -7,6 +7,7 @@ use esp_hal::{
     Blocking,
     i2c::master::{Error as I2cError, I2c},
 };
+use kinda_ui::Key;
 
 pub const EXPANDER: u8 = 0x20;
 pub const TOUCH: u8 = 0x38;
@@ -124,24 +125,17 @@ pub struct Contact {
     pub y: u16,
 }
 
-/// Bezel keys under the glass, decoded from touch reports below the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bezel {
-    Home,
-    Prev,
-    Next,
-}
-
 impl Contact {
-    pub fn bezel(self) -> Option<Bezel> {
+    /// The bezel key under the glass, for touch reports below the panel.
+    pub fn bezel_key(self) -> Option<Key> {
         if self.y < 1300 {
             return None;
         }
         // Vendor coordinates: HOME x≈100, PREV x≈200, NEXT x≈300.
         Some(match self.x {
-            0..150 => Bezel::Home,
-            150..250 => Bezel::Prev,
-            _ => Bezel::Next,
+            0..150 => Key::Home,
+            150..250 => Key::Prev,
+            _ => Key::Next,
         })
     }
 }

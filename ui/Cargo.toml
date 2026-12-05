@@ -1,0 +1,9 @@
+[package]
+name = "kinda-ui"
+description = "Kinda's user interface, shared by the firmware and the desktop emulator."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+embedded-graphics.workspace = true

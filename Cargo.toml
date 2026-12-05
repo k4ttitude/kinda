@@ -1,0 +1,14 @@
+# Host-side crates. The firmware in `fw/` is its own workspace: it builds for
+# the RISC-V target through `fw/.cargo/config.toml`.
+[workspace]
+resolver = "3"
+members = ["ui", "sim"]
+exclude = ["fw"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+embedded-graphics = "0.8"

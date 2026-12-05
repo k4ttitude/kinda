@@ -8,7 +8,6 @@ extern crate alloc;
 mod board;
 mod epd;
 mod image;
-mod input_screen;
 mod tps;
 
 use embassy_executor::Spawner;
@@ -24,9 +23,10 @@ use esp_hal::{
 };
 
 use board::{Bus, Expander};
+use embedded_graphics::prelude::Point;
 use epd::Epd;
 use image::Mono;
-use input_screen::Inputs;
+use kinda_ui::{Inputs, Key, test_screen};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -108,11 +108,11 @@ async fn main(_spawner: Spawner) {
     let mut panel = Epd::new(dpi, ckv, frame, spv, xoe, mode);
 
     let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
-    let mut inputs = Inputs::default();
-    input_screen::draw(&mut screen.next, &inputs);
+    let inputs = Inputs::default();
+    let Ok(()) = test_screen::draw(&mut screen.next, &inputs);
     screen.update(&mut panel, &mut bus, &mut expander, Refresh::Full).await;
 
-    input_test(&mut screen, &mut panel, &mut bus, &mut expander, &boot_key, &mut inputs).await
+    input_test(&mut screen, &mut panel, &mut bus, &mut expander, &boot_key, inputs).await
 }
 
 /// Logs every I²C address that answers, then the chip ids.
@@ -168,38 +168,58 @@ impl Screen {
     }
 }
 
-/// Redraws the input screen on every key change and touch. Holding POWER for
-/// 2 s cuts power.
+/// Reads every input into the UI's terms. A part whose read fails keeps its
+/// value from `last`.
+fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &Inputs) -> Inputs {
+    let mut now = *last;
+    match expander.pressed_keys(bus) {
+        Ok(keys) => {
+            now.set_pressed(Key::VolumeUp, keys & board::VOLUME_UP != 0);
+            now.set_pressed(Key::VolumeDown, keys & board::VOLUME_DOWN != 0);
+            now.set_pressed(Key::Power, keys & board::POWER_KEY != 0);
+        }
+        Err(e) => log::warn!("key read failed: {e:?}"),
+    }
+    now.set_pressed(Key::Boot, boot_key.is_low());
+    match board::touch_read(bus) {
+        Ok(contact) => {
+            let bezel = contact.and_then(board::Contact::bezel_key);
+            for key in [Key::Home, Key::Prev, Key::Next] {
+                now.set_pressed(key, bezel == Some(key));
+            }
+            // Off the bezel, raw touch coordinates are screen pixels.
+            now.touch = contact
+                .filter(|c| c.bezel_key().is_none())
+                .map(|c| Point::new(i32::from(c.x), i32::from(c.y)));
+        }
+        Err(e) => log::warn!("touch read failed: {e:?}"),
+    }
+    now
+}
+
+/// Redraws the test screen on every input change. Holding POWER for 2 s cuts
+/// power.
 async fn input_test(
     screen: &mut Screen,
     panel: &mut Epd<'_>,
     bus: &mut Bus,
     expander: &mut Expander,
     boot_key: &Input<'_>,
-    inputs: &mut Inputs,
+    mut inputs: Inputs,
 ) -> ! {
     let mut power_down_since: Option<Instant> = None;
     loop {
-        let mut now = *inputs;
-        if let Ok(keys) = expander.pressed_keys(bus) {
-            now.keys = keys;
-        }
-        now.boot = boot_key.is_low();
-        match board::touch_read(bus) {
-            Ok(touch) => now.touch = touch,
-            Err(e) => log::warn!("touch read failed: {e:?}"),
-        }
-
-        if now != *inputs {
+        let now = read_inputs(bus, expander, boot_key, &inputs);
+        if now != inputs {
             log::info!("inputs: {now:?}");
-            *inputs = now;
-            input_screen::draw(&mut screen.next, inputs);
+            inputs = now;
+            let Ok(()) = test_screen::draw(&mut screen.next, &inputs);
             let started = Instant::now();
             screen.update(panel, bus, expander, Refresh::Partial).await;
             log::info!("screen updated in {} ms", started.elapsed().as_millis());
         }
 
-        if inputs.keys & board::POWER_KEY != 0 {
+        if inputs.is_pressed(Key::Power) {
             let since = *power_down_since.get_or_insert_with(Instant::now);
             if since.elapsed() > Duration::from_secs(2) {
                 log::info!("power off");

@@ -1,0 +1,12 @@
+[package]
+name = "kinda-sim"
+description = "Desktop emulator: runs kinda-ui in an SDL2 window, keyboard for keys and mouse for touch."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kinda-ui = { path = "../ui" }
+embedded-graphics.workspace = true
+# pkg-config finds the system SDL2 (Homebrew on macOS, the distro package on Linux).
+sdl2 = { version = "0.38", features = ["use-pkgconfig"] }

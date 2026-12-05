@@ -15,6 +15,10 @@ use crate::epd::{self, DARKEN, FRAME_BYTES, GATE_ROWS, LIGHTEN, NOOP, ROW_PIXELS
 pub const WIDTH: u32 = GATE_ROWS as u32;
 /// Portrait height: the pixels of one gate row.
 pub const HEIGHT: u32 = ROW_PIXELS as u32;
+const _: () = assert!(
+    WIDTH == kinda_ui::SCREEN_SIZE.width && HEIGHT == kinda_ui::SCREEN_SIZE.height,
+    "the image must match the UI's screen size"
+);
 /// Bytes of one gate row here, at 1 bit per pixel.
 const MONO_ROW_BYTES: usize = ROW_PIXELS / 8;
 /// Size of the image buffer.

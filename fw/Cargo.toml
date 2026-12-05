@@ -18,6 +18,7 @@ embassy-time = "0.5"
 log = "0.4"
 critical-section = "1"
 embedded-graphics = "0.8"
+kinda-ui = { path = "../ui" }
 # Raw LCD_CAM registers that esp-hal's Dpi does not set. Same version esp-hal uses.
 esp32s31 = "=0.4.0"
 
