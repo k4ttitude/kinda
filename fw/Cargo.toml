@@ -15,6 +15,9 @@ esp-log = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a
 embassy-executor = "0.10"
 embassy-time = "0.5"
 log = "0.4"
+critical-section = "1"
+# Raw LCD_CAM registers that esp-hal's Dpi does not set. Same version esp-hal uses.
+esp32s31 = "=0.4.0"
 
 [profile.dev]
 opt-level = "s"

@@ -1087,6 +1087,7 @@ dependencies = [
 name = "kinda-fw"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "embassy-executor",
  "embassy-time",
  "esp-backtrace",
@@ -1094,6 +1095,7 @@ dependencies = [
  "esp-hal",
  "esp-log",
  "esp-rtos",
+ "esp32s31",
  "log",
 ]
 

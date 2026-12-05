@@ -4,13 +4,18 @@
 #![no_main]
 
 mod board;
+mod epd;
+mod tps;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_hal::{
-    gpio::{Input, InputConfig, Pull},
+    dma_loop_buffer,
+    gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{Config as I2cConfig, I2c},
+    lcd_cam::{LcdCam, lcd::dpi::Dpi},
+    rmt::{Rmt, RmtConfig, TxConfig},
     time::Rate,
     timer::timg::TimerGroup,
 };
@@ -55,11 +60,77 @@ async fn main(_spawner: Spawner) {
 
     let boot_key = Input::new(peripherals.GPIO61, InputConfig::default().with_pull(Pull::Up));
 
+    // Panel control lines in the vendor's idle state: gate driver off (XOE, MODE
+    // low), SPV high, border bias low. They must stay so while the rails come up.
+    let xoe = Output::new(peripherals.GPIO18, Level::Low, OutputConfig::default());
+    let mode = Output::new(peripherals.GPIO19, Level::Low, OutputConfig::default());
+    let spv = Output::new(peripherals.GPIO35, Level::High, OutputConfig::default());
+    let _border = Output::new(peripherals.GPIO37, Level::Low, OutputConfig::default());
+
+    let rmt = Rmt::new(peripherals.RMT, RmtConfig::default().with_frequency(Rate::from_mhz(80))).unwrap();
+    let lcd_cam = LcdCam::new(peripherals.LCD_CAM);
+    let dpi = Dpi::new(lcd_cam.lcd, peripherals.DMA_AXI_CH0, epd::dpi_config())
+        .unwrap()
+        .with_pclk(peripherals.GPIO16)
+        .with_hsync(peripherals.GPIO17)
+        .with_de(peripherals.GPIO4)
+        .with_data0(peripherals.GPIO8)
+        .with_data1(peripherals.GPIO9)
+        .with_data2(peripherals.GPIO10)
+        .with_data3(peripherals.GPIO11)
+        .with_data4(peripherals.GPIO12)
+        .with_data5(peripherals.GPIO13)
+        .with_data6(peripherals.GPIO14)
+        .with_data7(peripherals.GPIO15);
+    let ckv = rmt
+        .tx_channel(
+            peripherals.RMT_CH1,
+            TxConfig::default().with_tick_rate(Rate::from_mhz(10)).with_idle_level(Level::Low),
+        )
+        .unwrap()
+        .with_pin(peripherals.GPIO40);
+    let mut panel = epd::Epd::new(dpi, ckv, dma_loop_buffer!(epd::LINE_BYTES), spv, xoe, mode);
+
+    // Panel test: EPDiy's clear (3 cycles of 10 darken, 10 lighten, 3 no-op frames).
+    match tps::power_on(&mut bus, &mut expander).await {
+        Ok(revid) => {
+            log::info!("tps: power good, revid 0x{revid:02x}");
+            panel.output_on();
+            for cycle in 0..3 {
+                for (byte, frames) in [(epd::DARKEN, 10), (epd::LIGHTEN, 10), (epd::NOOP, 3)] {
+                    for f in 0..frames {
+                        let us = panel.frame(|row| row.fill(byte));
+                        if cycle == 0 && f == 0 {
+                            log::info!(
+                                "epd: frame 0x{byte:02x} took {us} us (expect ~11600), always_out/trans_buf {:?}",
+                                epd::vendor_lcd_bits_state()
+                            );
+                        }
+                    }
+                }
+            }
+            log::info!("epd: clear done");
+            // Shift test: darken the first and last eighth of every row. Rows land
+            // ~76 bytes late; a wrap-around (rotation) joins the two into one strip.
+            for _ in 0..10 {
+                panel.frame(|row| {
+                    let e = epd::LINE_BYTES / 8;
+                    row.fill(epd::NOOP);
+                    row[..e].fill(epd::DARKEN);
+                    row[epd::LINE_BYTES - e..].fill(epd::DARKEN);
+                });
+            }
+            panel.output_off();
+            log::info!("epd: shift test done");
+        }
+        Err(e) => log::error!("tps: power on failed: {e:?}"),
+    }
+    log::info!("tps: power off {:?}", tps::power_off(&mut bus, &mut expander).await);
+
     // Input test: log every key change and touch. Hold POWER 2 s to test power-off.
     let mut last_keys = 0u16;
     let mut last_boot = false;
     let mut last_touch = None;
-    let mut last_raw = [0u8; 13];
     let mut power_down_since: Option<Instant> = None;
     loop {
         if let Ok(keys) = expander.pressed_keys(&mut bus) {
@@ -90,13 +161,6 @@ async fn main(_spawner: Spawner) {
         if boot != last_boot {
             log::info!("BOOT key: {}", if boot { "down" } else { "up" });
             last_boot = boot;
-        }
-
-        // Debug: raw FT6336U registers 0x00..0x0C whenever they change.
-        let mut raw = [0u8; 13];
-        if bus.write_read(board::TOUCH, &[0x00], &mut raw).is_ok() && raw != last_raw {
-            log::info!("touch raw {raw:02x?}");
-            last_raw = raw;
         }
 
         match board::touch_read(&mut bus) {
@@ -130,4 +194,6 @@ fn scan(bus: &mut Bus, label: &str) {
     let mut two = [0u8; 2];
     log::info!("  expander cfg: {:?} {:02x?}", bus.write_read(board::EXPANDER, &[0x06], &mut two), two);
     log::info!("  touch id: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA3], &mut byte), byte);
+    // The vendor upgrades any touch firmware other than V04 at boot.
+    log::info!("  touch fw: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA6], &mut byte), byte);
 }
