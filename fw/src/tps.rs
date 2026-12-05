@@ -20,6 +20,8 @@ const REG_REVID: u8 = 0x10;
 /// The vendor's VCOM for this panel: -1.2 V.
 pub const VCOM_MV: u16 = 1200;
 
+// The fields only reach the log, through `Debug`.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum PowerError {
     I2c(Error),

@@ -5,13 +5,13 @@
 
 mod board;
 mod epd;
+mod image;
 mod tps;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_hal::{
-    dma_loop_buffer,
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{Config as I2cConfig, I2c},
     lcd_cam::{LcdCam, lcd::dpi::Dpi},
@@ -21,6 +21,14 @@ use esp_hal::{
 };
 
 use board::{Bus, Expander};
+use embedded_graphics::{
+    mono_font::{MonoTextStyle, ascii::FONT_10X20},
+    pixelcolor::BinaryColor,
+    prelude::*,
+    primitives::{PrimitiveStyle, Rectangle},
+    text::Text,
+};
+use static_cell::ConstStaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -89,39 +97,34 @@ async fn main(_spawner: Spawner) {
         )
         .unwrap()
         .with_pin(peripherals.GPIO40);
-    let mut panel = epd::Epd::new(dpi, ckv, dma_loop_buffer!(epd::LINE_BYTES), spv, xoe, mode);
+    let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).unwrap();
+    let mut panel = epd::Epd::new(dpi, ckv, frame, spv, xoe, mode);
 
-    // Panel test: EPDiy's clear (3 cycles of 10 darken, 10 lighten, 3 no-op frames).
+    static MONO: ConstStaticCell<[u8; image::BYTES]> = ConstStaticCell::new([0; image::BYTES]);
+    let mut mono = image::Mono::new(MONO.take());
+    draw_test_screen(&mut mono);
+
     match tps::power_on(&mut bus, &mut expander).await {
         Ok(revid) => {
             log::info!("tps: power good, revid 0x{revid:02x}");
             panel.output_on();
-            for cycle in 0..3 {
+            // EPDiy's clear: 3 cycles of 10 darken, 10 lighten, 3 no-op frames.
+            for _ in 0..3 {
                 for (byte, frames) in [(epd::DARKEN, 10), (epd::LIGHTEN, 10), (epd::NOOP, 3)] {
-                    for f in 0..frames {
-                        let us = panel.frame(|row| row.fill(byte));
-                        if cycle == 0 && f == 0 {
-                            log::info!(
-                                "epd: frame 0x{byte:02x} took {us} us (expect ~11600), always_out/trans_buf {:?}",
-                                epd::vendor_lcd_bits_state()
-                            );
-                        }
+                    panel.prepare(|f| f.fill(byte));
+                    for _ in 0..frames {
+                        panel.scan();
                     }
                 }
             }
-            log::info!("epd: clear done");
-            // Shift test: darken the first and last eighth of every row. Rows land
-            // ~76 bytes late; a wrap-around (rotation) joins the two into one strip.
+            let started = Instant::now();
+            panel.prepare(|f| mono.darken_frame(f));
+            log::info!("epd: frame built in {} ms", started.elapsed().as_millis());
             for _ in 0..10 {
-                panel.frame(|row| {
-                    let e = epd::LINE_BYTES / 8;
-                    row.fill(epd::NOOP);
-                    row[..e].fill(epd::DARKEN);
-                    row[epd::LINE_BYTES - e..].fill(epd::DARKEN);
-                });
+                panel.scan();
             }
             panel.output_off();
-            log::info!("epd: shift test done");
+            log::info!("epd: test screen drawn");
         }
         Err(e) => log::error!("tps: power on failed: {e:?}"),
     }
@@ -196,4 +199,21 @@ fn scan(bus: &mut Bus, label: &str) {
     log::info!("  touch id: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA3], &mut byte), byte);
     // The vendor upgrades any touch firmware other than V04 at boot.
     log::info!("  touch fw: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA6], &mut byte), byte);
+}
+
+/// Border, a filled square in the top-left corner and two lines of text: shows
+/// orientation, mirroring and pixel order at a glance.
+fn draw_test_screen(img: &mut image::Mono) {
+    img.clear();
+    let black = BinaryColor::On;
+    let _ = Rectangle::new(Point::new(8, 8), Size::new(image::WIDTH - 16, image::HEIGHT - 16))
+        .into_styled(PrimitiveStyle::with_stroke(black, 4))
+        .draw(img);
+    let _ = Rectangle::new(Point::new(24, 24), Size::new(80, 80))
+        .into_styled(PrimitiveStyle::with_fill(black))
+        .draw(img);
+    let text = MonoTextStyle::new(&FONT_10X20, black);
+    let _ = Text::new("Kinda", Point::new(130, 60), text).draw(img);
+    let _ = Text::new("top left is the black square", Point::new(130, 90), text).draw(img);
+    let _ = Text::new("Rust on the ESP32-S31", Point::new(40, 600), text).draw(img);
 }

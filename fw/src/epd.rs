@@ -8,7 +8,7 @@
 use esp_hal::{
     Blocking,
     delay::Delay,
-    dma::DmaLoopBuf,
+    dma::DmaTxBuf,
     gpio::{Level, Output},
     lcd_cam::lcd::{
         ClockMode, Phase, Polarity,
@@ -21,6 +21,7 @@ use esp_hal::{
 pub const WIDTH: usize = 1216;
 pub const HEIGHT: usize = 684;
 pub const LINE_BYTES: usize = WIDTH / 4;
+pub const FRAME_BYTES: usize = HEIGHT * LINE_BYTES;
 
 pub const DARKEN: u8 = 0x55;
 pub const LIGHTEN: u8 = 0xAA;
@@ -55,8 +56,8 @@ pub fn dpi_config() -> Config {
 pub struct Epd<'d> {
     dpi: Option<Dpi<'d, Blocking>>,
     ckv: TxChannel<'d, Blocking>,
-    /// One row, repeated by the DMA for every row of the frame.
-    line: Option<DmaLoopBuf>,
+    /// The whole frame, row after row, as the DMA sends it.
+    buf: Option<DmaTxBuf>,
     spv: Output<'d>,
     xoe: Output<'d>,
     mode: Output<'d>,
@@ -66,12 +67,12 @@ impl<'d> Epd<'d> {
     pub fn new(
         dpi: Dpi<'d, Blocking>,
         ckv: TxChannel<'d, Blocking>,
-        line: DmaLoopBuf,
+        buf: DmaTxBuf,
         spv: Output<'d>,
         xoe: Output<'d>,
         mode: Output<'d>,
     ) -> Self {
-        Self { dpi: Some(dpi), ckv, line: Some(line), spv, xoe, mode }
+        Self { dpi: Some(dpi), ckv, buf: Some(buf), spv, xoe, mode }
     }
 
     /// Gate driver on: XOE and MODE high. Only with the TPS65185 rails up.
@@ -87,11 +88,14 @@ impl<'d> Epd<'d> {
         Delay::new().delay_micros(12);
     }
 
-    /// Scans one frame with every row the same: `fill` writes that row.
-    /// Returns the LCD frame time in µs.
-    pub fn frame(&mut self, fill: impl FnOnce(&mut [u8])) -> u64 {
-        let mut line = self.line.take().expect("line buffer");
-        fill(&mut line);
+    /// Lets `fill` write the next frame: `FRAME_BYTES`, one row after another.
+    pub fn prepare(&mut self, fill: impl FnOnce(&mut [u8])) {
+        fill(self.buf.as_mut().expect("frame buffer").as_mut_slice());
+    }
+
+    /// Scans the prepared frame once. Returns the LCD frame time in µs.
+    pub fn scan(&mut self) -> u64 {
+        let line = self.buf.take().expect("frame buffer");
         let dpi = self.dpi.take().expect("dpi");
         let delay = Delay::new();
 
@@ -113,8 +117,8 @@ impl<'d> Epd<'d> {
                 while !t.is_done() {}
                 let elapsed = started.elapsed().as_micros();
                 // `stop`, not `wait`: it also resets the DMA channel and the LCD FIFO.
-                // After `wait`, bytes the looping DMA had already fetched start the
-                // next frame and rotate every row (by 76 bytes, measured).
+                // After `wait`, bytes the DMA had already fetched start the next
+                // frame and rotate every row (by 76 bytes with a looping buffer).
                 let (dpi, line) = t.stop();
                 (dpi, line, elapsed)
             }
@@ -130,7 +134,7 @@ impl<'d> Epd<'d> {
             Err(e) => log::error!("epd: ckv {e:?}"),
         }
         self.dpi = Some(dpi);
-        self.line = Some(line);
+        self.buf = Some(line);
         elapsed
     }
 }
@@ -142,14 +146,4 @@ fn vendor_lcd_bits() {
     let lcd = unsafe { &*esp32s31::LCD_CAM::ptr() };
     lcd.lcd_user().modify(|_, w| w.lcd_always_out_en().set_bit());
     lcd.lcd_trans_buff_cfg().modify(|_, w| w.lcd_trans_buffer_ena().set_bit());
-}
-
-/// Reads back the vendor bits after `Dpi::send`, which resets the LCD.
-pub fn vendor_lcd_bits_state() -> (bool, bool) {
-    // SAFETY: read only.
-    let lcd = unsafe { &*esp32s31::LCD_CAM::ptr() };
-    (
-        lcd.lcd_user().read().lcd_always_out_en().bit(),
-        lcd.lcd_trans_buff_cfg().read().lcd_trans_buffer_ena().bit(),
-    )
 }
