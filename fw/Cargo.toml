@@ -12,12 +12,12 @@ esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1
 esp-bootloader-esp-idf = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31"] }
 esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "panic-handler", "log-04"] }
 esp-log = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "log-04"] }
+esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", default-features = false, features = ["esp32s31", "global-allocator"] }
 embassy-executor = "0.10"
 embassy-time = "0.5"
 log = "0.4"
 critical-section = "1"
 embedded-graphics = "0.8"
-static_cell = "2.1"
 # Raw LCD_CAM registers that esp-hal's Dpi does not set. Same version esp-hal uses.
 esp32s31 = "=0.4.0"
 

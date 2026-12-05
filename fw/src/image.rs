@@ -1,13 +1,15 @@
-//! A 1-bit portrait image (684×1216) that embedded-graphics draws on, and its
-//! conversion to panel frames.
+//! A 1-bit portrait image (684×1216) that embedded-graphics draws on, and the
+//! panel frame that turns one image into another.
 //!
 //! Panel layout: a gate row runs top to bottom in portrait, so portrait y is
 //! the pixel within a panel row and portrait x picks the gate row, counted
 //! from the right edge.
 
+use alloc::{boxed::Box, vec};
+
 use embedded_graphics::{pixelcolor::BinaryColor, prelude::*};
 
-use crate::epd::{self, DARKEN, FRAME_BYTES, GATE_ROWS, ROW_PIXELS};
+use crate::epd::{self, DARKEN, FRAME_BYTES, GATE_ROWS, LIGHTEN, NOOP, ROW_PIXELS};
 
 /// Portrait width: one pixel per gate row.
 pub const WIDTH: u32 = GATE_ROWS as u32;
@@ -16,16 +18,17 @@ pub const HEIGHT: u32 = ROW_PIXELS as u32;
 /// Bytes of one gate row here, at 1 bit per pixel.
 const MONO_ROW_BYTES: usize = ROW_PIXELS / 8;
 /// Size of the image buffer.
-pub const BYTES: usize = GATE_ROWS * MONO_ROW_BYTES;
+const BYTES: usize = GATE_ROWS * MONO_ROW_BYTES;
 
 /// One bit per pixel, 1 = black, in panel order (gate row, then pixel).
-pub struct Mono<'a> {
-    bits: &'a mut [u8; BYTES],
+pub struct Mono {
+    bits: Box<[u8; BYTES]>,
 }
 
-impl<'a> Mono<'a> {
-    /// Wraps a buffer of `BYTES`; it keeps whatever it holds.
-    pub fn new(bits: &'a mut [u8; BYTES]) -> Self {
+impl Mono {
+    /// A white image, on the heap (104 KB).
+    pub fn new() -> Self {
+        let bits = vec![0u8; BYTES].into_boxed_slice().try_into().expect("length is BYTES");
         Self { bits }
     }
 
@@ -34,50 +37,65 @@ impl<'a> Mono<'a> {
         self.bits.fill(0);
     }
 
-    /// Writes a panel frame that darkens every black pixel and leaves the rest.
-    pub fn darken_frame(&self, out: &mut [u8]) {
+    /// Makes this image a copy of `other`.
+    pub fn copy_from(&mut self, other: &Mono) {
+        self.bits.copy_from_slice(&other.bits[..]);
+    }
+
+    /// Writes a panel frame that turns `self` into `next`: it darkens pixels
+    /// that turn black, lightens pixels that turn white and leaves the rest.
+    pub fn update_frame(&self, next: &Mono, out: &mut [u8]) {
         assert_eq!(out.len(), FRAME_BYTES);
-        for (src, dst) in self.bits.chunks_exact(MONO_ROW_BYTES).zip(out.chunks_exact_mut(epd::ROW_BYTES)) {
-            for (byte, pair) in src.iter().zip(dst.chunks_exact_mut(2)) {
-                pair[0] = DARKEN_NIBBLE[usize::from(byte >> 4)];
-                pair[1] = DARKEN_NIBBLE[usize::from(byte & 0x0F)];
+        let rows = self.bits.chunks_exact(MONO_ROW_BYTES).zip(next.bits.chunks_exact(MONO_ROW_BYTES));
+        for ((old, new), dst) in rows.zip(out.chunks_exact_mut(epd::ROW_BYTES)) {
+            for ((&old, &new), pair) in old.iter().zip(new).zip(dst.chunks_exact_mut(2)) {
+                pair[0] = UPDATE[usize::from((old & 0xF0) | (new >> 4))];
+                pair[1] = UPDATE[usize::from((old << 4) | (new & 0x0F))];
             }
         }
     }
 }
 
-/// Four pixels (first in bit 3) to one panel byte (first pixel in bits 7:6):
-/// `01` (darken) for each black pixel, `00` for the rest.
-const DARKEN_NIBBLE: [u8; 16] = {
-    let mut t = [0u8; 16];
-    let mut n = 0;
-    while n < 16 {
-        let mut i = 0;
-        while i < 4 {
-            if n & (0b1000 >> i) != 0 {
-                t[n] |= (DARKEN & 0b11) << (6 - 2 * i);
-            }
-            i += 1;
+/// Four old pixels (high nibble) and the same four new pixels (low nibble),
+/// first pixel in each nibble's top bit, to one panel byte (first pixel in
+/// bits 7:6).
+const UPDATE: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut pixel = 0;
+        while pixel < 4 {
+            let old = index & (0x80 >> pixel) != 0;
+            let new = index & (0x08 >> pixel) != 0;
+            let action = match (old, new) {
+                (false, true) => DARKEN,
+                (true, false) => LIGHTEN,
+                _ => NOOP,
+            };
+            table[index] |= (action & 0b11) << (6 - 2 * pixel);
+            pixel += 1;
         }
-        n += 1;
+        index += 1;
     }
-    t
+    table
 };
 
 const _: () = assert!(
-    DARKEN_NIBBLE[0b0000] == 0x00
-        && DARKEN_NIBBLE[0b1111] == 0x55
-        && DARKEN_NIBBLE[0b1000] == 0x40
-        && DARKEN_NIBBLE[0b0001] == 0x01
+    UPDATE[0x00] == 0x00 // white stays white
+        && UPDATE[0xFF] == 0x00 // black stays black
+        && UPDATE[0x0F] == 0x55 // white to black: darken all four
+        && UPDATE[0xF0] == 0xAA // black to white: lighten all four
+        && UPDATE[0x08] == 0x40 // first pixel turns black
+        && UPDATE[0x10] == 0x02 // last pixel turns white
 );
 
-impl OriginDimensions for Mono<'_> {
+impl OriginDimensions for Mono {
     fn size(&self) -> Size {
         Size::new(WIDTH, HEIGHT)
     }
 }
 
-impl DrawTarget for Mono<'_> {
+impl DrawTarget for Mono {
     type Color = BinaryColor;
     type Error = core::convert::Infallible;
 

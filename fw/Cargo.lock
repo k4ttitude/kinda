@@ -1129,6 +1129,7 @@ dependencies = [
  "embassy-executor",
  "embassy-time",
  "embedded-graphics",
+ "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
@@ -1136,7 +1137,6 @@ dependencies = [
  "esp-rtos",
  "esp32s31",
  "log",
- "static_cell",
 ]
 
 [[package]]

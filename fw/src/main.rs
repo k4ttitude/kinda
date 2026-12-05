@@ -3,20 +3,16 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod board;
 mod epd;
 mod image;
+mod input_screen;
 mod tps;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_10X20},
-    pixelcolor::BinaryColor,
-    prelude::*,
-    primitives::{PrimitiveStyle, Rectangle},
-    text::Text,
-};
 use esp_backtrace as _;
 use esp_hal::{
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
@@ -26,12 +22,16 @@ use esp_hal::{
     time::Rate,
     timer::timg::TimerGroup,
 };
-use static_cell::ConstStaticCell;
 
 use board::{Bus, Expander};
 use epd::Epd;
+use image::Mono;
+use input_screen::Inputs;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+/// Frames per screen update. Enough to take a pixel fully black or white.
+const UPDATE_FRAMES: usize = 10;
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
@@ -42,6 +42,9 @@ async fn main(_spawner: Spawner) {
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
+
+    // The heap is the 16 MB PSRAM; it holds the screen images.
+    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
 
     log::info!("Kinda booted");
 
@@ -104,12 +107,12 @@ async fn main(_spawner: Spawner) {
     let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).expect("frame DMA buffer");
     let mut panel = Epd::new(dpi, ckv, frame, spv, xoe, mode);
 
-    static MONO: ConstStaticCell<[u8; image::BYTES]> = ConstStaticCell::new([0; image::BYTES]);
-    let mut mono = image::Mono::new(MONO.take());
-    draw_test_screen(&mut mono);
-    show(&mut panel, &mono, &mut bus, &mut expander).await;
+    let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
+    let mut inputs = Inputs::default();
+    input_screen::draw(&mut screen.next, &inputs);
+    screen.update(&mut panel, &mut bus, &mut expander, Refresh::Full).await;
 
-    input_test(&mut bus, &mut expander, &boot_key).await
+    input_test(&mut screen, &mut panel, &mut bus, &mut expander, &boot_key, &mut inputs).await
 }
 
 /// Logs every I²C address that answers, then the chip ids.
@@ -124,97 +127,89 @@ fn i2c_scan(bus: &mut Bus, label: &str) {
     board::log_chip_ids(bus);
 }
 
-/// Border, a filled square in the top-left corner and text: shows
-/// orientation, mirroring and pixel order at a glance.
-fn draw_test_screen(img: &mut image::Mono) {
-    img.clear();
-    let black = BinaryColor::On;
-    let Ok(()) = Rectangle::new(Point::new(8, 8), Size::new(image::WIDTH - 16, image::HEIGHT - 16))
-        .into_styled(PrimitiveStyle::with_stroke(black, 4))
-        .draw(img);
-    let Ok(()) = Rectangle::new(Point::new(24, 24), Size::new(80, 80))
-        .into_styled(PrimitiveStyle::with_fill(black))
-        .draw(img);
-    let text = MonoTextStyle::new(&FONT_10X20, black);
-    let Ok(_) = Text::new("Kinda", Point::new(130, 60), text).draw(img);
-    let Ok(_) = Text::new("top left is the black square", Point::new(130, 90), text).draw(img);
-    let Ok(_) = Text::new("Rust on the ESP32-S31", Point::new(40, 600), text).draw(img);
+/// How much of the panel an update drives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    /// Clear the whole panel first, then draw. Removes ghosts; flashes.
+    Full,
+    /// Drive only the pixels that change.
+    Partial,
 }
 
-/// Powers the panel, clears it, draws `img` in black and white, and powers it
-/// off again.
-async fn show(panel: &mut Epd<'_>, img: &image::Mono<'_>, bus: &mut Bus, expander: &mut Expander) {
-    match tps::power_on(bus, expander).await {
-        Ok(revid) => {
-            log::info!("tps: power good, revid 0x{revid:02x}");
-            panel.output_on();
-            panel.clear();
-            let started = Instant::now();
-            img.darken_frame(panel.frame_mut());
-            log::info!("epd: frame built in {} ms", started.elapsed().as_millis());
-            for _ in 0..10 {
-                panel.scan();
+/// What the panel shows, and the image to show next.
+struct Screen {
+    shown: Mono,
+    next: Mono,
+}
+
+impl Screen {
+    /// Powers the panel, turns `shown` into `next`, and powers it off again.
+    async fn update(&mut self, panel: &mut Epd<'_>, bus: &mut Bus, expander: &mut Expander, refresh: Refresh) {
+        match tps::power_on(bus, expander).await {
+            Ok(_) => {
+                panel.output_on();
+                if refresh == Refresh::Full {
+                    panel.clear();
+                    self.shown.clear();
+                }
+                self.shown.update_frame(&self.next, panel.frame_mut());
+                for _ in 0..UPDATE_FRAMES {
+                    panel.scan();
+                }
+                panel.output_off();
+                self.shown.copy_from(&self.next);
             }
-            panel.output_off();
-            log::info!("epd: image drawn");
+            Err(e) => log::error!("tps: power on failed: {e:?}"),
         }
-        Err(e) => log::error!("tps: power on failed: {e:?}"),
+        // Run it outside the log macro: `log` skips its arguments when the level is off.
+        if let Err(e) = tps::power_off(bus, expander).await {
+            log::error!("tps: power off failed: {e:?}");
+        }
     }
-    // Run it outside the log macro: `log` skips its arguments when the level is off.
-    let off = tps::power_off(bus, expander).await;
-    log::info!("tps: power off {off:?}");
 }
 
-/// Logs every key change and touch. Holding POWER for 2 s cuts power.
-async fn input_test(bus: &mut Bus, expander: &mut Expander, boot_key: &Input<'_>) -> ! {
-    let mut last_keys = 0u16;
-    let mut last_boot = false;
-    let mut last_touch = None;
+/// Redraws the input screen on every key change and touch. Holding POWER for
+/// 2 s cuts power.
+async fn input_test(
+    screen: &mut Screen,
+    panel: &mut Epd<'_>,
+    bus: &mut Bus,
+    expander: &mut Expander,
+    boot_key: &Input<'_>,
+    inputs: &mut Inputs,
+) -> ! {
     let mut power_down_since: Option<Instant> = None;
     loop {
+        let mut now = *inputs;
         if let Ok(keys) = expander.pressed_keys(bus) {
-            if keys != last_keys {
-                log::info!(
-                    "keys: vol+={} vol-={} power={}",
-                    keys & board::VOLUME_UP != 0,
-                    keys & board::VOLUME_DOWN != 0,
-                    keys & board::POWER_KEY != 0
-                );
-                last_keys = keys;
-            }
-            if keys & board::POWER_KEY != 0 {
-                let since = *power_down_since.get_or_insert_with(Instant::now);
-                if since.elapsed() > Duration::from_secs(2) {
-                    log::info!("power off");
-                    Timer::after(Duration::from_millis(50)).await;
-                    expander.power_off(bus).await;
-                    log::warn!("power switch did not cut power");
-                    power_down_since = None;
-                }
-            } else {
+            now.keys = keys;
+        }
+        now.boot = boot_key.is_low();
+        match board::touch_read(bus) {
+            Ok(touch) => now.touch = touch,
+            Err(e) => log::warn!("touch read failed: {e:?}"),
+        }
+
+        if now != *inputs {
+            log::info!("inputs: {now:?}");
+            *inputs = now;
+            input_screen::draw(&mut screen.next, inputs);
+            let started = Instant::now();
+            screen.update(panel, bus, expander, Refresh::Partial).await;
+            log::info!("screen updated in {} ms", started.elapsed().as_millis());
+        }
+
+        if inputs.keys & board::POWER_KEY != 0 {
+            let since = *power_down_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_secs(2) {
+                log::info!("power off");
+                Timer::after(Duration::from_millis(50)).await;
+                expander.power_off(bus).await;
+                log::warn!("power switch did not cut power");
                 power_down_since = None;
             }
-        }
-
-        let boot = boot_key.is_low();
-        if boot != last_boot {
-            log::info!("BOOT key: {}", if boot { "down" } else { "up" });
-            last_boot = boot;
-        }
-
-        match board::touch_read(bus) {
-            Ok(touch) if touch != last_touch => {
-                match touch {
-                    Some(c) => match c.bezel() {
-                        Some(b) => log::info!("bezel {b:?} (raw {}, {})", c.x, c.y),
-                        None => log::info!("touch {}, {}", c.x, c.y),
-                    },
-                    None => log::info!("touch released"),
-                }
-                last_touch = touch;
-            }
-            Ok(_) => {}
-            Err(e) => log::warn!("touch read failed: {e:?}"),
+        } else {
+            power_down_since = None;
         }
 
         Timer::after(Duration::from_millis(20)).await;
