@@ -1,9 +1,9 @@
 //! E0470A14 panel scan over LCD_CAM (RGB mode) with CKV from RMT. Timing ported
 //! from the vendor's EPDiy `output_lcd/lcd_driver.c` for the S31.
 //!
-//! The panel is landscape 1216×684 with 2 bits per pixel on an 8-bit bus:
-//! 304 bytes per gate row, first pixel in bits 7:6. Per pixel `01` darkens,
-//! `10` lightens and `00` leaves it alone.
+//! The panel is landscape: 684 gate rows of 1216 pixels, 2 bits per pixel on an
+//! 8-bit bus, so 304 bytes per row with the first pixel in bits 7:6. Per pixel
+//! `01` darkens, `10` lightens and `00` leaves it alone.
 
 use esp_hal::{
     Blocking,
@@ -15,37 +15,50 @@ use esp_hal::{
         dpi::{Config, Dpi, FrameTiming},
     },
     rmt::{LoopMode, PulseCode, TxChannel},
-    time::Rate,
+    time::{Duration, Instant, Rate},
 };
 
-pub const WIDTH: usize = 1216;
-pub const HEIGHT: usize = 684;
-pub const LINE_BYTES: usize = WIDTH / 4;
-pub const FRAME_BYTES: usize = HEIGHT * LINE_BYTES;
+/// Gate rows, scanned one after another by CKV.
+pub const GATE_ROWS: usize = 684;
+/// Pixels in one gate row.
+pub const ROW_PIXELS: usize = 1216;
+/// Bytes in one gate row on the bus (4 pixels per byte).
+pub const ROW_BYTES: usize = ROW_PIXELS / 4;
+/// Bytes in one frame, the size of the DMA buffer.
+pub const FRAME_BYTES: usize = GATE_ROWS * ROW_BYTES;
 
+/// Four pixels that each darken one step.
 pub const DARKEN: u8 = 0x55;
+/// Four pixels that each lighten one step.
 pub const LIGHTEN: u8 = 0xAA;
+/// Four pixels left alone.
 pub const NOOP: u8 = 0x00;
 
 // One gate row is 338 XCL clocks at 20 MHz = 16.9 µs: XLE 9, back porch 4,
-// 304 data, 21 tail. CKV runs at the same period (10 MHz ticks: 15.9 µs high,
-// 1 µs low), free-running for every row plus 5 extra.
-const CKV_PULSE: [PulseCode; 2] = [PulseCode::new(Level::High, 159, Level::Low, 10), PulseCode::end_marker()];
-const CKV_CYCLES: u16 = HEIGHT as u16 + 5;
+// 304 data, 21 tail.
+const XLE_CLOCKS: usize = 9;
+const BACK_PORCH_CLOCKS: usize = 4;
+const TAIL_CLOCKS: usize = 21;
 
+// CKV runs at the row period (10 MHz ticks: 15.9 µs high, 1 µs low),
+// free-running for every row plus 5 extra.
+const CKV_PULSE: [PulseCode; 2] = [PulseCode::new(Level::High, 159, Level::Low, 10), PulseCode::end_marker()];
+const CKV_CYCLES: u16 = GATE_ROWS as u16 + 5;
+
+/// LCD_CAM configuration for one frame of the panel.
 pub fn dpi_config() -> Config {
     Config::default()
         .with_clock_mode(ClockMode { polarity: Polarity::IdleLow, phase: Phase::ShiftLow })
         .with_frequency(Rate::from_mhz(20))
         .with_timing(FrameTiming {
-            horizontal_active_width: LINE_BYTES,
-            horizontal_blank_front_porch: 9 + 4,
-            horizontal_total_width: 9 + 4 + LINE_BYTES + 21,
-            hsync_width: 9,
+            horizontal_active_width: ROW_BYTES,
+            horizontal_blank_front_porch: XLE_CLOCKS + BACK_PORCH_CLOCKS,
+            horizontal_total_width: XLE_CLOCKS + BACK_PORCH_CLOCKS + ROW_BYTES + TAIL_CLOCKS,
+            hsync_width: XLE_CLOCKS,
             hsync_position: 1,
-            vertical_active_height: HEIGHT,
+            vertical_active_height: GATE_ROWS,
             vertical_blank_front_porch: 1,
-            vertical_total_height: HEIGHT + 2,
+            vertical_total_height: GATE_ROWS + 2,
             vsync_width: 1,
         })
         .with_hsync_idle_level(Level::Low)
@@ -54,10 +67,10 @@ pub fn dpi_config() -> Config {
 }
 
 pub struct Epd<'d> {
-    dpi: Option<Dpi<'d, Blocking>>,
+    /// The LCD and the frame it sends. `Dpi::send` takes both by value, so they
+    /// leave together during a scan and come back together.
+    lcd: Option<(Dpi<'d, Blocking>, DmaTxBuf)>,
     ckv: TxChannel<'d, Blocking>,
-    /// The whole frame, row after row, as the DMA sends it.
-    buf: Option<DmaTxBuf>,
     spv: Output<'d>,
     xoe: Output<'d>,
     mode: Output<'d>,
@@ -67,12 +80,12 @@ impl<'d> Epd<'d> {
     pub fn new(
         dpi: Dpi<'d, Blocking>,
         ckv: TxChannel<'d, Blocking>,
-        buf: DmaTxBuf,
+        frame: DmaTxBuf,
         spv: Output<'d>,
         xoe: Output<'d>,
         mode: Output<'d>,
     ) -> Self {
-        Self { dpi: Some(dpi), ckv, buf: Some(buf), spv, xoe, mode }
+        Self { lcd: Some((dpi, frame)), ckv, spv, xoe, mode }
     }
 
     /// Gate driver on: XOE and MODE high. Only with the TPS65185 rails up.
@@ -88,61 +101,80 @@ impl<'d> Epd<'d> {
         Delay::new().delay_micros(12);
     }
 
-    /// Lets `fill` write the next frame: `FRAME_BYTES`, one row after another.
-    pub fn prepare(&mut self, fill: impl FnOnce(&mut [u8])) {
-        fill(self.buf.as_mut().expect("frame buffer").as_mut_slice());
+    /// The next frame: `FRAME_BYTES`, one gate row after another.
+    pub fn frame_mut(&mut self) -> &mut [u8] {
+        let (_, frame) = self.lcd.as_mut().expect("frame is back after every scan");
+        frame.as_mut_slice()
     }
 
-    /// Scans the prepared frame once. Returns the LCD frame time in µs.
-    pub fn scan(&mut self) -> u64 {
-        let line = self.buf.take().expect("frame buffer");
-        let dpi = self.dpi.take().expect("dpi");
+    /// EPDiy's clear: 3 cycles of 10 darken, 10 lighten and 3 no-op frames.
+    /// Leaves the screen white. Needs the gate driver on.
+    pub fn clear(&mut self) {
+        for _ in 0..3 {
+            for (byte, frames) in [(DARKEN, 10), (LIGHTEN, 10), (NOOP, 3)] {
+                self.frame_mut().fill(byte);
+                for _ in 0..frames {
+                    self.scan();
+                }
+            }
+        }
+    }
+
+    /// Scans the frame once. Blocks for the frame, about 11.6 ms.
+    pub fn scan(&mut self) {
+        let (dpi, frame) = self.lcd.take().expect("frame is back after every scan");
         let delay = Delay::new();
 
         // Start of frame, vendor order: SPV low and CKV start together, SPV high
         // after 17 µs, LCD start 15 µs later.
-        let (ckv, transfer, started) = critical_section::with(|_| {
+        let (ckv, transfer) = critical_section::with(|_| {
             self.spv.set_low();
             let ckv = self.ckv.transmit_loop(&CKV_PULSE, LoopMode::Finite(CKV_CYCLES));
             delay.delay_micros(17);
             self.spv.set_high();
             delay.delay_micros(15);
-            vendor_lcd_bits();
-            let started = esp_hal::time::Instant::now();
-            (ckv, dpi.send(false, line), started)
+            set_vendor_lcd_bits(&dpi);
+            (ckv, dpi.send(false, frame))
         });
 
-        let (dpi, line, elapsed) = match transfer {
+        self.lcd = Some(match transfer {
             Ok(t) => {
-                while !t.is_done() {}
-                let elapsed = started.elapsed().as_micros();
+                while !t.is_done() {
+                    core::hint::spin_loop();
+                }
                 // `stop`, not `wait`: it also resets the DMA channel and the LCD FIFO.
                 // After `wait`, bytes the DMA had already fetched start the next
                 // frame and rotate every row (by 76 bytes with a looping buffer).
-                let (dpi, line) = t.stop();
-                (dpi, line, elapsed)
+                t.stop()
             }
-            Err((e, dpi, line)) => {
+            Err((e, dpi, frame)) => {
                 log::error!("epd: send {e:?}");
-                (dpi, line, 0)
+                (dpi, frame)
             }
-        };
+        });
+
+        // CKV runs 5 rows past the LCD, so it ends within ~0.1 ms.
         match ckv {
-            Ok(l) => {
-                while !l.is_loopcount_interrupt_set() {}
+            Ok(ckv) => {
+                let deadline = Instant::now() + Duration::from_millis(2);
+                while !ckv.is_loopcount_interrupt_set() {
+                    if Instant::now() > deadline {
+                        log::warn!("epd: CKV still running 2 ms after the frame");
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
             }
             Err(e) => log::error!("epd: ckv {e:?}"),
         }
-        self.dpi = Some(dpi);
-        self.buf = Some(line);
-        elapsed
     }
 }
 
-/// LCD_CAM bits the vendor sets that esp-hal's `Dpi` leaves at reset: keep
-/// driving data for the whole RGB line, and the S31 transfer buffer.
-fn vendor_lcd_bits() {
-    // SAFETY: only this driver uses LCD_CAM, and these bits belong to no other field.
+/// Sets two LCD_CAM bits that esp-hal's `Dpi` leaves at reset, as the vendor
+/// does: keep driving data for the whole RGB line, and the S31 transfer buffer.
+fn set_vendor_lcd_bits(_dpi: &Dpi<'_, Blocking>) {
+    // SAFETY: we own the `Dpi`, so nothing else drives LCD_CAM, and the caller
+    // holds a critical section, so these read-modify-writes are not interrupted.
     let lcd = unsafe { &*esp32s31::LCD_CAM::ptr() };
     lcd.lcd_user().modify(|_, w| w.lcd_always_out_en().set_bit());
     lcd.lcd_trans_buff_cfg().modify(|_, w| w.lcd_trans_buffer_ena().set_bit());

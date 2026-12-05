@@ -7,12 +7,16 @@
 
 use embedded_graphics::{pixelcolor::BinaryColor, prelude::*};
 
-use crate::epd::{DARKEN, FRAME_BYTES, HEIGHT as ROWS, LINE_BYTES, WIDTH as ROW_PIXELS};
+use crate::epd::{self, DARKEN, FRAME_BYTES, GATE_ROWS, ROW_PIXELS};
 
-pub const WIDTH: u32 = ROWS as u32;
+/// Portrait width: one pixel per gate row.
+pub const WIDTH: u32 = GATE_ROWS as u32;
+/// Portrait height: the pixels of one gate row.
 pub const HEIGHT: u32 = ROW_PIXELS as u32;
-const ROW_BYTES: usize = ROW_PIXELS / 8;
-pub const BYTES: usize = ROWS * ROW_BYTES;
+/// Bytes of one gate row here, at 1 bit per pixel.
+const MONO_ROW_BYTES: usize = ROW_PIXELS / 8;
+/// Size of the image buffer.
+pub const BYTES: usize = GATE_ROWS * MONO_ROW_BYTES;
 
 /// One bit per pixel, 1 = black, in panel order (gate row, then pixel).
 pub struct Mono<'a> {
@@ -20,10 +24,12 @@ pub struct Mono<'a> {
 }
 
 impl<'a> Mono<'a> {
+    /// Wraps a buffer of `BYTES`; it keeps whatever it holds.
     pub fn new(bits: &'a mut [u8; BYTES]) -> Self {
         Self { bits }
     }
 
+    /// Makes every pixel white.
     pub fn clear(&mut self) {
         self.bits.fill(0);
     }
@@ -31,7 +37,7 @@ impl<'a> Mono<'a> {
     /// Writes a panel frame that darkens every black pixel and leaves the rest.
     pub fn darken_frame(&self, out: &mut [u8]) {
         assert_eq!(out.len(), FRAME_BYTES);
-        for (src, dst) in self.bits.chunks_exact(ROW_BYTES).zip(out.chunks_exact_mut(LINE_BYTES)) {
+        for (src, dst) in self.bits.chunks_exact(MONO_ROW_BYTES).zip(out.chunks_exact_mut(epd::ROW_BYTES)) {
             for (byte, pair) in src.iter().zip(dst.chunks_exact_mut(2)) {
                 pair[0] = DARKEN_NIBBLE[usize::from(byte >> 4)];
                 pair[1] = DARKEN_NIBBLE[usize::from(byte & 0x0F)];
@@ -78,11 +84,11 @@ impl DrawTarget for Mono<'_> {
     fn draw_iter<I: IntoIterator<Item = Pixel<BinaryColor>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
         for Pixel(p, color) in pixels {
             let (Ok(x), Ok(y)) = (usize::try_from(p.x), usize::try_from(p.y)) else { continue };
-            if x >= ROWS || y >= ROW_PIXELS {
+            if x >= GATE_ROWS || y >= ROW_PIXELS {
                 continue;
             }
             // Gate row 0 is the right edge in portrait.
-            let i = (ROWS - 1 - x) * ROW_BYTES + y / 8;
+            let i = (GATE_ROWS - 1 - x) * MONO_ROW_BYTES + y / 8;
             let bit = 0x80 >> (y % 8);
             match color {
                 BinaryColor::On => self.bits[i] |= bit,

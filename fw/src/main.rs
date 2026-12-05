@@ -10,6 +10,13 @@ mod tps;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
+use embedded_graphics::{
+    mono_font::{MonoTextStyle, ascii::FONT_10X20},
+    pixelcolor::BinaryColor,
+    prelude::*,
+    primitives::{PrimitiveStyle, Rectangle},
+    text::Text,
+};
 use esp_backtrace as _;
 use esp_hal::{
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
@@ -19,16 +26,10 @@ use esp_hal::{
     time::Rate,
     timer::timg::TimerGroup,
 };
+use static_cell::ConstStaticCell;
 
 use board::{Bus, Expander};
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_10X20},
-    pixelcolor::BinaryColor,
-    prelude::*,
-    primitives::{PrimitiveStyle, Rectangle},
-    text::Text,
-};
-use static_cell::ConstStaticCell;
+use epd::Epd;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -45,11 +46,11 @@ async fn main(_spawner: Spawner) {
     log::info!("Kinda booted");
 
     let mut bus: Bus = I2c::new(peripherals.I2C0, I2cConfig::default().with_frequency(Rate::from_khz(400)))
-        .unwrap()
+        .expect("I2C0 config")
         .with_sda(peripherals.GPIO0)
         .with_scl(peripherals.GPIO1);
 
-    scan(&mut bus, "before rails");
+    i2c_scan(&mut bus, "before rails");
     let mut expander = match Expander::boot(&mut bus).await {
         Ok(e) => e,
         Err(e) => {
@@ -59,8 +60,9 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
-    // Expect 0x19 IMU, 0x20 expander, 0x38 touch, 0x51 RTC, 0x55 gauge, 0x68 PMIC, 0x6B charger.
-    scan(&mut bus, "after rails");
+    // Expect 0x19 IMU, 0x20 expander, 0x38 touch, 0x51 RTC, 0x55 gauge, 0x6B charger.
+    // The TPS65185 (0x68) stays silent until its WAKEUP pin goes high.
+    i2c_scan(&mut bus, "after rails");
 
     if let Err(e) = board::touch_init(&mut bus) {
         log::warn!("touch init failed: {e:?}");
@@ -73,12 +75,14 @@ async fn main(_spawner: Spawner) {
     let xoe = Output::new(peripherals.GPIO18, Level::Low, OutputConfig::default());
     let mode = Output::new(peripherals.GPIO19, Level::Low, OutputConfig::default());
     let spv = Output::new(peripherals.GPIO35, Level::High, OutputConfig::default());
+    // Named, not `_`: dropping the `Output` would release the pin.
     let _border = Output::new(peripherals.GPIO37, Level::Low, OutputConfig::default());
 
-    let rmt = Rmt::new(peripherals.RMT, RmtConfig::default().with_frequency(Rate::from_mhz(80))).unwrap();
+    // `rmt` before `dpi`: the CKV channel borrows `rmt`, and `Epd` holds both.
+    let rmt = Rmt::new(peripherals.RMT, RmtConfig::default().with_frequency(Rate::from_mhz(80))).expect("RMT config");
     let lcd_cam = LcdCam::new(peripherals.LCD_CAM);
     let dpi = Dpi::new(lcd_cam.lcd, peripherals.DMA_AXI_CH0, epd::dpi_config())
-        .unwrap()
+        .expect("LCD config")
         .with_pclk(peripherals.GPIO16)
         .with_hsync(peripherals.GPIO17)
         .with_de(peripherals.GPIO4)
@@ -95,48 +99,80 @@ async fn main(_spawner: Spawner) {
             peripherals.RMT_CH1,
             TxConfig::default().with_tick_rate(Rate::from_mhz(10)).with_idle_level(Level::Low),
         )
-        .unwrap()
+        .expect("CKV channel config")
         .with_pin(peripherals.GPIO40);
-    let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).unwrap();
-    let mut panel = epd::Epd::new(dpi, ckv, frame, spv, xoe, mode);
+    let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).expect("frame DMA buffer");
+    let mut panel = Epd::new(dpi, ckv, frame, spv, xoe, mode);
 
     static MONO: ConstStaticCell<[u8; image::BYTES]> = ConstStaticCell::new([0; image::BYTES]);
     let mut mono = image::Mono::new(MONO.take());
     draw_test_screen(&mut mono);
+    show(&mut panel, &mono, &mut bus, &mut expander).await;
 
-    match tps::power_on(&mut bus, &mut expander).await {
+    input_test(&mut bus, &mut expander, &boot_key).await
+}
+
+/// Logs every I²C address that answers, then the chip ids.
+fn i2c_scan(bus: &mut Bus, label: &str) {
+    log::info!("i2c scan {label}:");
+    let mut byte = [0u8; 1];
+    for addr in 0x08..0x78u8 {
+        if bus.read(addr, &mut byte).is_ok() {
+            log::info!("  found 0x{addr:02x}");
+        }
+    }
+    board::log_chip_ids(bus);
+}
+
+/// Border, a filled square in the top-left corner and text: shows
+/// orientation, mirroring and pixel order at a glance.
+fn draw_test_screen(img: &mut image::Mono) {
+    img.clear();
+    let black = BinaryColor::On;
+    let Ok(()) = Rectangle::new(Point::new(8, 8), Size::new(image::WIDTH - 16, image::HEIGHT - 16))
+        .into_styled(PrimitiveStyle::with_stroke(black, 4))
+        .draw(img);
+    let Ok(()) = Rectangle::new(Point::new(24, 24), Size::new(80, 80))
+        .into_styled(PrimitiveStyle::with_fill(black))
+        .draw(img);
+    let text = MonoTextStyle::new(&FONT_10X20, black);
+    let Ok(_) = Text::new("Kinda", Point::new(130, 60), text).draw(img);
+    let Ok(_) = Text::new("top left is the black square", Point::new(130, 90), text).draw(img);
+    let Ok(_) = Text::new("Rust on the ESP32-S31", Point::new(40, 600), text).draw(img);
+}
+
+/// Powers the panel, clears it, draws `img` in black and white, and powers it
+/// off again.
+async fn show(panel: &mut Epd<'_>, img: &image::Mono<'_>, bus: &mut Bus, expander: &mut Expander) {
+    match tps::power_on(bus, expander).await {
         Ok(revid) => {
             log::info!("tps: power good, revid 0x{revid:02x}");
             panel.output_on();
-            // EPDiy's clear: 3 cycles of 10 darken, 10 lighten, 3 no-op frames.
-            for _ in 0..3 {
-                for (byte, frames) in [(epd::DARKEN, 10), (epd::LIGHTEN, 10), (epd::NOOP, 3)] {
-                    panel.prepare(|f| f.fill(byte));
-                    for _ in 0..frames {
-                        panel.scan();
-                    }
-                }
-            }
+            panel.clear();
             let started = Instant::now();
-            panel.prepare(|f| mono.darken_frame(f));
+            img.darken_frame(panel.frame_mut());
             log::info!("epd: frame built in {} ms", started.elapsed().as_millis());
             for _ in 0..10 {
                 panel.scan();
             }
             panel.output_off();
-            log::info!("epd: test screen drawn");
+            log::info!("epd: image drawn");
         }
         Err(e) => log::error!("tps: power on failed: {e:?}"),
     }
-    log::info!("tps: power off {:?}", tps::power_off(&mut bus, &mut expander).await);
+    // Run it outside the log macro: `log` skips its arguments when the level is off.
+    let off = tps::power_off(bus, expander).await;
+    log::info!("tps: power off {off:?}");
+}
 
-    // Input test: log every key change and touch. Hold POWER 2 s to test power-off.
+/// Logs every key change and touch. Holding POWER for 2 s cuts power.
+async fn input_test(bus: &mut Bus, expander: &mut Expander, boot_key: &Input<'_>) -> ! {
     let mut last_keys = 0u16;
     let mut last_boot = false;
     let mut last_touch = None;
     let mut power_down_since: Option<Instant> = None;
     loop {
-        if let Ok(keys) = expander.pressed_keys(&mut bus) {
+        if let Ok(keys) = expander.pressed_keys(bus) {
             if keys != last_keys {
                 log::info!(
                     "keys: vol+={} vol-={} power={}",
@@ -151,7 +187,7 @@ async fn main(_spawner: Spawner) {
                 if since.elapsed() > Duration::from_secs(2) {
                     log::info!("power off");
                     Timer::after(Duration::from_millis(50)).await;
-                    expander.power_off(&mut bus).await;
+                    expander.power_off(bus).await;
                     log::warn!("power switch did not cut power");
                     power_down_since = None;
                 }
@@ -166,7 +202,7 @@ async fn main(_spawner: Spawner) {
             last_boot = boot;
         }
 
-        match board::touch_read(&mut bus) {
+        match board::touch_read(bus) {
             Ok(touch) if touch != last_touch => {
                 match touch {
                     Some(c) => match c.bezel() {
@@ -183,37 +219,4 @@ async fn main(_spawner: Spawner) {
 
         Timer::after(Duration::from_millis(20)).await;
     }
-}
-
-fn scan(bus: &mut Bus, label: &str) {
-    log::info!("i2c scan {label}:");
-    let mut byte = [0u8; 1];
-    for addr in 0x08..0x78u8 {
-        if bus.read(addr, &mut byte).is_ok() {
-            log::info!("  found 0x{addr:02x}");
-        }
-    }
-    // Known registers: TCA9555 config (0x06, 2 bytes), FT6336U chip id (0xA3).
-    let mut two = [0u8; 2];
-    log::info!("  expander cfg: {:?} {:02x?}", bus.write_read(board::EXPANDER, &[0x06], &mut two), two);
-    log::info!("  touch id: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA3], &mut byte), byte);
-    // The vendor upgrades any touch firmware other than V04 at boot.
-    log::info!("  touch fw: {:?} {:02x?}", bus.write_read(board::TOUCH, &[0xA6], &mut byte), byte);
-}
-
-/// Border, a filled square in the top-left corner and two lines of text: shows
-/// orientation, mirroring and pixel order at a glance.
-fn draw_test_screen(img: &mut image::Mono) {
-    img.clear();
-    let black = BinaryColor::On;
-    let _ = Rectangle::new(Point::new(8, 8), Size::new(image::WIDTH - 16, image::HEIGHT - 16))
-        .into_styled(PrimitiveStyle::with_stroke(black, 4))
-        .draw(img);
-    let _ = Rectangle::new(Point::new(24, 24), Size::new(80, 80))
-        .into_styled(PrimitiveStyle::with_fill(black))
-        .draw(img);
-    let text = MonoTextStyle::new(&FONT_10X20, black);
-    let _ = Text::new("Kinda", Point::new(130, 60), text).draw(img);
-    let _ = Text::new("top left is the black square", Point::new(130, 90), text).draw(img);
-    let _ = Text::new("Rust on the ESP32-S31", Point::new(40, 600), text).draw(img);
 }

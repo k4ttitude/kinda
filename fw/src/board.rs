@@ -3,7 +3,10 @@
 //! vendor's `config.h` for board rev 1.3/1.4.
 
 use embassy_time::{Duration, Timer};
-use esp_hal::{Blocking, i2c::master::I2c};
+use esp_hal::{
+    Blocking,
+    i2c::master::{Error as I2cError, I2c},
+};
 
 pub const EXPANDER: u8 = 0x20;
 pub const TOUCH: u8 = 0x38;
@@ -39,6 +42,12 @@ const REG_OUTPUT: u8 = 2;
 const REG_POLARITY: u8 = 4;
 const REG_CONFIG: u8 = 6; // 1 = input
 
+// FT6336U registers.
+const TOUCH_REG_STATUS: u8 = 0x02; // contact count, then XH, XL, YH, YL
+const TOUCH_REG_INT_MODE: u8 = 0xA4;
+const TOUCH_REG_CHIP_ID: u8 = 0xA3;
+const TOUCH_REG_FW_VERSION: u8 = 0xA6;
+
 pub type Bus = I2c<'static, Blocking>;
 
 /// The TCA9555. Keeps a copy of the output latch so changes don't need a read.
@@ -49,7 +58,7 @@ pub struct Expander {
 impl Expander {
     /// Powers the screen and radio rails, pulses touch reset, leaves the
     /// TPS65185 asleep, then waits the 300 ms the FT6336U needs.
-    pub async fn boot(bus: &mut Bus) -> Result<Self, esp_hal::i2c::master::Error> {
+    pub async fn boot(bus: &mut Bus) -> Result<Self, I2cError> {
         // Levels before directions, so nothing glitches when pins become outputs.
         let mut latch = SCREEN_POWER | RADIO_POWER;
         write16(bus, REG_OUTPUT, latch)?;
@@ -62,7 +71,9 @@ impl Expander {
         Ok(Self { latch })
     }
 
-    pub fn set(&mut self, bus: &mut Bus, mask: u16, value: u16) -> Result<(), esp_hal::i2c::master::Error> {
+    /// Drives the outputs in `mask` to the matching bits of `value`, and leaves
+    /// the other outputs as they are. Writes only when something changes.
+    pub fn set(&mut self, bus: &mut Bus, mask: u16, value: u16) -> Result<(), I2cError> {
         let next = (self.latch & !mask) | (value & mask);
         if next != self.latch {
             write16(bus, REG_OUTPUT, next)?;
@@ -71,31 +82,36 @@ impl Expander {
         Ok(())
     }
 
-    pub fn inputs(&self, bus: &mut Bus) -> Result<u16, esp_hal::i2c::master::Error> {
+    pub fn inputs(&self, bus: &mut Bus) -> Result<u16, I2cError> {
         let mut buf = [0u8; 2];
         bus.write_read(EXPANDER, &[REG_INPUT], &mut buf)?;
         Ok(u16::from_le_bytes(buf))
     }
 
     /// Pressed keys as set bits. The keys are pulled up and read low when pressed.
-    pub fn pressed_keys(&self, bus: &mut Bus) -> Result<u16, esp_hal::i2c::master::Error> {
+    pub fn pressed_keys(&self, bus: &mut Bus) -> Result<u16, I2cError> {
         Ok(!self.inputs(bus)? & KEYS)
     }
 
     /// Toggles the power-switch line until the switch chip cuts power, as the
     /// vendor does (every 100 ms, 15 times). Returns only if the switch ignored it.
+    /// I²C errors are logged and skipped: every pulse is worth trying.
     pub async fn power_off(&mut self, bus: &mut Bus) {
-        let _ = self.set(bus, MOTOR | AMP_ENABLE, 0);
+        if let Err(e) = self.set(bus, MOTOR | AMP_ENABLE, 0) {
+            log::warn!("power off: motor/amp off failed: {e:?}");
+        }
         for _ in 0..15 {
-            let _ = self.set(bus, POWER_PULSE, POWER_PULSE);
-            Timer::after(Duration::from_millis(100)).await;
-            let _ = self.set(bus, POWER_PULSE, 0);
-            Timer::after(Duration::from_millis(100)).await;
+            for level in [POWER_PULSE, 0] {
+                if let Err(e) = self.set(bus, POWER_PULSE, level) {
+                    log::warn!("power off: pulse failed: {e:?}");
+                }
+                Timer::after(Duration::from_millis(100)).await;
+            }
         }
     }
 }
 
-fn write16(bus: &mut Bus, reg: u8, value: u16) -> Result<(), esp_hal::i2c::master::Error> {
+fn write16(bus: &mut Bus, reg: u8, value: u16) -> Result<(), I2cError> {
     let [lo, hi] = value.to_le_bytes();
     bus.write(EXPANDER, &[reg, lo, hi])
 }
@@ -130,15 +146,15 @@ impl Contact {
     }
 }
 
-/// Puts the FT6336U in polling mode (register 0xA4 = 0), as CrossPoint and the vendor do.
-pub fn touch_init(bus: &mut Bus) -> Result<(), esp_hal::i2c::master::Error> {
-    bus.write(TOUCH, &[0xA4, 0])
+/// Puts the FT6336U in polling mode, as CrossPoint and the vendor do.
+pub fn touch_init(bus: &mut Bus) -> Result<(), I2cError> {
+    bus.write(TOUCH, &[TOUCH_REG_INT_MODE, 0])
 }
 
-/// Reads the first contact, if any. Registers 0x02..0x06: count, XH, XL, YH, YL.
-pub fn touch_read(bus: &mut Bus) -> Result<Option<Contact>, esp_hal::i2c::master::Error> {
+/// Reads the first contact, if any.
+pub fn touch_read(bus: &mut Bus) -> Result<Option<Contact>, I2cError> {
     let mut buf = [0u8; 5];
-    bus.write_read(TOUCH, &[0x02], &mut buf)?;
+    bus.write_read(TOUCH, &[TOUCH_REG_STATUS], &mut buf)?;
     let count = buf[0] & 0x0F;
     if count == 0 || count > 2 {
         return Ok(None);
@@ -146,4 +162,21 @@ pub fn touch_read(bus: &mut Bus) -> Result<Option<Contact>, esp_hal::i2c::master
     let x = (u16::from(buf[1] & 0x0F) << 8) | u16::from(buf[2]);
     let y = (u16::from(buf[3] & 0x0F) << 8) | u16::from(buf[4]);
     Ok(Some(Contact { x, y }))
+}
+
+/// Logs the expander's pin directions and the touch chip's id and firmware
+/// version, to check the rails and the touch controller at boot.
+pub fn log_chip_ids(bus: &mut Bus) {
+    let mut config = [0u8; 2];
+    match bus.write_read(EXPANDER, &[REG_CONFIG], &mut config) {
+        Ok(()) => log::info!("  expander config: 0x{:04x}", u16::from_le_bytes(config)),
+        Err(e) => log::warn!("  expander config: {e:?}"),
+    }
+    let mut byte = [0u8];
+    for (name, reg) in [("touch chip id", TOUCH_REG_CHIP_ID), ("touch firmware", TOUCH_REG_FW_VERSION)] {
+        match bus.write_read(TOUCH, &[reg], &mut byte) {
+            Ok(()) => log::info!("  {name}: 0x{:02x}", byte[0]),
+            Err(e) => log::warn!("  {name}: {e:?}"),
+        }
+    }
 }
