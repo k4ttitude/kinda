@@ -2,7 +2,23 @@
 
 Static mockups for every Kinda screen. Each `NN-screen-state.html` is exactly 684×1216, the panel in portrait at 1:1. Open [index.html](index.html) to see them all at 40%.
 
-`build.py` writes every HTML file from shared parts (strip, header, pager, sample books). Edit it and run `python3 build.py`, so the shared parts stay identical. The mockups load Inter and Literata from Google Fonts, so they need a network connection to render with the right fonts.
+`build.py` writes every HTML file. Run `python3 build.py`. The mockups load Inter and Literata from Google Fonts, so they need a network connection to render with the right fonts.
+
+## Components
+
+Every shared component is defined once: its look in [kinda.css](kinda.css), its markup in one helper in `build.py`. Screens are built from helpers only, so a component looks the same on every screen.
+
+| Helper | Component |
+|---|---|
+| `strip`, `header`, `group`, `pager`, `homebar` | System strip, title bar, section heading (with optional chevron link), pager, home's last row |
+| `row`, `rows`, `pick_rows`, `setting` | The one row in four heights (96, `tall` 120, `book` 108, `x3` 150); a pick-one list with a check slot; a row with an in-row control |
+| `seg`, `toggle`, `tabs`, `slider` | Button group (3 options or fewer), toggle, tabs, slider (pull-down only) |
+| `btn`, `actions`, `field`, `progress`, `status` | Buttons (primary or text), button rows, underlined input, progress bar, status word with optional check |
+| `kv`, `stat`, `empty`, `note`, `preview` | Key and value list, big number with caption, empty state, note, preview box |
+| `dialog`, `toast`, `menu`, `keyboard` | Overlays |
+| `cover`, `heatmap`, `reader` | Content: covers in fixed size presets, the reading heatmap, the reader page |
+
+`build.py` refuses to write the screens if a screen's own CSS names any class from `kinda.css`, or if an inline style holds anything but data (a size, a position, a content color, a font sample). A screen may only add layout for its own containers. To change how a component looks, change it in `kinda.css`, and every screen follows.
 
 ## Design system guideline
 

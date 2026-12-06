@@ -4,34 +4,7 @@
 <title>Kinda: Library, cover grid</title>
 <link rel="stylesheet" href="kinda.css">
 </head><body><div class="screen"><div class="safe"><style>
-.row.set { gap: 16px; }
-.row.set { gap: 0; }
-.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
-.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
-.row.set .ctl > .seg { width: 100%; }
-.row.set .seg > div { font-size: var(--fs-xs); }
-.row.set.tall { height: 120px; }
-.note { padding: 16px 32px 0; font-size: var(--fs-s); }
-.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 20px; padding: 0 64px; text-align: center; }
-.empty img { width: 96px; height: 96px; }
-.empty h2 { font-size: var(--fs-l); font-weight: 600; }
-.empty p { font-size: var(--fs-m); }
-
-.filters { height: 96px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 32px; }
-.filters .count { margin-left: auto; font-size: var(--fs-s); }
-.blist { flex: 1; }
-.brow { height: var(--row-book); display: flex; align-items: center; gap: 24px; padding: 0 32px;
-  background: var(--divider) bottom center / calc(100% - 64px) 1px no-repeat; }
-.brow .stack { flex: 1; min-width: 0; }
-.brow .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brow .a { font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brow .st { font-size: var(--fs-s); white-space: nowrap; display: flex; align-items: center; gap: 6px; }
-.blist .brow:last-child { background: none; }
-
-.grid { flex: 1; display: grid; grid-template-columns: repeat(3, 184px); justify-content: space-between;
-  align-content: start; row-gap: 28px; padding: 16px 32px 0; }
-.tile .tt { font-size: var(--fs-xs); margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.tile .ta { font-size: var(--fs-xs); }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Library</div><div class="iconbtn"><img class="i" src="icons/search.svg" alt=""></div><div class="iconbtn"><img class="i" src="icons/list.svg" alt=""></div></div><div class="filters"><div class="select">All folders<img class="i" src="icons/chevron-down.svg" alt=""></div>
-  <div class="select">Recent<img class="i" src="icons/chevron-down.svg" alt=""></div><div class="count">214 books</div></div><div class="grid"><div class="tile"><div class="cover c1" style="width:184px;height:276px"><div class="cin"><div class="ct">Pride and Prejudice</div><div class="ca">Jane Austen</div></div></div><div class="tt">Pride and Prejudice</div><div class="ta">38%</div></div><div class="tile"><div class="cover c3" style="width:184px;height:276px"><div class="cin"><div class="ct">Truyện Kiều</div><div class="ca">Nguyễn Du</div></div></div><div class="tt">Truyện Kiều</div><div class="ta">71%</div></div><div class="tile"><div class="cover c2" style="width:184px;height:276px"><div class="cin"><div class="ct">Moby-Dick</div><div class="ca">Herman Melville</div></div></div><div class="tt">Moby-Dick</div><div class="ta">12%</div></div><div class="tile"><div class="cover c4" style="width:184px;height:276px"><div class="cin"><div class="ct">Frankenstein</div><div class="ca">Mary Shelley</div></div></div><div class="tt">Frankenstein</div><div class="ta">Done</div></div><div class="tile"><div class="cover c5" style="width:184px;height:276px"><div class="cin"><div class="ct">The Count of Monte Cristo</div><div class="ca">Alexandre Dumas</div></div></div><div class="tt">The Count of Monte Cristo</div><div class="ta">4%</div></div><div class="tile"><div class="cover c6" style="width:184px;height:276px"><div class="cin"><div class="ct">Middlemarch</div><div class="ca">George Eliot</div></div></div><div class="tt">Middlemarch</div><div class="ta">New</div></div></div><div class="pager"><div class="iconbtn off"><img class="i" src="icons/prev.svg" alt=""></div><div class="mid">Page 1 of 36</div><div class="iconbtn"><img class="i" src="icons/next.svg" alt=""></div></div>
+.grid { display: grid; grid-template-columns: repeat(3, 184px); justify-content: space-between; row-gap: 28px; padding: 16px 32px 0; }
+.tile .tile-t { font-size: var(--fs-xs); margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.tile .tile-s { font-size: var(--fs-xs); }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Library</div><div class="iconbtn"><img class="i" src="icons/search.svg" alt=""></div><div class="iconbtn"><img class="i" src="icons/list.svg" alt=""></div></div><div class="filters"><div class="select">All folders<img class="i-s" src="icons/chevron-down.svg" alt=""></div><div class="select">Recent<img class="i-s" src="icons/chevron-down.svg" alt=""></div><div class="count">214 books</div></div><div class="grid"><div class="tile"><div class="cover c1" style="width:184px;height:276px"><div class="cin"><div class="ct">Pride and Prejudice</div><div class="ca">Jane Austen</div></div></div><div class="tile-t">Pride and Prejudice</div><div class="tile-s">38%</div></div><div class="tile"><div class="cover c3" style="width:184px;height:276px"><div class="cin"><div class="ct">Truyện Kiều</div><div class="ca">Nguyễn Du</div></div></div><div class="tile-t">Truyện Kiều</div><div class="tile-s">71%</div></div><div class="tile"><div class="cover c2" style="width:184px;height:276px"><div class="cin"><div class="ct">Moby-Dick</div><div class="ca">Herman Melville</div></div></div><div class="tile-t">Moby-Dick</div><div class="tile-s">12%</div></div><div class="tile"><div class="cover c4" style="width:184px;height:276px"><div class="cin"><div class="ct">Frankenstein</div><div class="ca">Mary Shelley</div></div></div><div class="tile-t">Frankenstein</div><div class="tile-s">Done</div></div><div class="tile"><div class="cover c5" style="width:184px;height:276px"><div class="cin"><div class="ct">The Count of Monte Cristo</div><div class="ca">Alexandre Dumas</div></div></div><div class="tile-t">The Count of Monte Cristo</div><div class="tile-s">4%</div></div><div class="tile"><div class="cover c6" style="width:184px;height:276px"><div class="cin"><div class="ct">Middlemarch</div><div class="ca">George Eliot</div></div></div><div class="tile-t">Middlemarch</div><div class="tile-s">New</div></div></div><div class="pager"><div class="iconbtn off"><img class="i" src="icons/prev.svg" alt=""></div><div class="mid">Page 1 of 36</div><div class="iconbtn"><img class="i" src="icons/next.svg" alt=""></div></div>
 </div></div></body></html>

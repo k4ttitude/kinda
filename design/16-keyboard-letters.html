@@ -3,38 +3,5 @@
 <meta name="viewport" content="width=684">
 <title>Kinda: Keyboard, letters (library search)</title>
 <link rel="stylesheet" href="kinda.css">
-</head><body><div class="screen"><div class="safe"><style>
-.row.set { gap: 16px; }
-.row.set { gap: 0; }
-.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
-.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
-.row.set .ctl > .seg { width: 100%; }
-.row.set .seg > div { font-size: var(--fs-xs); }
-.row.set.tall { height: 120px; }
-.note { padding: 16px 32px 0; font-size: var(--fs-s); }
-.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 20px; padding: 0 64px; text-align: center; }
-.empty img { width: 96px; height: 96px; }
-.empty h2 { font-size: var(--fs-l); font-weight: 600; }
-.empty p { font-size: var(--fs-m); }
-
-.filters { height: 96px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 32px; }
-.filters .count { margin-left: auto; font-size: var(--fs-s); }
-.blist { flex: 1; }
-.brow { height: var(--row-book); display: flex; align-items: center; gap: 24px; padding: 0 32px;
-  background: var(--divider) bottom center / calc(100% - 64px) 1px no-repeat; }
-.brow .stack { flex: 1; min-width: 0; }
-.brow .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brow .a { font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brow .st { font-size: var(--fs-s); white-space: nowrap; display: flex; align-items: center; gap: 6px; }
-.blist .brow:last-child { background: none; }
-
-.kb { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 6px 12px; background: #fff; border-top: 2px solid #000;
-  display: flex; flex-direction: column; gap: 10px; }
-.kr { display: flex; gap: 4px; justify-content: center; }
-.k { width: 63px; height: 88px; border: 1px solid #000; border-radius: 10px; display: flex; align-items: center;
-  justify-content: center; font-size: 32px; flex: none; }
-.k.w { width: 100px; } .k.sp { flex: 1; } .k.done { width: 150px; font-size: var(--fs-s); font-weight: 600; }
-.k.f { font-size: var(--fs-s); font-weight: 600; }
-.blist { flex: none; } .caret { display: inline-block; width: 3px; height: 40px; background: #000; margin-left: 2px; }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Search library</div></div><div style="padding:24px 32px;display:flex;gap:12px"><div class="field grow"><img class="i" src="icons/search.svg" alt=""><span style="margin-left:12px">pride</span><span class="caret"></span></div></div><div class="blist"><div class="brow"><div class="cover c1" style="width:64px;height:96px"></div><div class="stack"><div class="t">Pride and Prejudice</div><div class="a">Jane Austen</div></div><div class="st">38%</div></div></div><div class="note">1 match in titles and authors</div><div class="kb"><div class="kr"><div class="k">q</div><div class="k">w</div><div class="k inv">e</div><div class="k">r</div><div class="k">t</div><div class="k">y</div><div class="k">u</div><div class="k">i</div><div class="k">o</div><div class="k">p</div></div><div class="kr"><div class="k">a</div><div class="k">s</div><div class="k">d</div><div class="k">f</div><div class="k">g</div><div class="k">h</div><div class="k">j</div><div class="k">k</div><div class="k">l</div></div><div class="kr"><div class="k w"><img class="i" src="icons/shift.svg" alt=""></div><div class="k">z</div><div class="k">x</div><div class="k">c</div><div class="k">v</div><div class="k">b</div><div class="k">n</div><div class="k">m</div><div class="k w"><img class="i" src="icons/backspace.svg" alt=""></div></div><div class="kr"><div class="k w f">123</div><div class="k sp f">space</div><div class="k done inv">Search</div></div></div>
+</head><body><div class="screen"><div class="safe"><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Search library</div></div><div class="form"><div class="field"><img class="i" src="icons/search.svg" alt=""><span>pride<span class="caret"></span></span></div></div><div class="rows"><div class="row book"><div class="lead"><div class="cover c1" style="width:64px;height:96px"></div></div><div class="stack"><div class="t">Pride and Prejudice</div><div class="sub">Jane Austen</div></div><div class="trail"><span class="status">38%</span></div></div></div><div class="note">1 match in titles and authors</div><div class="kb"><div class="kr"><div class="k">q</div><div class="k">w</div><div class="k inv">e</div><div class="k">r</div><div class="k">t</div><div class="k">y</div><div class="k">u</div><div class="k">i</div><div class="k">o</div><div class="k">p</div></div><div class="kr"><div class="k">a</div><div class="k">s</div><div class="k">d</div><div class="k">f</div><div class="k">g</div><div class="k">h</div><div class="k">j</div><div class="k">k</div><div class="k">l</div></div><div class="kr"><div class="k w"><img class="i" src="icons/shift.svg" alt=""></div><div class="k">z</div><div class="k">x</div><div class="k">c</div><div class="k">v</div><div class="k">b</div><div class="k">n</div><div class="k">m</div><div class="k w"><img class="i" src="icons/backspace.svg" alt=""></div></div><div class="kr"><div class="k w f">123</div><div class="k sp f">space</div><div class="k done inv">Search</div></div></div>
 </div></div></body></html>

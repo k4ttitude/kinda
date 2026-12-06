@@ -4,42 +4,10 @@
 <title>Kinda: Book details, delete confirm</title>
 <link rel="stylesheet" href="kinda.css">
 </head><body><div class="screen"><div class="safe"><style>
-.row.set { gap: 16px; }
-.row.set { gap: 0; }
-.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
-.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
-.row.set .ctl > .seg { width: 100%; }
-.row.set .seg > div { font-size: var(--fs-xs); }
-.row.set.tall { height: 120px; }
-.note { padding: 16px 32px 0; font-size: var(--fs-s); }
-.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 20px; padding: 0 64px; text-align: center; }
-.empty img { width: 96px; height: 96px; }
-.empty h2 { font-size: var(--fs-l); font-weight: 600; }
-.empty p { font-size: var(--fs-m); }
-
-.bd { display: flex; gap: 32px; padding: 32px; }
-.bd .meta { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.bd { display: flex; gap: 32px; padding: 32px; flex: none; }
+.bd .meta { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .bd .t { font-size: var(--fs-l); font-weight: 600; line-height: 1.15; }
-.bd .a { font-size: var(--fs-m); margin-top: 8px; }
-.facts { padding: 0 32px; }
-.facts div { display: flex; justify-content: space-between; height: 64px; align-items: center; font-size: var(--fs-s);
-  background: var(--divider) bottom / 100% 1px no-repeat; }
-.facts div span:first-child { font-weight: 600; }
-.acts { margin-top: auto; padding: 32px; display: flex; flex-direction: column; gap: 16px; }
-.acts .two { display: flex; gap: 16px; } .acts .two .btn { flex: 1; }
-</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Book details</div></div>
-<div class="bd"><div class="cover c1" style="width:220px;height:330px"><div class="cin"><div class="ct">Pride and Prejudice</div><div class="ca">Jane Austen</div></div></div><div class="meta"><div class="t">Pride and Prejudice</div><div class="a">Jane Austen</div>
-<div class="progress" style="margin-top:auto"><i style="width:38%"></i></div><div class="s" style="margin-top:10px">38% · Chapter 22 of 61</div></div></div>
-<div class="facts">
- <div><span>Last read</span><span>Today, 14:05</span></div>
- <div><span>Format</span><span>EPUB · 612 KB</span></div>
- <div><span>Folder</span><span>Classics</span></div>
- <div><span>Time read</span><span>5 h 40 min</span></div>
-</div>
-<div class="acts"><div class="btn primary full">Continue reading</div>
-<div class="two"><div class="btn"><img class="i" src="icons/check.svg" alt="">Mark finished</div><div class="btn">Mark unread</div></div>
-<div class="btn full"><img class="i" src="icons/trash.svg" alt="">Delete book</div></div><div class="dialog" style="top:380px">
-<h2>Delete this book?</h2><p>"Pride and Prejudice" and its reading progress will be removed from the SD card. Reading stats stay.</p>
-<div class="actions"><div class="btn">Cancel</div><div class="btn primary">Delete</div></div></div>
+.bd .a { font-size: var(--fs-m); }
+.bd .spacer { flex: 1; }
+</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Book details</div></div><div class="bd"><div class="cover c1" style="width:230px;height:345px"><div class="cin"><div class="ct">Pride and Prejudice</div><div class="ca">Jane Austen</div></div></div><div class="meta"><div class="t">Pride and Prejudice</div><div class="a">Jane Austen</div><div class="spacer"></div><div class="progress"><i style="width:38%"></i></div><div class="s">38% · Chapter 22 of 61</div></div></div><div class="kv"><div><span>Last read</span><span>Today, 14:05</span></div><div><span>Format</span><span>EPUB · 612 KB</span></div><div><span>Folder</span><span>Classics</span></div><div><span>Time read</span><span>5 h 40 min</span></div></div><div class="actions col page"><div class="btn primary">Continue reading</div><div class="actions"><div class="btn"><img class="i" src="icons/check.svg" alt="">Mark finished</div><div class="btn">Mark unread</div></div><div class="btn"><img class="i" src="icons/trash.svg" alt="">Delete book</div></div><div class="dialog"><h2>Delete this book?</h2><p>"Pride and Prejudice" and its reading progress will be removed from the SD card. Reading stats stay.</p><div class="actions"><div class="btn">Cancel</div><div class="btn primary">Delete</div></div></div>
 </div></div></body></html>
