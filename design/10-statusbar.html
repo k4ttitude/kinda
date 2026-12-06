@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=684">
+<title>Kinda: Status bar settings</title>
+<link rel="stylesheet" href="kinda.css">
+</head><body><div class="screen"><div class="safe"><style>
+.row.set { gap: 16px; }
+.row.set { gap: 0; }
+.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
+.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
+.row.set .ctl > .seg { width: 100%; }
+.row.set .seg > div { font-size: var(--fs-xs); }
+.row.set.tall { height: 120px; }
+.note { padding: 16px 32px 0; font-size: var(--fs-s); }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; padding: 0 64px; text-align: center; }
+.empty img { width: 96px; height: 96px; }
+.empty h2 { font-size: var(--fs-l); font-weight: 600; }
+.empty p { font-size: var(--fs-m); }
+
+.pv { margin: 16px 32px 0; border: 2px solid var(--stroke); border-radius: var(--radius); padding: 16px 24px 12px; flex: none; }
+.pvtext { font-family: var(--font-read); font-size: 32px; line-height: 1.5; }
+.pv .sbar { left: 0; right: 0; }
+.pvbar { position: relative; height: 6px; margin-top: 8px; } .pvbar::before { content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 2px; background: #000; }
+.pvbar i { position: absolute; left: 0; top: 0; bottom: 0; background: #000; }
+  display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Status bar</div></div><div class="pv"><div class="pvtext">…must be in want of a wife. However little known the feelings or views of such a man may be on his first entering</div>
+<div class="sbar" style="position:static;margin-top:18px"><div class="sl">Chapter 1</div><div class="sc">3 / 14</div><div class="sr">1% · <img class="i" src="icons/battery.svg" alt=""> 82%</div></div>
+<div class="pvbar"><i style="width:1%"></i></div></div><div class="rows"><div class="row "><div class="label">Position</div><div class="value">Top and bottom</div><img class="i" src="icons/chevron-right.svg" alt=""></div><div class="row set "><div class="label">Text size</div><div class="ctl"><div class="seg n3"><div class="">S</div><div class="on">M</div><div class="">L</div></div></div></div><div class="row "><div class="label">Progress bar</div><div class="value">Thin</div><img class="i" src="icons/chevron-right.svg" alt=""></div><div class="row set "><div class="label">Separators</div><div class="ctl"><div class="toggle "><div class="sw"></div></div></div></div></div><div class="pager"><div class="iconbtn off"><img class="i" src="icons/prev.svg" alt=""></div><div class="mid">Page 1 of 2</div><div class="iconbtn"><img class="i" src="icons/next.svg" alt=""></div></div>
+</div></div></body></html>

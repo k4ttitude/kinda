@@ -1,0 +1,75 @@
+/* Kinda design tokens. Values are panel pixels at 1:1 (684x1216 portrait, about 297 ppi).
+   1 px = 0.0855 mm, 1 pt = 4.125 px. */
+
+/* Inter (UI) and Literata (reading), both OFL with Vietnamese.
+   Mockups load them from Google Fonts. Firmware ships the static TTFs named in README.md. */
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=block");
+
+:root {
+  /* Panel */
+  --panel-w: 684px;
+  --panel-h: 1216px;
+  --inset: 2px;              /* safe area: 680x1212. Only the lock screen uses the full panel. */
+
+  /* The 16 panel grays, level 0 (black) to 15 (paper). */
+  --g0: #000000; --g1: #111111; --g2: #222222; --g3: #333333;
+  --g4: #444444; --g5: #555555; --g6: #666666; --g7: #777777;
+  --g8: #888888; --g9: #999999; --g10: #AAAAAA; --g11: #BBBBBB;
+  --g12: #CCCCCC; --g13: #DDDDDD; --g14: #EEEEEE; --g15: #FFFFFF;
+
+  /* Interactive UI uses only these two. */
+  --ink: var(--g0);
+  --paper: var(--g15);
+
+  /* Type */
+  --font-ui: "Inter", sans-serif;
+  --font-read: "Literata", serif;
+  --fs-xs: 22px;   /* 5.3 pt: status strip, captions under covers */
+  --fs-s: 26px;    /* 6.3 pt: secondary lines, labels, page indicator */
+  --fs-m: 30px;    /* 7.3 pt: list rows, buttons, body UI text */
+  --fs-l: 38px;    /* 9.2 pt: screen titles, book title on home */
+  --fs-xl: 56px;   /* 13.6 pt: big numbers in stats */
+  --fw-regular: 400;
+  --fw-bold: 600;
+  --lh-ui: 1.25;
+
+  /* Reader defaults (user-adjustable range 24 to 64 px) */
+  --read-size: 32px;
+  --read-lh: 1.5;
+  --read-margin-x: 40px;
+  --read-margin-top: 52px;   /* body height 1104 = 23 lines of 48 */
+  --read-margin-bottom: 56px;
+  --status-xs: 20px; /* status bar small */
+  --status-s: 22px;  /* status bar medium (default) */
+  --status-m: 26px;  /* status bar large */
+
+  /* Spacing (8 px grid) */
+  --sp-1: 8px; --sp-2: 16px; --sp-3: 24px; --sp-4: 32px; --sp-6: 48px; --sp-8: 64px;
+  --margin: 32px;    /* screen side margin */
+
+  /* Lines and corners */
+  --line: 2px;       /* outlines of controls: buttons, selects, fields */
+  /* Light stroke for static chrome: control outlines, separators. Level 11. On the panel mid grays
+     look lighter than their hex, so check this on the device before settling on it. */
+  --stroke: var(--g11);
+  --tint: var(--g14);  /* very light background, static sections only (heatmap panel) */
+  --line-bold: 4px;  /* selected outline, dialog frame */
+  /* Dividers between rows: a 1 px line with 1 px on, 2 px off. It reads as a light gray
+     at 297 ppi but is pure black and white, so it still updates with a fast refresh. */
+  --divider: repeating-linear-gradient(to right, #000 0 1px, transparent 1px 3px);
+  --divider-v: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px 3px);
+  /* Small radius with a continuous-curvature corner (squircle), like Apple's corners.
+     Firmware: draw corners from a precomputed superellipse mask (n = 4). */
+  --radius: 12px;    /* buttons, selects, fields, dialogs, popups */
+  --radius-s: 6px;   /* covers, thumbnails, small cells */
+
+  /* Sizes */
+  --touch-min: 80px;
+  --control: 60px;   /* visual height of buttons, fields, steppers; the row around them keeps the 80 px target */
+  --row: 96px;       /* list row, settings row */
+  --row-book: 108px; /* library row with thumbnail, 8 per page */
+  --strip: 48px;     /* system strip: time, Wi-Fi, battery */
+  --header: 96px;    /* back button + title */
+  --footer: 96px;    /* pager: prev, page x of y, next */
+  --icon: 40px;
+}

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=684">
+<title>Kinda: Reading stats</title>
+<link rel="stylesheet" href="kinda.css">
+</head><body><div class="screen"><div class="safe"><style>
+.row.set { gap: 16px; }
+.row.set { gap: 0; }
+.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
+.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
+.row.set .ctl > .seg { width: 100%; }
+.row.set .seg > div { font-size: var(--fs-xs); }
+.row.set.tall { height: 120px; }
+.note { padding: 16px 32px 0; font-size: var(--fs-s); }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; padding: 0 64px; text-align: center; }
+.empty img { width: 96px; height: 96px; }
+.empty h2 { font-size: var(--fs-l); font-weight: 600; }
+.empty p { font-size: var(--fs-m); }
+
+.today { display: flex; padding: 24px 32px 0; } .today > div { flex: 1; }
+.n { font-size: var(--fs-xl); font-weight: 600; line-height: 1.1; } .n2 { font-size: var(--fs-l); font-weight: 600; line-height: 1.15; }
+.k { font-size: var(--fs-s); }
+.goal { padding: 20px 32px 8px; }
+.bars { position: relative; height: 250px; display: flex; align-items: flex-end; justify-content: space-between; padding: 0 32px 0 80px; flex: none; }
+.bc { width: 52px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.bc i { width: 52px; background: #000; display: block; border-radius: 4px 4px 0 0; }
+.goalline { position: absolute; left: 32px; right: 32px; bottom: 124px; height: 1px; background: var(--divider); }
+.goalline span { position: absolute; left: 0; top: -14px; }
+.tot { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 16px 32px 0; }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Reading stats</div></div>
+<div class="today"><div><div class="n">24 min</div><div class="k">today</div></div><div><div class="n">31</div><div class="k">pages today</div></div></div>
+<div class="goal"><div class="s">Daily goal: 24 of 30 min</div><div class="progress" style="margin-top:12px"><i style="width:80%"></i></div></div>
+<div class="group">This week, minutes per day (total 3 h 10 min)</div>
+<div class="bars"><div class="bc"><span class="xs">42</span><i style="height:125.99999999999999px"></i><span class="xs">M</span></div><div class="bc"><span class="xs">18</span><i style="height:54.0px"></i><span class="xs">T</span></div><div class="bc"><span class="xs">35</span><i style="height:105.0px"></i><span class="xs">W</span></div><div class="bc"><span class="xs">20</span><i style="height:60.0px"></i><span class="xs">T</span></div><div class="bc"><span class="xs">51</span><i style="height:153.0px"></i><span class="xs">F</span></div><div class="bc"><span class="xs">24</span><i style="height:72.0px"></i><span class="xs">S</span></div><div class="bc"><span class="xs"></span><i style="height:0.0px"></i><span class="xs">S</span></div><div class="goalline"><span class="xs">30</span></div></div>
+<div class="group">Totals</div>
+<div class="tot"><div><div class="n2">96 h</div><div class="k">read in total</div></div><div><div class="n2">23</div><div class="k">books finished</div></div>
+<div><div class="n2">6 days</div><div class="k">current streak</div></div><div><div class="n2">18</div><div class="k">active days this month</div></div></div><div class="pager"><div class="iconbtn off"><img class="i" src="icons/prev.svg" alt=""></div><div class="mid">Page 1 of 2</div><div class="iconbtn"><img class="i" src="icons/next.svg" alt=""></div></div>
+</div></div></body></html>

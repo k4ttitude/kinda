@@ -1,0 +1,210 @@
+/* Kinda components. Every rule here uses only --ink and --paper,
+   except .cover, .art and .read (content that gets a full refresh). */
+@import url("tokens.css");
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #888; }
+/* Every rounded corner uses the squircle shape. */
+* { corner-shape: squircle; }
+/* A divider: 1 px dotted line on the bottom (or top) edge. */
+.dv-b { background-image: var(--divider); background-size: 100% 1px; background-repeat: no-repeat; background-position: bottom; }
+.dv-t { background-image: var(--divider); background-size: 100% 1px; background-repeat: no-repeat; background-position: top; }
+body { width: var(--panel-w); height: var(--panel-h); }
+.screen {
+  position: relative; width: var(--panel-w); height: var(--panel-h); overflow: hidden;
+  background: var(--paper); color: var(--ink);
+  font-family: var(--font-ui); font-size: var(--fs-m); line-height: var(--lh-ui);
+  font-weight: var(--fw-regular);
+}
+.safe { position: absolute; inset: var(--inset); display: flex; flex-direction: column; }
+img.i { width: var(--icon); height: var(--icon); display: block; }
+img.i-s { width: 30px; height: 30px; display: block; }
+.inv { background: var(--ink); color: var(--paper); }
+.inv img.i, .inv img.i-s, img.i.inv-i { filter: invert(1); }
+.b { font-weight: var(--fw-bold); }
+.s { font-size: var(--fs-s); }
+.xs { font-size: var(--fs-xs); }
+.l { font-size: var(--fs-l); }
+.grow { flex: 1; min-width: 0; }
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* System strip: time left, Wi-Fi and battery right. */
+.strip {
+  height: var(--strip); flex: none; display: flex; align-items: center; gap: var(--sp-2);
+  padding: 0 var(--margin); font-size: var(--fs-xs);
+}
+.strip .sp { flex: 1; }
+.strip img { width: 32px; height: 32px; }
+
+/* Header: back button, title, optional actions. Lyra-style bold underline. */
+.header {
+  height: var(--header); flex: none; display: flex; align-items: center;
+  border-bottom: var(--line) solid var(--stroke);
+}
+.header .title { flex: 1; min-width: 0; font-size: var(--fs-l); font-weight: var(--fw-bold);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: var(--margin); }
+.header .back + .title { padding-left: 0; }
+.iconbtn { width: var(--row); height: var(--row); flex: none; display: flex; align-items: center; justify-content: center; }
+.header .iconbtn { height: calc(var(--header) - var(--line-bold)); }
+.iconbtn.sel { outline: var(--line-bold) solid var(--ink); outline-offset: -14px; border-radius: var(--radius); }
+
+/* Rows */
+.rows { flex: 1; display: flex; flex-direction: column; }
+.row {
+  height: var(--row); flex: none; display: flex; align-items: center; gap: var(--sp-3);
+  padding: 0 var(--margin);
+  background-image: var(--divider); background-size: calc(100% - 2 * var(--margin)) 1px;
+  background-repeat: no-repeat; background-position: bottom center;
+}
+.row.inv { background-image: none; }
+.row:last-child { background-image: none; }
+.row .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .sub { font-size: var(--fs-s); }
+.row .value { font-size: var(--fs-s); white-space: nowrap; }
+.row .stack { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.row.tall { height: 120px; }
+.group {
+  height: 64px; flex: none; display: flex; align-items: flex-end; padding: 0 var(--margin) 10px;
+  font-size: var(--fs-s); font-weight: var(--fw-bold);
+}
+
+/* Pager: lists are paged, never scrolled. */
+.pager {
+  height: var(--footer); flex: none; display: flex; align-items: center;
+  font-size: var(--fs-s);
+}
+.pager .mid { flex: 1; text-align: center; }
+.pager .off { visibility: hidden; }
+
+/* Buttons: the primary action is filled black; every other button is text only.
+   Controls. Static chrome (borders, separators) may be light gray: it is drawn once with the
+   screen and never changes. Every pixel that changes on a tap (selection, slider fill, knob)
+   switches only between black and white, so taps still use the fast refresh. */
+.btn {
+  height: var(--control); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2);
+  padding: 0 var(--sp-4); border: var(--line) solid transparent; font-size: var(--fs-m);
+  font-weight: var(--fw-bold); white-space: nowrap; background: var(--paper); border-radius: var(--radius);
+}
+.btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.btn.primary img.i { filter: invert(1); }
+.btn.full { display: flex; width: 100%; }
+.select {
+  height: var(--control); display: inline-flex; align-items: center; gap: var(--sp-1);
+  font-size: var(--fs-m);
+}
+.select img { width: 28px; height: 28px; }
+.field {
+  height: var(--control); display: flex; align-items: center; padding: 0 4px;
+  border-bottom: var(--line) solid var(--ink); font-size: var(--fs-m);
+}
+
+/* Settings rows put the label in 40% and the control in 60% of the width inside the margins. */
+/* Button group: no outline, light separators between items. The chosen item is a black block
+   that runs from separator to separator and is exactly as tall as them. The separators never change. */
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); height: 48px; align-items: stretch; }
+.seg.n2 > div:first-child { grid-column: 2; }
+.seg.n1 > div:first-child { grid-column: 3; }
+.seg > div { display: flex; align-items: center; justify-content: center; font-size: var(--fs-s); white-space: nowrap; }
+.seg > div + div { border-left: 2px solid var(--stroke); }
+.seg > .on { background: var(--ink); color: var(--paper); font-weight: var(--fw-bold); background-clip: padding-box; }
+
+/* Tabs: text labels on a light baseline, the active one underlined in black. */
+.tabs-u { display: flex; height: var(--touch-min); box-shadow: inset 0 -2px 0 var(--stroke); }
+.tabs-u > div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--fs-m); }
+.tabs-u > .on { font-weight: var(--fw-bold); box-shadow: inset 0 -5px 0 var(--ink); }
+
+/* Toggle: off is a black knob in a white box with a black border; on is the opposite,
+   a black box with a white knob. The one control with an outline. */
+.toggle { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-s); }
+.toggle .sw { width: 72px; height: 40px; position: relative; border-radius: var(--radius);
+  border: var(--line) solid var(--ink); background: var(--paper); }
+.toggle .sw::after { content: ""; position: absolute; top: 4px; left: 4px; width: 28px; height: 28px; background: var(--ink); border-radius: 4px; }
+.toggle.on .sw { background: var(--ink); }
+.toggle.on .sw::after { left: auto; right: 4px; background: var(--paper); }
+
+/* Slider (frontlight pull-down only), no outline: a dotted line for the full range,
+   a black bar for the value. */
+.slider { display: flex; align-items: center; gap: var(--sp-1); width: 100%; }
+.slider .track { flex: 1; height: 28px; position: relative;
+  background: repeating-linear-gradient(to right, #000 0 2px, transparent 2px 6px) center / 100% 2px no-repeat; }
+.slider .track b { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink); border-radius: 4px; }
+.slider .iconbtn { width: 64px; height: var(--touch-min); }
+.slider .iconbtn img { width: 32px; height: 32px; }
+
+/* Progress bar: only the read part is drawn. No track. */
+.progress { height: 8px; position: relative; }
+.progress > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink); border-radius: 2px; }
+
+/* Dialogs and popups: white box, thick frame, square corners. */
+.dialog {
+  position: absolute; left: 40px; right: 40px; background: var(--paper);
+  border: var(--line) solid var(--ink); padding: var(--sp-4); border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: var(--sp-3);
+}
+.dialog h2 { font-size: var(--fs-l); font-weight: var(--fw-bold); line-height: 1.2; }
+.dialog p { font-size: var(--fs-m); }
+.dialog .actions { display: flex; gap: var(--sp-2); }
+.dialog .actions .btn { flex: 1; }
+.toast {
+  position: absolute; left: 40px; right: 40px; padding: var(--sp-3) var(--sp-4);
+  background: var(--ink); color: var(--paper); font-size: var(--fs-m); border-radius: var(--radius);
+  display: flex; align-items: center; gap: var(--sp-3);
+}
+
+/* Covers and images: grays allowed (full refresh). */
+.cover {
+  position: relative; container-type: inline-size; overflow: hidden; flex: none;
+  border: 1px solid var(--ink); border-radius: var(--radius-s);
+  font-family: var(--font-read); text-align: center;
+}
+.cover .cin { position: absolute; inset: 0; padding: 9cqw 8cqw; display: flex; flex-direction: column;
+  justify-content: space-between; }
+.cover .ct { font-size: 13cqw; line-height: 1.1; font-weight: 600; }
+.cover .ca { font-size: 7.5cqw; }
+.cover.c1 { background: var(--g14); color: var(--g0); box-shadow: inset 0 0 0 4cqw var(--g14), inset 0 0 0 4.8cqw var(--g3); }
+.cover.c2 { background: var(--g2); color: var(--g15); }
+.cover.c3 { background: var(--g10); color: var(--g0); }
+.cover.c4 { background: var(--g1); color: var(--g13); }
+.cover.c4 .cin { justify-content: flex-end; gap: 6cqw; }
+.cover.c5 { background: var(--g12); color: var(--g0); }
+.cover.c5::before { content: ""; position: absolute; left: 0; right: 0; top: 42%; height: 16%; background: var(--g3); }
+.cover.c6 { background: var(--g13); color: var(--g1); text-align: left; }
+.cover.c7 { background: var(--g6); color: var(--g15); }
+.cover.c8 { background: var(--g15); color: var(--g0); }
+.cover.c8::before { content: ""; position: absolute; left: 8cqw; right: 8cqw; top: 50%; height: 1.2cqw; background: var(--g0); }
+.cover.c9 { background: var(--g4); color: var(--g14); }
+.cover.c10 { background: var(--g11); color: var(--g1); }
+.cover > * { position: relative; }
+
+/* Reader page: anti-aliased body text (gray edges, full refresh). */
+.read {
+  position: absolute; inset: 0; font-family: var(--font-read);
+  font-size: var(--read-size); line-height: var(--read-lh); color: var(--g0);
+}
+.read .body { position: absolute; left: var(--read-margin-x); right: var(--read-margin-x);
+  top: var(--read-margin-top); bottom: var(--read-margin-bottom); overflow: hidden;
+  text-align: justify; hyphens: auto; }
+.read .body p { text-indent: 1.4em; }
+.read .body p.first { text-indent: 0; }
+.read .body h3 { background: var(--paper); font-size: 1.25em; line-height: calc(var(--read-size) * var(--read-lh)); font-weight: 600;
+  text-align: center; margin: 0 0 calc(var(--read-size) * var(--read-lh)); }
+.sbar { position: absolute; left: var(--read-margin-x); right: var(--read-margin-x); display: flex;
+  align-items: center; gap: 16px; font-family: var(--font-ui); font-size: var(--status-s); color: var(--g0); }
+.sbar.top { top: 12px; }
+.sbar.bottom { bottom: 14px; }
+.sbar .sl, .sbar .sr { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sbar .sr { text-align: right; }
+.sbar .sc { flex: none; }
+.sbar img { width: 28px; height: 28px; display: inline-block; vertical-align: middle; }
+.sbar-progress { position: absolute; left: var(--read-margin-x); right: var(--read-margin-x); height: 4px; }
+.sbar-progress > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--g0); }
+.cover.c1 .cin { padding: 16cqw 12cqw; }
+.cover.c1 .ct { font-size: 11cqw; }
+
+/* Ruled Lines, dashed, 2 px, 6 px under the baseline of each 48 px line. */
+:root { --rule-dashed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='48'%3E%3Crect x='0' y='41' width='10' height='2'/%3E%3C/svg%3E"); }
+
+/* Overlays (pull-down, dropdowns, dialogs, reader menu, keyboard) appear with a fast refresh,
+   so their lines are black. 1 px black reads light at 297 ppi. */
+.dialog, .menu, .kb, .pull, .rtop, .rbot { --stroke: var(--ink); }
+.dialog .seg > div + div, .pull .seg > div + div { border-left-width: 1px; }

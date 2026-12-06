@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=684">
+<title>Kinda: Setting screen: a number with - and +</title>
+<link rel="stylesheet" href="kinda.css">
+</head><body><div class="screen"><div class="safe"><style>
+.row.set { gap: 16px; }
+.row.set { gap: 0; }
+.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
+.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
+.row.set .ctl > .seg { width: 100%; }
+.row.set .seg > div { font-size: var(--fs-xs); }
+.row.set.tall { height: 120px; }
+.note { padding: 16px 32px 0; font-size: var(--fs-s); }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; padding: 0 64px; text-align: center; }
+.empty img { width: 96px; height: 96px; }
+.empty h2 { font-size: var(--fs-l); font-weight: 600; }
+.empty p { font-size: var(--fs-m); }
+
+.preview { height: 250px; flex: none; margin: 16px 32px 8px; border: 2px solid var(--stroke); border-radius: var(--radius);
+  padding: 18px 24px; font-family: var(--font-read); font-size: 32px; line-height: 1.5; overflow: hidden; text-align: justify; }
+
+.val { display: flex; align-items: center; justify-content: center; gap: 24px; margin-top: 48px; }
+.val .iconbtn img { width: 48px; height: 48px; }
+.field.num { width: 260px; height: 96px; justify-content: center; font-size: var(--fs-xl); font-weight: 600; }
+.field.num .unit { font-size: var(--fs-m); font-weight: 400; margin-left: 10px; }
+.caret { display: inline-block; width: 3px; height: 56px; background: #000; margin-left: 6px; }</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Size</div></div><div class="preview">It is a truth universally ac&shy;knowl&shy;edged, that a single man in pos&shy;ses&shy;sion of a good fortune, must be in want of a wife. Tiếng Việt có dấu: ệ, ẫ, ở, ựa.</div><div class="val"><div class="iconbtn"><img class="i" src="icons/minus.svg" alt=""></div>
+<div class="field num">32<span class="caret"></span><span class="unit">px</span></div>
+<div class="iconbtn"><img class="i" src="icons/plus.svg" alt=""></div></div>
+<div class="note" style="text-align:center">From 24 to 64 px. Changes apply as you go.</div>
+</div></div></body></html>

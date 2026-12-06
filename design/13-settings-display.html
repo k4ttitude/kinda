@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=684">
+<title>Kinda: Settings, display</title>
+<link rel="stylesheet" href="kinda.css">
+</head><body><div class="screen"><div class="safe"><style>
+.row.set { gap: 16px; }
+.row.set { gap: 0; }
+.row.set .label { flex: none; width: 40%; white-space: normal; line-height: 1.15; padding-right: 16px; }
+.row.set .ctl { flex: none; width: 60%; display: flex; justify-content: flex-end; }
+.row.set .ctl > .seg { width: 100%; }
+.row.set .seg > div { font-size: var(--fs-xs); }
+.row.set.tall { height: 120px; }
+.note { padding: 16px 32px 0; font-size: var(--fs-s); }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; padding: 0 64px; text-align: center; }
+.empty img { width: 96px; height: 96px; }
+.empty h2 { font-size: var(--fs-l); font-weight: 600; }
+.empty p { font-size: var(--fs-m); }
+</style><div class="strip"><span>14:32</span><span class="sp"></span><img class="i-s" src="icons/wifi.svg" alt=""><img class="i-s" src="icons/battery.svg" alt=""><span>82%</span></div><div class="header"><div class="iconbtn back"><img class="i" src="icons/back.svg" alt=""></div><div class="title">Display</div></div><div class="rows"><div class="row "><div class="label">Full refresh every</div><div class="value">8 pages</div><img class="i" src="icons/chevron-right.svg" alt=""></div><div class="row "><div class="label">Default text darkness</div><div class="value">70%</div><img class="i" src="icons/chevron-right.svg" alt=""></div></div><div class="note" style="padding-bottom:32px">A full refresh flashes the screen once and clears ghosting.</div>
+</div></div></body></html>

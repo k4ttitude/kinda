@@ -1,0 +1,128 @@
+# Kinda screen designs
+
+Static mockups for every Kinda screen. Each `NN-screen-state.html` is exactly 684×1216, the panel in portrait at 1:1. Open [index.html](index.html) to see them all at 40%.
+
+`build.py` writes every HTML file from shared parts (strip, header, pager, sample books). Edit it and run `python3 build.py`, so the shared parts stay identical. The mockups load Inter and Literata from Google Fonts, so they need a network connection to render with the right fonts.
+
+## Design system guideline
+
+These rules came out of the review rounds with the owner on 2026-12-06. Each one says why.
+
+### Refresh and gray
+1. **Taps change only black and white pixels.** The fast refresh drives only the pixels that change, and only to black or white. So a selection, a slider fill, a toggle knob or a pressed state switches between black and white and never touches a gray pixel.
+2. **A screen's static chrome may be light gray.** A new screen is drawn with a grayscale update, and pixels that never change afterwards survive later fast refreshes. Separators, the header line, the tab baseline and the heatmap panel use light gray (`--stroke`, level 11; `--tint`, level 14). A separator stays drawn even next to a selected item, so selection never changes a gray pixel.
+3. **Anything that appears over a screen is black and white only.** Pull-downs, dropdowns, dialogs, the reader menu and the keyboard appear with a fast refresh. Their lines are 1 px black instead of light gray (1 px black reads light at 297 ppi). A dialog has a 2 px black frame. Nothing behind it is dimmed.
+4. **Content may use all 16 grays:** covers, images, anti-aliased reading text, the heatmap cells, the lock screen.
+
+### Strokes and shapes
+
+> **Not final.** The owner is not fully sure about the control style below (rules 5 to 10) and it may change later. The home screen is settled: the owner likes it.
+
+5. **As few strokes as possible. Controls are never outlined.** Row dividers are 1 px dotted lines (1 on, 2 off). A text input is an underline only.
+6. **Buttons: the primary action is filled black; every other button is text only.** No outlined buttons.
+7. **Button groups have no outline.** Light vertical separators sit between the items. The chosen item is a black block that runs from separator to separator and is exactly as tall as them (48 px). Use a button group only for 3 options or fewer, laid out in 3 even columns in the control column, right-aligned (a 2-option group takes the right two columns). Anything with more options, or labels that don't fit a column, is a dropdown. Reason: groups line up in the same columns on every screen.
+8. **Tabs** are labels on a light baseline; the active tab is bold with a black underline.
+8b. **Settings show "Value >".** A setting that picks from a list or holds a number or text is a row: label left, current value and a chevron right. Tapping it opens the setting's own screen: a list with a check mark for a choice (`13-settings-key`), or an underlined input for a number or text, with - and + buttons on both sides when the value steps (`09-typography-size`). Button groups (3 options or fewer) and toggles stay in the row because they change with one tap.
+9. **Toggles have no On/Off text.** On is a black box with a white knob on the right. Off is the opposite: a white box with a 2 px black border and a black knob on the left. This is the one control with an outline. Knob radius 4 px.
+10. **Sliders exist only in the frontlight pull-down.** Settings use "Value >" rows instead. A slider has no outline: a dotted line shows the full range and a black bar shows the value, with plain - and + icons.
+11. **Corners are a small squircle** (continuous curvature, like Apple's): 12 px on controls and dialogs, 6 px on covers and small cells. In CSS this is `corner-shape: squircle`. The firmware draws corners from a precomputed superellipse mask with n = 4.
+
+### Sizes and type
+12. **Settings rows split 40/60:** the label takes 40% of the width inside the margins, the control 60%. **Controls look 60 px tall**; the row around them keeps the 80 px touch target. Rows are 96 px, library rows 108 px (8 per page).
+13. **One UI typeface (Inter) in five sizes and two weights.** Values and text inputs use 30 px regular; the big number on a setting screen uses 56 px. Headings use sentence case.
+
+### Navigation and controls
+14. **Frontlight lives only in a pull-down** from the top edge (swipe down, or hold HOME), over any screen. It is not in the reader menu or in settings.
+15. **Use icon-only items where the icon is clear and the set is small and fixed,** like the reader menu's bottom bar and header actions (search, view). Lists and settings keep text labels.
+16. **Nothing animates or scrolls.** Lists are paged with a pager ("Page 1 of 27"). PREV, NEXT and the volume keys turn list pages. There is no focus cursor.
+17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens a screen with File browser and File transfer, where "..." becomes "<". The space above the last row is intended, to set it apart.
+18. **Don't repeat information.** No book count next to "+210 more", no stats row when the heatmap already leads to stats, no On/Off next to a toggle.
+19. **Progress bars draw only the read part.** No track, no outline, no end dot. The reader's status bar line works the same way.
+20. **Icons are simple and temporary.** The set in `icons/` is a stand-in, to be refined later. Keep new icons as plain line drawings on the 40 px grid.
+
+## Lock and boot screens
+
+- **Current book** (`01-lock-book`, `01-lock-book-fit`): the cover fills the whole panel. The owner picks Crop (fill, cut the edges) or Fit (whole cover, letterboxed) under Settings, Power, like CrossPoint. A small panel sits over the cover near the bottom: read percent ("38%"), chapter title and page in chapter ("12/30"). Its background is a solid light gray; blur it if the firmware can afford it. No title, author or wake hint.
+- **User image and built-in art** (`01-lock-image`, `01-lock-art`): to be decided. During implementation, draw a placeholder.
+- **Boot** (`02-boot`): the wordmark and its font are settled. The icon may change later.
+
+## Tokens
+
+All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are 40×40 SVGs in `icons/`, drawn with 3 px square-capped strokes.
+
+| Token | Value | Use |
+|---|---|---|
+| `--fs-xs` | 22 px | System strip, captions |
+| `--fs-s` | 26 px | Secondary lines, labels, pager |
+| `--fs-m` | 30 px | Rows, buttons, body UI text |
+| `--fs-l` | 38 px | Screen titles, book titles, stat numbers |
+| `--fs-xl` | 56 px | The big number on the stats screen |
+| `--fw-regular`, `--fw-bold` | 400, 600 | The only two weights |
+| `--sp-1` to `--sp-8` | 8, 16, 24, 32, 48, 64 px | Spacing on an 8 px grid |
+| `--margin` | 32 px | Screen side margin |
+| `--line` | 2 px | Input outlines, dialog frames |
+| `--stroke`, `--tint` | level 11, level 14 | Light static chrome; heatmap panel |
+| `--control` | 60 px | Visual height of inputs and buttons |
+| `--divider` | 1 px dotted | Row dividers |
+| `--radius`, `--radius-s` | 12 px, 6 px | Squircle corners |
+| `--strip`, `--header`, `--footer` | 48, 96, 96 px | System strip, title bar, pager |
+| `--read-size`, `--read-lh` | 32 px, 1.5 | Reader default; the user's range is 24 to 64 px |
+| `--read-margin-*` | 52 top, 56 bottom, 40 sides | The body holds exactly 23 lines of 48 px |
+| `--status-xs/s/m` | 20, 22, 26 px | Status bar text sizes small, medium, large |
+
+## Which grays each element uses
+
+| Element | Grays |
+|---|---|
+| System strip, header, rows, pager, buttons, selects, toggles, steppers, segments | `#000` and `#FFF` only |
+| Row dividers | `#000` dots on `#FFF` (look like a light gray) |
+| Dialogs, toasts, dropdowns, reader menu bars, keyboard | `#000` and `#FFF` only |
+| Heatmap and week bars | `#000` and `#FFF` only: an outline means no reading, a small square means read, a filled square means the daily goal was met |
+| Progress bars, level bars | `#000` and `#FFF` only |
+| Book covers and thumbnails | Any of the 16 levels |
+| Reader body text | Black glyphs with anti-aliased gray edges |
+| Reader status bar | `#000` text and a 2 px black progress line |
+| Ruled Lines | `#000` by default. Dark or Light uses a gray, and then a page turn needs a full refresh |
+| Lock screens and boot art | Any of the 16 levels |
+
+## Fonts
+
+Both are under the SIL Open Font License 1.1 and cover Vietnamese.
+
+| Role | Family | Files to ship |
+|---|---|---|
+| UI | Inter 4.1 | `Inter-Regular.ttf`, `Inter-SemiBold.ttf` (static TTFs in the release zip from github.com/rsms/inter) |
+| Reading default | Literata 3 | `Literata-Regular.ttf`, `Literata-SemiBold.ttf`, `Literata-Italic.ttf` (static TTFs from github.com/googlefonts/literata) |
+
+The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and Source Serif 4 as registry examples. All five are OFL and cover Vietnamese.
+
+## Screens
+
+| File | What it shows |
+|---|---|
+| `00-controls` | Every control once: tabs, value row, button group, toggle on and off, buttons |
+| `01-lock-book`, `01-lock-book-fit`, `01-lock-image`, `01-lock-art` | Lock screen: current book cover cropped or fitted, with read %, chapter and page; user image and built-in art are placeholders |
+| `02-boot` | Boot mark, for a slow cold boot |
+| `03-home`, `03-home-no-book` | Home: continue reading, 12-week heatmap and stats, library covers with "+210", stats and settings rows. Also the first run with nothing read |
+| `04-library-*` | List (default), cover grid, sort menu, folder menu, empty, no SD card, indexing |
+| `05-book-details`, `05-book-details-delete` | Book details, delete confirmation |
+| `06-reader-page`, `06-reader-ruled`, `06-reader-statusbar-hidden` | Reader page with status bars, with dashed Ruled Lines, with no status bar |
+| `07-reader-menu`, `07-reader-goto` | Reader menu over the page (icon-only tools); go to by percent or chapter |
+| `08-toc` | Contents, current chapter marked with a bar and "Reading" |
+| `09-typography`, `09-typography-2`, `09-typography-size` | Typography panel, two pages, with a preview. Settings, Reader defaults opens the same panel |
+| `10-statusbar`, `10-statusbar-2`, `10-statusbar-item` | Status bar settings with a live preview; picking an item for a slot |
+| `11-ruled-lines` | Ruled Lines settings with a preview |
+| `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
+| `13-settings*` | Settings home, display, controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |
+| `14-fonts*` | Installed, get fonts with a download running, offline, download failed |
+| `15-wifi*` | Networks, connected network, password entry, wrong password |
+| `16-keyboard-*` | Keyboard: letters (library search), shift on, numbers and symbols. Keys are 63 px wide |
+| `17-transfer`, `17-transfer-no-wifi` | File transfer with address, QR code and received files; Wi-Fi off |
+| `18-frontlight` | Frontlight pull-down over the reader |
+| `19-*` | Confirm dialog, toast, low battery, charging, SD card unreadable, error with retry |
+
+## Notes for the firmware
+
+- The sample data stays consistent within a screen and across home and stats: 214 books, 3 h 10 min this week, a 6-day streak. The reader page shows chapter 1 so it can use public-domain text, while home says chapter 22.
+- The QR code on `17-transfer` is a placeholder pattern and does not scan. Draw a real one.
+- The typography preview should draw 1-bit (no anti-aliasing) while the user steps a value, then refresh fully when the panel closes.
