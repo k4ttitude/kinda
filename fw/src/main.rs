@@ -26,12 +26,16 @@ use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
 use epd::Epd;
 use image::Mono;
-use kinda_ui::{Inputs, Key, test_screen};
+use embassy_futures::{join::join, yield_now};
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex};
+use kinda_ui::{Event, Gestures, Inputs, Key, Ui};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Frames per screen update. Enough to take a pixel fully black or white.
 const UPDATE_FRAMES: usize = 10;
+/// How often the inputs are read.
+const POLL: Duration = Duration::from_millis(20);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
@@ -54,7 +58,7 @@ async fn main(_spawner: Spawner) {
         .with_scl(peripherals.GPIO1);
 
     i2c_scan(&mut bus, "before rails");
-    let mut expander = match Expander::boot(&mut bus).await {
+    let expander = match Expander::boot(&mut bus).await {
         Ok(e) => e,
         Err(e) => {
             log::error!("expander boot failed: {e:?}");
@@ -106,14 +110,24 @@ async fn main(_spawner: Spawner) {
         .with_pin(peripherals.GPIO40);
     let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).expect("frame DMA buffer");
     let mut panel = Epd::new(dpi, ckv, frame, spv, xoe, mode);
+    // Between updates every frame row is a no-op; `Screen::update` keeps it so.
+    panel.frame_mut().fill(epd::NOOP);
 
+    let board = Mutex::new(Board { bus, expander });
+    let events = Channel::new();
     let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
-    let inputs = Inputs::default();
-    let Ok(()) = test_screen::draw(&mut screen.next, &inputs);
-    screen.update(&mut panel, &mut bus, &mut expander, Refresh::Full).await;
-
-    input_test(&mut screen, &mut panel, &mut bus, &mut expander, &boot_key, inputs).await
+    join(input_loop(&board, &boot_key, &events), ui_loop(&mut screen, &mut panel, &board, &events)).await;
 }
+
+/// The I²C bus and the expander, shared by the input poller and the panel's
+/// power sequence.
+struct Board {
+    bus: Bus,
+    expander: Expander,
+}
+
+type Shared<T> = Mutex<NoopRawMutex, T>;
+type Events = Channel<NoopRawMutex, Event, 16>;
 
 /// Logs every I²C address that answers, then the chip ids.
 fn i2c_scan(bus: &mut Bus, label: &str) {
@@ -128,11 +142,11 @@ fn i2c_scan(bus: &mut Bus, label: &str) {
 }
 
 /// How much of the panel an update drives.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Refresh {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Drive {
     /// Clear the whole panel first, then draw. Removes ghosts; flashes.
     Full,
-    /// Drive only the pixels that change.
+    /// Drive only the pixels that change, in the gate rows that change.
     Partial,
 }
 
@@ -144,27 +158,50 @@ struct Screen {
 
 impl Screen {
     /// Powers the panel, turns `shown` into `next`, and powers it off again.
-    async fn update(&mut self, panel: &mut Epd<'_>, bus: &mut Bus, expander: &mut Expander, refresh: Refresh) {
-        match tps::power_on(bus, expander).await {
+    /// Yields between frames so the input poller keeps running. Returns
+    /// whether the panel shows `next` now.
+    async fn update(&mut self, panel: &mut Epd<'_>, board: &Shared<Board>, drive: Drive) -> bool {
+        let rows = match drive {
+            Drive::Full => 0..epd::GATE_ROWS,
+            Drive::Partial => match self.shown.changed_rows(&self.next) {
+                Some(rows) => rows,
+                None => return true,
+            },
+        };
+        let started = Instant::now();
+        let powered = {
+            let mut b = board.lock().await;
+            let Board { bus, expander } = &mut *b;
+            tps::power_on(bus, expander).await
+        };
+        let shown = powered.is_ok();
+        match powered {
             Ok(_) => {
                 panel.output_on();
-                if refresh == Refresh::Full {
-                    panel.clear();
-                    self.shown.clear();
+                if drive == Drive::Full {
+                    panel.clear().await;
+                    self.shown.clear_white();
                 }
-                self.shown.update_frame(&self.next, panel.frame_mut());
+                self.shown.update_frame(&self.next, panel.frame_mut(), rows.clone());
                 for _ in 0..UPDATE_FRAMES {
                     panel.scan();
+                    yield_now().await;
                 }
                 panel.output_off();
-                self.shown.copy_from(&self.next);
+                // Back to all no-ops, so the next update writes only its own rows.
+                panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
+                self.shown.copy_rows(&self.next, rows.clone());
             }
             Err(e) => log::error!("tps: power on failed: {e:?}"),
         }
+        let mut b = board.lock().await;
+        let Board { bus, expander } = &mut *b;
         // Run it outside the log macro: `log` skips its arguments when the level is off.
         if let Err(e) = tps::power_off(bus, expander).await {
             log::error!("tps: power off failed: {e:?}");
         }
+        log::info!("{drive:?} update of gate rows {rows:?} in {} ms", started.elapsed().as_millis());
+        shown
     }
 }
 
@@ -192,46 +229,78 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
                 .filter(|c| c.bezel_key().is_none())
                 .map(|c| Point::new(i32::from(c.x), i32::from(c.y)));
         }
-        Err(e) => log::warn!("touch read failed: {e:?}"),
+        Err(e) => {
+            // Treat it as lifted: a stuck touch would turn into a long press.
+            now.touch = None;
+            log::warn!("touch read failed: {e:?}");
+        }
     }
     now
 }
 
-/// Redraws the test screen on every input change. Holding POWER for 2 s cuts
-/// power.
-async fn input_test(
-    screen: &mut Screen,
-    panel: &mut Epd<'_>,
-    bus: &mut Bus,
-    expander: &mut Expander,
-    boot_key: &Input<'_>,
-    mut inputs: Inputs,
-) -> ! {
+/// Polls every input each `POLL`, turns samples into gestures for the UI,
+/// and cuts power when POWER is held for 2 s.
+async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events) -> ! {
+    let mut gestures = Gestures::new();
+    let mut inputs = Inputs::default();
     let mut power_down_since: Option<Instant> = None;
     loop {
-        let now = read_inputs(bus, expander, boot_key, &inputs);
-        if now != inputs {
-            log::info!("inputs: {now:?}");
-            inputs = now;
-            let Ok(()) = test_screen::draw(&mut screen.next, &inputs);
-            let started = Instant::now();
-            screen.update(panel, bus, expander, Refresh::Partial).await;
-            log::info!("screen updated in {} ms", started.elapsed().as_millis());
-        }
-
-        if inputs.is_pressed(Key::Power) {
-            let since = *power_down_since.get_or_insert_with(Instant::now);
-            if since.elapsed() > Duration::from_secs(2) {
-                log::info!("power off");
-                Timer::after(Duration::from_millis(50)).await;
-                expander.power_off(bus).await;
-                log::warn!("power switch did not cut power");
+        {
+            let mut b = board.lock().await;
+            let Board { bus, expander } = &mut *b;
+            inputs = read_inputs(bus, expander, boot_key, &inputs);
+            if inputs.is_pressed(Key::Power) {
+                let since = *power_down_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(2) {
+                    log::info!("power off");
+                    Timer::after(Duration::from_millis(50)).await;
+                    expander.power_off(bus).await;
+                    log::warn!("power switch did not cut power");
+                    power_down_since = None;
+                }
+            } else {
                 power_down_since = None;
             }
-        } else {
-            power_down_since = None;
         }
+        gestures.update(inputs, Instant::now().as_millis(), |event| {
+            log::info!("{event:?}");
+            if events.try_send(event).is_err() {
+                log::warn!("event queue full, dropped {event:?}");
+            }
+        });
+        Timer::after(POLL).await;
+    }
+}
 
-        Timer::after(Duration::from_millis(20)).await;
+/// Draws the UI and shows it on the panel, then waits for events. Events
+/// that queue up during a panel update are all handled before the next draw.
+async fn ui_loop(screen: &mut Screen, panel: &mut Epd<'_>, board: &Shared<Board>, events: &Events) -> ! {
+    let mut ui = Ui::new();
+    // The first update clears the panel; later ones change only what changed.
+    let mut drive = Drive::Full;
+    loop {
+        let Ok(refresh) = ui.render(&mut screen.next);
+        if let Some(refresh) = refresh {
+            // `Refresh::Screen` asks for a full update once grays exist. The
+            // image is dithered black and white for now, so a partial update
+            // shows every screen without a flash.
+            log::info!("{:?}: {refresh:?}", ui.screen());
+            if screen.update(panel, board, drive).await {
+                drive = Drive::Partial;
+            }
+        }
+        let shown = ui.screen();
+        ui.handle(events.receive().await);
+        // Events that queued during the update. Taps aim at what the user
+        // sees, so once the screen has changed, later taps are dropped: they
+        // would hit a screen that was never shown. Keys and swipes still count.
+        while let Ok(event) = events.try_receive() {
+            let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
+            if is_tap && ui.screen() != shown {
+                log::info!("dropped {event:?}: the screen changed");
+                continue;
+            }
+            ui.handle(event);
+        }
     }
 }

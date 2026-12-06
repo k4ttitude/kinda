@@ -108,13 +108,15 @@ impl<'d> Epd<'d> {
     }
 
     /// EPDiy's clear: 3 cycles of 10 darken, 10 lighten and 3 no-op frames.
-    /// Leaves the screen white. Needs the gate driver on.
-    pub fn clear(&mut self) {
+    /// Leaves the screen white and the frame all no-ops. Needs the gate
+    /// driver on. Yields between frames so other tasks (input polling) run.
+    pub async fn clear(&mut self) {
         for _ in 0..3 {
             for (byte, frames) in [(DARKEN, 10), (LIGHTEN, 10), (NOOP, 3)] {
                 self.frame_mut().fill(byte);
                 for _ in 0..frames {
                     self.scan();
+                    embassy_futures::yield_now().await;
                 }
             }
         }

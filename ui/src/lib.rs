@@ -3,7 +3,19 @@
 
 #![no_std]
 
-pub mod test_screen;
+extern crate alloc;
+
+pub mod gfx;
+pub mod input;
+pub mod nav;
+mod placeholder;
+mod screens;
+pub mod statusbar;
+mod strings;
+pub mod view;
+
+pub use input::{Event, Gestures};
+pub use nav::{Refresh, Ui};
 
 use embedded_graphics::prelude::{Point, Size};
 
@@ -24,7 +36,7 @@ pub enum Key {
 }
 
 impl Key {
-    /// All keys, in the order the test screen shows them.
+    /// All keys.
     pub const ALL: [Key; 7] = [
         Key::VolumeUp,
         Key::VolumeDown,

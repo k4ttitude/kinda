@@ -1,0 +1,171 @@
+//! Drawing helpers shared by every screen: the design's grays, squircle
+//! corners, dotted dividers, icons, and the black-and-white dither the panel
+//! uses until it can show grays.
+
+pub mod text;
+
+use embedded_graphics::{
+    pixelcolor::{Gray4, GrayColor},
+    prelude::*,
+    primitives::Rectangle,
+};
+
+mod assets {
+    use super::text::{Font, Glyph};
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+}
+
+pub use assets::{Icon, IconSize};
+
+/// Black: text, lines, selected items (`--ink`).
+pub const INK: Gray4 = Gray4::BLACK;
+/// White: the paper (`--paper`).
+pub const PAPER: Gray4 = Gray4::WHITE;
+/// Light static chrome: header line, separators, outlines (`--stroke`, level 11).
+pub const STROKE: Gray4 = Gray4::new(11);
+/// Very light panel behind the heatmap (`--tint`, level 14).
+pub const TINT: Gray4 = Gray4::new(14);
+
+/// 4×4 ordered-dither thresholds.
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// Whether a pixel of `gray` at (`x`, `y`) is black on a black-and-white
+/// panel. Black and white map to themselves; a gray inks the share of pixels
+/// its darkness asks for, in a fixed 4×4 pattern.
+#[inline]
+pub fn dither_ink(gray: Gray4, x: i32, y: i32) -> bool {
+    let luma = gray.luma();
+    luma < 15 && luma <= BAYER[(y & 3) as usize][(x & 3) as usize]
+}
+
+/// Pixels left out at each end of row `row` (0 = outermost) of a squircle
+/// corner with radius `r` (`corner-shape: squircle`, a superellipse with n = 4).
+pub fn corner_inset(r: u32, row: u32) -> u32 {
+    if row >= r {
+        return 0;
+    }
+    // In half pixels, from the corner's center to the middle of the row.
+    let big = u64::from(2 * r);
+    let dy = u64::from(2 * (r - row) - 1);
+    let room = big.pow(4) - dy.pow(4);
+    // Largest x with x⁴ ≤ room; x ≤ 2r, so a short search.
+    let mut x = 0u64;
+    while (x + 1).pow(4) <= room {
+        x += 1;
+    }
+    r - (x as u32).div_ceil(2)
+}
+
+/// Fills `area` with squircle corners of radius `r`.
+pub fn fill_rounded<D>(target: &mut D, area: Rectangle, r: u32, color: Gray4) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let Size { width, height } = area.size;
+    let r = r.min(width / 2).min(height / 2);
+    let (x, y) = (area.top_left.x, area.top_left.y);
+    for row in 0..r {
+        let inset = corner_inset(r, row);
+        let span = Size::new(width - 2 * inset, 1);
+        let left = x + inset as i32;
+        target.fill_solid(&Rectangle::new(Point::new(left, y + row as i32), span), color)?;
+        target.fill_solid(&Rectangle::new(Point::new(left, y + (height - 1 - row) as i32), span), color)?;
+    }
+    target.fill_solid(&Rectangle::new(Point::new(x, y + r as i32), Size::new(width, height - 2 * r)), color)
+}
+
+/// A squircle outline of `line` pixels around `area`, filled with `fill`.
+pub fn outline_rounded<D>(target: &mut D, area: Rectangle, r: u32, line: u32, color: Gray4, fill: Gray4) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    fill_rounded(target, area, r, color)?;
+    fill_rounded(target, area.offset(-(line as i32)), r.saturating_sub(line), fill)
+}
+
+/// A 1 px dotted horizontal line, 1 on and 2 off (`--divider`).
+pub fn dotted_line<D>(target: &mut D, left: i32, y: i32, width: u32, color: Gray4) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    target.draw_iter((left..left + width as i32).step_by(3).map(|x| Pixel(Point::new(x, y), color)))
+}
+
+/// Draws `icon` with its top-left corner at `at`. Only the icon's ink is drawn.
+pub fn icon<D>(target: &mut D, icon: Icon, size: IconSize, at: Point, color: Gray4) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let side = size as usize;
+    let offset = icon.offsets()[size_index(size)] as usize;
+    let row_bytes = side.div_ceil(8);
+    let bits = &assets::ICON_BITS[offset..offset + row_bytes * side];
+    target.draw_iter(ink_pixels(bits, side, side, at, color))
+}
+
+const fn size_index(size: IconSize) -> usize {
+    match size {
+        IconSize::S => 0,
+        IconSize::M => 1,
+        IconSize::L => 2,
+        IconSize::Xl => 3,
+    }
+}
+
+/// The set pixels of a 1-bit bitmap (rows padded to bytes, first pixel in the
+/// top bit) placed at `at`.
+fn ink_pixels(bits: &[u8], width: usize, height: usize, at: Point, color: Gray4) -> impl Iterator<Item = Pixel<Gray4>> + '_ {
+    let row_bytes = width.div_ceil(8);
+    (0..height).flat_map(move |y| {
+        let row = &bits[y * row_bytes..(y + 1) * row_bytes];
+        (0..width)
+            .filter(move |&x| row[x / 8] & (0x80 >> (x % 8)) != 0)
+            .map(move |x| Pixel(at + Point::new(x as i32, y as i32), color))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dither_keeps_black_and_white_and_scales_grays() {
+        let share = |g: u8| {
+            let mut n = 0;
+            for y in 0..4 {
+                for x in 0..4 {
+                    n += u32::from(dither_ink(Gray4::new(g), x, y));
+                }
+            }
+            n
+        };
+        assert_eq!(share(0), 16);
+        assert_eq!(share(15), 0);
+        assert_eq!(share(11), 5);
+        // Darker grays ink at least as many pixels.
+        for g in 1..16 {
+            assert!(share(g) <= share(g - 1));
+        }
+    }
+
+    #[test]
+    fn squircle_corner_starts_inset_and_ends_flush() {
+        assert!(corner_inset(12, 0) > 0);
+        assert_eq!(corner_inset(12, 11), 0);
+        assert_eq!(corner_inset(12, 12), 0);
+        for row in 1..12 {
+            assert!(corner_inset(12, row) <= corner_inset(12, row - 1));
+        }
+        // A squircle is fuller than a circle: a circle's first row is inset 8 px at r = 12.
+        assert!(corner_inset(12, 0) < 8);
+    }
+
+    #[test]
+    fn every_icon_size_is_baked() {
+        for size in [IconSize::S, IconSize::M, IconSize::L, IconSize::Xl] {
+            let side = size as usize;
+            let end = Icon::Gear.offsets()[size_index(size)] as usize + side.div_ceil(8) * side;
+            assert!(end <= assets::ICON_BITS.len());
+        }
+    }
+}

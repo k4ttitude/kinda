@@ -20,7 +20,7 @@ pub fn key_for(keycode: Keycode) -> Option<Key> {
 /// One line per key, for the help text the emulator prints at start.
 pub const HELP: &str = "\
 keys: +/= VOL+, - VOL-, P POWER, Enter BOOT, H HOME, Left PREV, Right NEXT
-mouse: hold the left button to touch; Esc quits";
+mouse: click to tap, hold to long-press, drag to swipe; D: panel preview (grays dithered); Esc quits";
 
 #[cfg(test)]
 mod tests {

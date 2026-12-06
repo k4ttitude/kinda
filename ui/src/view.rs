@@ -1,0 +1,468 @@
+//! The component library: one method per component of `design/build.py`, on a
+//! `Frame` that lays components out top to bottom like the mockups' flex
+//! column. The same code draws a screen and finds what a tap hits, so the two
+//! can't disagree.
+
+use core::{convert::Infallible, fmt::Write as _};
+
+use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
+
+use crate::{
+    SCREEN_SIZE,
+    gfx::{
+        self, INK, Icon, IconSize, PAPER, STROKE,
+        text::{self, Align, Buf, Font},
+    },
+    nav::Action,
+};
+
+// Sizes from `design/tokens.css`.
+/// The safe area's inset on every side (`--inset`).
+pub const INSET: i32 = 2;
+/// Side margin inside the safe area (`--margin`).
+pub const MARGIN: i32 = 32;
+/// The safe area: 680×1212.
+pub const SAFE: Rectangle = Rectangle::new(
+    Point::new(INSET, INSET),
+    Size::new(SCREEN_SIZE.width - 2 * INSET as u32, SCREEN_SIZE.height - 2 * INSET as u32),
+);
+/// Left edge of content: safe area plus margin.
+pub const LEFT: i32 = INSET + MARGIN;
+/// Width of content between the margins.
+pub const CONTENT_WIDTH: u32 = SAFE.size.width - 2 * MARGIN as u32;
+const STRIP: u32 = 48;
+const HEADER: u32 = 96;
+const FOOTER: u32 = 96;
+const GROUP: u32 = 64;
+/// Control outlines and the header line (`--line`).
+const LINE: u32 = 2;
+/// Squircle radius of controls and dialogs (`--radius`).
+pub const RADIUS: u32 = 12;
+/// Squircle radius of covers and small cells (`--radius-s`).
+pub const RADIUS_S: u32 = 6;
+/// A square icon button (`.iconbtn`, the row height).
+const ICON_BUTTON: u32 = 96;
+/// Gap between a row's parts (`.row` gap).
+const ROW_GAP: i32 = 24;
+
+/// A draw target that draws nothing, for finding what a tap hits.
+pub struct NullTarget;
+
+impl OriginDimensions for NullTarget {
+    fn size(&self) -> Size {
+        SCREEN_SIZE
+    }
+}
+
+impl DrawTarget for NullTarget {
+    type Color = Gray4;
+    type Error = Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, _: I) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// One pass over a screen: drawing it, or finding the action under a tap.
+pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
+    target: Option<&'t mut D>,
+    error: Option<D::Error>,
+    tap: Option<Point>,
+    hit: Option<Action>,
+    /// Next free row from the top.
+    top: i32,
+    /// First used row from the bottom.
+    bottom: i32,
+}
+
+impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
+    /// A pass that draws on `target`, starting from a white screen.
+    pub fn draw(target: &'t mut D) -> Self {
+        let mut frame = Self::blank(Some(target), None);
+        frame.paint(|t| t.clear(PAPER));
+        frame
+    }
+
+    fn blank(target: Option<&'t mut D>, tap: Option<Point>) -> Self {
+        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32 }
+    }
+
+    /// Ends a drawing pass with the first draw error, if any.
+    pub fn finish(self) -> Result<(), D::Error> {
+        self.error.map_or(Ok(()), Err)
+    }
+
+    /// Runs `f` on the target when drawing; does nothing when hit-testing.
+    pub fn paint(&mut self, f: impl FnOnce(&mut D) -> Result<(), D::Error>) {
+        if let (Some(target), None) = (self.target.as_deref_mut(), &self.error)
+            && let Err(e) = f(target)
+        {
+            self.error = Some(e);
+        }
+    }
+
+    /// Takes the next `height` rows from the top of the free space.
+    pub fn take(&mut self, height: u32) -> Rectangle {
+        let area = Rectangle::new(Point::new(SAFE.top_left.x, self.top), Size::new(SAFE.size.width, height));
+        self.top += height as i32;
+        area
+    }
+
+    /// Takes `height` rows from the bottom of the free space.
+    pub fn take_bottom(&mut self, height: u32) -> Rectangle {
+        self.bottom -= height as i32;
+        Rectangle::new(Point::new(SAFE.top_left.x, self.bottom), Size::new(SAFE.size.width, height))
+    }
+
+    /// The free space between what's taken from the top and the bottom.
+    pub fn rest(&self) -> Rectangle {
+        Rectangle::new(Point::new(SAFE.top_left.x, self.top), Size::new(SAFE.size.width, (self.bottom - self.top).max(0) as u32))
+    }
+
+    /// Makes `area` do `action` when tapped. The first area that matches wins.
+    pub fn tappable(&mut self, area: Rectangle, action: Action) {
+        if self.hit.is_none() && self.tap.is_some_and(|p| area.contains(p)) {
+            self.hit = Some(action);
+        }
+    }
+
+    /// Text on one line of `font`'s line height, its box's top-left corner
+    /// at `at` and `width` wide.
+    pub fn text(&mut self, font: &'static Font, s: &str, at: Point, width: u32, align: Align, color: Gray4) {
+        let baseline = at.y + font.baseline();
+        self.paint(|t| font.draw_line(t, s, Point::new(at.x, baseline), width, align, color));
+    }
+
+    pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, color: Gray4) {
+        self.paint(|t| gfx::icon(t, icon, size, at, color));
+    }
+
+    /// An icon centered in `area`.
+    fn icon_in(&mut self, icon: Icon, size: IconSize, area: Rectangle) {
+        let side = size as u32;
+        let at = area.top_left
+            + Point::new(area.size.width.saturating_sub(side) as i32 / 2, area.size.height.saturating_sub(side) as i32 / 2);
+        self.icon(icon, size, at, INK);
+    }
+
+    // ------------------------------------------------------------ chrome
+
+    /// The system strip: time left; Wi-Fi and battery right (`strip`).
+    /// `note` is centered, for "Sample data" on screens showing placeholders.
+    pub fn strip(&mut self, time: &str, wifi: bool, battery: &str, note: Option<&str>) {
+        let area = self.take(STRIP);
+        let font = &text::REGULAR_22;
+        let top = area.top_left.y + (STRIP as i32 - font.line_height()) / 2;
+        let icon_top = area.top_left.y + (STRIP as i32 - IconSize::S as i32) / 2;
+        let right = LEFT + CONTENT_WIDTH as i32;
+        self.text(font, time, Point::new(LEFT, top), CONTENT_WIDTH, Align::Left, INK);
+        if let Some(note) = note {
+            self.text(&text::BOLD_22, note, Point::new(LEFT, top), CONTENT_WIDTH, Align::Center, INK);
+        }
+        self.text(font, battery, Point::new(LEFT, top), CONTENT_WIDTH, Align::Right, INK);
+        let gap = 16;
+        let battery_x = right - font.width(battery) - gap - IconSize::S as i32;
+        self.icon(Icon::Battery, IconSize::S, Point::new(battery_x, icon_top), INK);
+        let wifi_icon = if wifi { Icon::Wifi } else { Icon::WifiOff };
+        self.icon(wifi_icon, IconSize::S, Point::new(battery_x - gap - IconSize::S as i32, icon_top), INK);
+    }
+
+    /// The title bar, with a back button (`header`).
+    pub fn header(&mut self, title: &str, back: bool) {
+        let area = self.take(HEADER);
+        let inner = HEADER - LINE;
+        let y = area.top_left.y;
+        let title_left = if back {
+            let button = Rectangle::new(area.top_left, Size::new(ICON_BUTTON, inner));
+            self.icon_in(Icon::Back, IconSize::M, button);
+            self.tappable(button, Action::Back);
+            SAFE.top_left.x + ICON_BUTTON as i32
+        } else {
+            LEFT
+        };
+        let font = &text::BOLD_38;
+        let width = (LEFT + CONTENT_WIDTH as i32 - title_left) as u32;
+        self.text(font, title, Point::new(title_left, y + (inner as i32 - font.line_height()) / 2), width, Align::Left, INK);
+        let line = Rectangle::new(Point::new(area.top_left.x, y + inner as i32), Size::new(area.size.width, LINE));
+        self.paint(|t| t.fill_solid(&line, STROKE));
+    }
+
+    /// A section heading, optionally a link with a chevron (`group`).
+    pub fn group(&mut self, title: &str, go: Option<Action>) {
+        let area = self.take(GROUP);
+        let font = &text::BOLD_26;
+        let top = area.top_left.y + GROUP as i32 - 12 - font.line_height();
+        self.text(font, title, Point::new(LEFT, top), CONTENT_WIDTH, Align::Left, INK);
+        if let Some(action) = go {
+            let side = IconSize::S as i32;
+            let at = Point::new(LEFT + CONTENT_WIDTH as i32 - side, top + (font.line_height() - side) / 2);
+            self.icon(Icon::ChevronRight, IconSize::S, at, INK);
+            self.tappable(area, action);
+        }
+    }
+
+    /// "Page 1 of 2" with previous and next buttons, at the bottom (`pager`).
+    pub fn pager(&mut self, page: u8, pages: u8) {
+        let area = self.take_bottom(FOOTER);
+        let font = &text::REGULAR_26;
+        let mut label = Buf::<32>::new();
+        // Fits: the strings are short and the numbers at most 3 digits.
+        let _ = write!(label, "{} {} {} {}", crate::strings::PAGE, page + 1, crate::strings::OF, pages);
+        let top = area.top_left.y + (FOOTER as i32 - font.line_height()) / 2;
+        self.text(font, label.as_str(), Point::new(area.top_left.x, top), area.size.width, Align::Center, INK);
+        let button = Size::new(ICON_BUTTON, FOOTER);
+        if page > 0 {
+            let prev = Rectangle::new(area.top_left, button);
+            self.icon_in(Icon::Prev, IconSize::M, prev);
+            self.tappable(prev, Action::PrevPage);
+        }
+        if page + 1 < pages {
+            let next = Rectangle::new(area.top_left + Point::new((area.size.width - ICON_BUTTON) as i32, 0), button);
+            self.icon_in(Icon::Next, IconSize::M, next);
+            self.tappable(next, Action::NextPage);
+        }
+    }
+
+    /// Home's last row: Settings left, "..." (or "<" on page 2) right (`homebar`).
+    pub fn homebar(&mut self, settings: Action, more_open: bool) {
+        let area = self.take_bottom(FOOTER);
+        let y = area.top_left.y;
+        let side = IconSize::M as i32;
+        self.icon(Icon::Gear, IconSize::M, Point::new(LEFT, y + (FOOTER as i32 - side) / 2), INK);
+        let font = &text::REGULAR_30;
+        let label_left = LEFT + side + ROW_GAP;
+        self.text(font, crate::strings::SETTINGS, Point::new(label_left, y + (FOOTER as i32 - font.line_height()) / 2), 300, Align::Left, INK);
+        let more = Rectangle::new(Point::new(SAFE.top_left.x + (SAFE.size.width - ICON_BUTTON) as i32, y), Size::new(ICON_BUTTON, FOOTER));
+        self.icon_in(if more_open { Icon::Back } else { Icon::More }, IconSize::M, more);
+        self.tappable(more, if more_open { Action::PrevPage } else { Action::NextPage });
+        self.tappable(Rectangle::new(area.top_left, Size::new(area.size.width - ICON_BUTTON, FOOTER)), settings);
+    }
+
+    // ------------------------------------------------------------ rows
+
+    /// A list of rows, with a dotted divider between them (`rows`).
+    pub fn rows(&mut self, rows: &[Row<'_>]) {
+        for (i, row) in rows.iter().enumerate() {
+            self.row(row, i + 1 < rows.len());
+        }
+    }
+
+    /// One row (`row`). `divider`: a dotted line under it.
+    pub fn row(&mut self, row: &Row<'_>, divider: bool) {
+        let area = self.take(row.kind.height());
+        let y = area.top_left.y;
+        let h = row.kind.height() as i32;
+        let mut left = LEFT;
+        let mut right = LEFT + CONTENT_WIDTH as i32;
+        if let Some(icon) = row.lead {
+            self.icon(icon, IconSize::M, Point::new(left, y + (h - IconSize::M as i32) / 2), INK);
+            left += IconSize::M as i32 + ROW_GAP;
+        }
+        if row.chevron {
+            right -= IconSize::M as i32;
+            self.icon(Icon::ChevronRight, IconSize::M, Point::new(right, y + (h - IconSize::M as i32) / 2), INK);
+            right -= ROW_GAP;
+        }
+        if let Some(value) = row.value {
+            let font = &text::REGULAR_26;
+            let w = font.width(value).min(right - left).max(0);
+            self.text(font, value, Point::new(right - w, y + (h - font.line_height()) / 2), w as u32, Align::Right, INK);
+            right -= w + ROW_GAP;
+        }
+        let label = &text::REGULAR_30;
+        let width = (right - left).max(0) as u32;
+        match row.sub {
+            None => self.text(label, row.label, Point::new(left, y + (h - label.line_height()) / 2), width, Align::Left, INK),
+            Some(sub) => {
+                let small = &text::REGULAR_26;
+                let top = y + (h - label.line_height() - 2 - small.line_height()) / 2;
+                self.text(label, row.label, Point::new(left, top), width, Align::Left, INK);
+                self.text(small, sub, Point::new(left, top + label.line_height() + 2), width, Align::Left, INK);
+            }
+        }
+        if divider {
+            self.paint(|t| gfx::dotted_line(t, LEFT, y + h - 1, CONTENT_WIDTH, INK));
+        }
+        if let Some(action) = row.action {
+            self.tappable(area, action);
+        }
+    }
+
+    /// A settings row with an in-row control: label 40%, control 60% (`setting`).
+    pub fn setting(&mut self, label: &str, control: Control, divider: bool) {
+        let area = self.take(RowKind::Plain.height());
+        let y = area.top_left.y;
+        let h = RowKind::Plain.height() as i32;
+        let label_width = CONTENT_WIDTH * 2 / 5;
+        let font = &text::REGULAR_30;
+        self.text(font, label, Point::new(LEFT, y + (h - font.line_height()) / 2), label_width - 16, Align::Left, INK);
+        let control_left = LEFT + label_width as i32;
+        let control_width = CONTENT_WIDTH - label_width;
+        match control {
+            Control::Seg { options, on } => self.seg(options, on, control_left, control_width, y + (h - 48) / 2),
+            Control::Toggle(on) => self.toggle(on, LEFT + CONTENT_WIDTH as i32, y + h / 2),
+        }
+        if divider {
+            self.paint(|t| gfx::dotted_line(t, LEFT, y + h - 1, CONTENT_WIDTH, INK));
+        }
+    }
+
+    /// Button group: up to 3 options in 3 even columns, right-aligned (`seg`).
+    fn seg(&mut self, options: &[&str], on: usize, left: i32, width: u32, top: i32) {
+        assert!(options.len() <= 3, "more than 3 options: use a Value > row");
+        let column = width / 3;
+        let first = 3 - options.len() as u32;
+        for (i, option) in options.iter().enumerate() {
+            let x = left + ((first + i as u32) * column) as i32;
+            let cell = Rectangle::new(Point::new(x, top), Size::new(column, 48));
+            let (fill, ink, font) = if i == on { (INK, PAPER, &text::BOLD_22) } else { (PAPER, INK, &text::REGULAR_22) };
+            self.paint(|t| t.fill_solid(&cell, fill));
+            self.text(font, option, Point::new(x, top + (48 - font.line_height()) / 2), column, Align::Center, ink);
+            if i > 0 {
+                let sep = Rectangle::new(Point::new(x, top), Size::new(LINE, 48));
+                self.paint(|t| t.fill_solid(&sep, STROKE));
+            }
+        }
+    }
+
+    /// Toggle with its right edge at `right`, centered on `center_y` (`toggle`).
+    fn toggle(&mut self, on: bool, right: i32, center_y: i32) {
+        let size = Size::new(72, 40);
+        let area = Rectangle::new(Point::new(right - size.width as i32, center_y - size.height as i32 / 2), size);
+        let knob_x = if on { area.top_left.x + 72 - 2 - 4 - 28 } else { area.top_left.x + 2 + 4 };
+        let knob = Rectangle::new(Point::new(knob_x, area.top_left.y + 6), Size::new(28, 28));
+        let (box_fill, knob_fill) = if on { (INK, PAPER) } else { (PAPER, INK) };
+        self.paint(|t| {
+            gfx::outline_rounded(t, area, RADIUS, LINE, INK, box_fill)?;
+            gfx::fill_rounded(t, knob, 4, knob_fill)
+        });
+    }
+
+    // ------------------------------------------------------------ blocks
+
+    /// An empty state centered in the free space: big icon, title, text (`empty`).
+    pub fn empty(&mut self, icon: Icon, title: &str, body: &str) {
+        let area = self.rest();
+        let width = SAFE.size.width - 2 * 64;
+        let left = SAFE.top_left.x + 64;
+        let (h2, p) = (&text::BOLD_38, &text::REGULAR_30);
+        let title_lines = h2.wrap(title, width as i32, 3).count() as i32;
+        let body_lines = p.wrap(body, width as i32, 6).count() as i32;
+        let height = IconSize::Xl as i32 + 20 + title_lines * h2.line_height() + 20 + body_lines * p.line_height();
+        let mut y = area.top_left.y + (area.size.height as i32 - height) / 2;
+        self.icon(icon, IconSize::Xl, Point::new(SAFE.top_left.x + (SAFE.size.width - IconSize::Xl as u32) as i32 / 2, y), INK);
+        y += IconSize::Xl as i32 + 20;
+        for line in h2.wrap(title, width as i32, 3) {
+            self.text(h2, line, Point::new(left, y), width, Align::Center, INK);
+            y += h2.line_height();
+        }
+        y += 20;
+        for line in p.wrap(body, width as i32, 6) {
+            self.text(p, line, Point::new(left, y), width, Align::Center, INK);
+            y += p.line_height();
+        }
+    }
+
+    /// A preview box on settings screens: light outline, 250 px tall
+    /// (`preview`). Returns the area inside its padding.
+    pub fn preview(&mut self) -> Rectangle {
+        let height = 250;
+        let area = self.take(16 + height + 8);
+        let outer = Rectangle::new(Point::new(LEFT, area.top_left.y + 16), Size::new(CONTENT_WIDTH, height));
+        self.paint(|t| gfx::outline_rounded(t, outer, RADIUS, LINE, STROKE, PAPER));
+        Rectangle::new(outer.top_left + Point::new(24, 16), outer.size - Size::new(48, 32))
+    }
+}
+
+impl Frame<'static, NullTarget> {
+    /// A pass that only looks for what's under `tap`.
+    pub fn hit_test(tap: Point) -> Self {
+        Self::blank(None, Some(tap))
+    }
+
+    /// The action under the tap, after the screen ran its layout.
+    pub fn hit(self) -> Option<Action> {
+        self.hit
+    }
+}
+
+/// The heights a row comes in (`row` kinds in `build.py`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// 96 px: one line.
+    Plain,
+    /// 120 px: a title and one line under it.
+    Tall,
+}
+
+impl RowKind {
+    const fn height(self) -> u32 {
+        match self {
+            RowKind::Plain => 96,
+            RowKind::Tall => 120,
+        }
+    }
+}
+
+/// One list row: an optional icon, a label (and a line under it), an optional
+/// value, and a chevron when it opens something.
+#[derive(Clone, Copy, Debug)]
+pub struct Row<'a> {
+    pub label: &'a str,
+    pub sub: Option<&'a str>,
+    pub value: Option<&'a str>,
+    pub lead: Option<Icon>,
+    pub kind: RowKind,
+    pub chevron: bool,
+    pub action: Option<Action>,
+}
+
+impl<'a> Row<'a> {
+    /// A row that opens `action`, with a chevron.
+    pub const fn link(label: &'a str, action: Action) -> Self {
+        Self { label, sub: None, value: None, lead: None, kind: RowKind::Plain, chevron: true, action: Some(action) }
+    }
+
+    /// A tall row with a line under the label.
+    pub const fn sub(self, sub: &'a str) -> Self {
+        Self { sub: Some(sub), kind: RowKind::Tall, ..self }
+    }
+
+    /// "Value >": the current value before the chevron.
+    pub const fn value(self, value: &'a str) -> Self {
+        Self { value: Some(value), ..self }
+    }
+
+    pub const fn lead(self, icon: Icon) -> Self {
+        Self { lead: Some(icon), ..self }
+    }
+}
+
+/// The control in a `setting` row.
+#[derive(Clone, Copy, Debug)]
+pub enum Control<'a> {
+    /// Button group; `on` is the chosen option's index.
+    Seg { options: &'a [&'a str], on: usize },
+    Toggle(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pager_and_rows_tap_their_actions() {
+        let mut frame = Frame::hit_test(Point::new(640, 1180));
+        frame.pager(0, 2);
+        assert_eq!(frame.hit(), Some(Action::NextPage));
+
+        let mut frame = Frame::hit_test(Point::new(40, 1180));
+        frame.pager(0, 2);
+        assert_eq!(frame.hit(), None, "no previous page on page 1");
+
+        let mut frame = Frame::hit_test(Point::new(300, 2 + 96 + 60));
+        frame.take(96);
+        frame.rows(&[Row::link("A", Action::Back), Row::link("B", Action::NextPage)]);
+        assert_eq!(frame.hit(), Some(Action::Back));
+    }
+}

@@ -7,3 +7,9 @@ publish.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
+
+# build.rs bakes the UI font (Inter) and the design's icons into 1-bit bitmaps.
+# These run on the build machine only, never on the device.
+[build-dependencies]
+fontdue = "0.9"
+resvg = { version = "0.50", default-features = false }
