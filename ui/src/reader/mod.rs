@@ -4,7 +4,7 @@
 //! - `doc`: a chapter as blocks of styled runs, which every format parses into.
 //! - `txt`: plain text books.
 //! - `epub`: EPUB 2 and 3, with `zip`, `xml` and `css` under it.
-//! - `engine`: the text engine trait and the baked Literata behind it.
+//! - `engine`: the text engine trait and the runtime font engine behind it.
 //! - `layout`: line breaking and pagination.
 //! - `progress`: saved positions and the recent books, as JSON on the card.
 
@@ -19,13 +19,13 @@ pub mod txt;
 mod xml;
 mod zip;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{rc::Rc, string::String, vec, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use self::{
     doc::{Doc, DocBuilder, Face},
-    engine::Baked,
+    engine::FontEngine,
     epub::Epub,
     layout::{Layout, LineBox, Settings},
     txt::Txt,
@@ -42,9 +42,6 @@ const STABLE_PAGE: u64 = 1024;
 /// The largest TXT Kinda opens. The decoded text stays in memory while the
 /// book is open, so this leaves the heap room for everything else.
 const MAX_TXT: u64 = 4 << 20;
-
-/// The text engine the reader draws with. M3 swaps in runtime fonts.
-pub type Engine = Baked;
 
 /// A place in a book: a chapter and a byte offset in its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -201,6 +198,8 @@ fn prefix_sums(sizes: impl Iterator<Item = u32>) -> Vec<u64> {
 pub struct Reader {
     book: Book,
     settings: Settings,
+    /// Shared with the UI, which keeps it (and its glyph cache) across books.
+    engine: Rc<FontEngine>,
     chapter: usize,
     doc: Doc,
     layout: Layout,
@@ -224,7 +223,7 @@ const SAVE_EVERY: u32 = 10;
 
 impl Reader {
     /// Opens `path` where it was left, and records it as the latest book.
-    pub fn open(storage: &mut impl Storage, path: &str, settings: Settings) -> Result<Self, OpenError> {
+    pub fn open(storage: &mut impl Storage, path: &str, settings: Settings, engine: Rc<FontEngine>) -> Result<Self, OpenError> {
         let book = Book::open(storage, path)?;
         let saved = progress::load(storage, path);
         let at = saved.as_ref().map_or(Position::default(), |s| Position { chapter: s.chapter, offset: s.offset });
@@ -233,6 +232,7 @@ impl Reader {
         let mut reader = Self {
             book,
             settings,
+            engine,
             chapter: 0,
             doc: Doc::default(),
             layout: Layout::default(),
@@ -279,7 +279,7 @@ impl Reader {
             }
             Err(e) => return Err(e),
         };
-        let layout = layout::layout(&doc, &Engine::default(), &self.settings, self.area().size);
+        let layout = layout::layout(&doc, &*self.engine, &self.settings, self.area().size);
         Ok((doc, layout))
     }
 
@@ -478,9 +478,31 @@ impl Reader {
         Ok(())
     }
 
+    /// Lays the open chapter out again with new typography, staying on the
+    /// page that holds the current page's first character.
+    pub fn restyle(&mut self, settings: Settings, engine: Rc<FontEngine>) {
+        let offset = self.layout.page_start(self.page);
+        self.settings = settings;
+        self.engine = engine;
+        self.layout = layout::layout(&self.doc, &*self.engine, &self.settings, self.area().size);
+        self.page = self.layout.page_of(offset);
+        self.empty[self.chapter] = self.layout.lines.is_empty();
+    }
+
+    /// The font family the book is laid out in.
+    pub fn family(&self) -> &str {
+        self.engine.family()
+    }
+
+    /// Swaps the engine without laying out again, to let go of the old
+    /// fonts before loading new ones. Call `restyle` before drawing.
+    pub fn set_engine(&mut self, engine: Rc<FontEngine>) {
+        self.engine = engine;
+    }
+
     /// Draws the page's text (not the status bar).
     pub fn draw<D: DrawTarget<Color = Gray4>>(&self, target: &mut D) -> Result<(), D::Error> {
-        layout::draw_page(&self.doc, &self.layout, self.page, &Engine::default(), &self.settings, self.area(), target)
+        layout::draw_page(&self.doc, &self.layout, self.page, &*self.engine, &self.settings, self.area(), target)
     }
 
     /// The boxes of the page's text lines, for Ruled Lines.
@@ -496,6 +518,10 @@ mod tests {
     use super::*;
     use crate::storage::MemStorage;
 
+    fn engine() -> Rc<FontEngine> {
+        Rc::new(FontEngine::builtin())
+    }
+
     fn book_text() -> alloc::string::String {
         let body = "It was a dark and stormy night; the rain fell in torrents, except at occasional intervals. ".repeat(40);
         format!("Chapter 1\n\n{body}\n\nChapter 2\n\n{body}\n\nChapter 3\n\n{body}\n")
@@ -505,7 +531,7 @@ mod tests {
     fn turns_pages_across_chapters_and_back() {
         let text = book_text();
         let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
-        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
         assert_eq!(r.book().toc().len(), 3);
         let (_, pages) = r.page_in_chapter();
         for _ in 0..pages {
@@ -520,10 +546,29 @@ mod tests {
     }
 
     #[test]
+    fn restyle_keeps_the_place() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
+        for _ in 0..2 {
+            r.turn(&mut s, true).unwrap();
+        }
+        let at = r.position().offset;
+        let pages = r.page_in_chapter().1;
+        r.restyle(Settings { size: 48, ..Settings::default() }, engine());
+        assert!(r.page_in_chapter().1 > pages, "a bigger size makes more pages");
+        // The new page holds the old page's first character.
+        let start = r.position().offset;
+        let (page, _) = r.page_in_chapter();
+        let next = r.layout.page_start(page + 1);
+        assert!(start <= at && at < next, "{start} <= {at} < {next}");
+    }
+
+    #[test]
     fn progress_is_saved_and_restored() {
         let text = book_text();
         let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
-        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
         for _ in 0..5 {
             r.turn(&mut s, true).unwrap();
         }
@@ -531,7 +576,7 @@ mod tests {
         r.save(&mut s, false).unwrap();
         assert!(progress::load(&mut s, "/b.txt").is_none(), "five turns aren't saved yet");
         r.save(&mut s, true).unwrap();
-        let r2 = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        let r2 = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
         assert_eq!(r2.position(), at);
         assert_eq!(progress::load_state(&mut s).recent, ["/b.txt"]);
     }
@@ -540,7 +585,7 @@ mod tests {
     fn progress_and_go_to_progress_agree() {
         let text = book_text();
         let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
-        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
         r.go_to_progress(&mut s, 0.5).unwrap();
         assert!((r.progress() - 0.5).abs() < 0.15, "{}", r.progress());
         assert_eq!(r.chapter_title(), Some("Chapter 2"));
@@ -551,7 +596,7 @@ mod tests {
     #[test]
     fn epub_skips_an_empty_cover_and_resolves_anchors() {
         let mut s = MemStorage::with(&[("/c.epub", include_bytes!("testdata/cover.epub"))]);
-        let mut r = Reader::open(&mut s, "/c.epub", Settings::default()).unwrap();
+        let mut r = Reader::open(&mut s, "/c.epub", Settings::default(), engine()).unwrap();
         assert_eq!(r.book().title, "Tiếng Việt & Friends");
         assert_eq!(r.position().chapter, 1, "opens past the image-only cover");
         assert!(!r.turn(&mut s, false).unwrap(), "nothing to show before it");
@@ -567,7 +612,7 @@ mod tests {
     #[test]
     fn missing_and_unknown_files_fail_cleanly() {
         let mut s = MemStorage::default();
-        assert_eq!(Reader::open(&mut s, "/none.txt", Settings::default()).err(), Some(OpenError::Storage(StorageError::NotFound)));
+        assert_eq!(Reader::open(&mut s, "/none.txt", Settings::default(), engine()).err(), Some(OpenError::Storage(StorageError::NotFound)));
     }
 }
 

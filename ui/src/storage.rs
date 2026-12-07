@@ -3,7 +3,7 @@
 //! tests in memory. Paths are absolute from the card's root, with `/`
 //! separators: `/Dune/Dune.epub`, `/.kinda/state.json`.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 /// Why a file operation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,11 @@ pub trait Storage {
     /// starts with a dot, sorted by path.
     fn books(&mut self) -> Result<Vec<String>, StorageError>;
 
+    /// Every `.ttf` and `.otf` file in `/.kinda/fonts/` and the folders right
+    /// under it, sorted by path. No folder is `NotFound`'s business: a card
+    /// without fonts gives an empty list.
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError>;
+
     /// The size of the file at `path` in bytes.
     fn size(&mut self, path: &str) -> Result<u64, StorageError>;
 
@@ -50,7 +55,10 @@ pub trait Storage {
         if size > MAX_READ {
             return Err(StorageError::TooBig);
         }
-        let mut data = vec![0; size as usize];
+        // Card files are untrusted: a failed allocation must not abort.
+        let mut data = Vec::new();
+        data.try_reserve_exact(size as usize).map_err(|_| StorageError::TooBig)?;
+        data.resize(size as usize, 0);
         // A driver may return less than asked before the end; keep reading.
         let mut n = 0;
         while n < data.len() {
@@ -70,6 +78,12 @@ pub fn is_book(path: &str) -> bool {
     ext.eq_ignore_ascii_case("epub") || ext.eq_ignore_ascii_case("txt")
 }
 
+/// Whether `path` names a font file Kinda can load, by its extension.
+pub fn is_font(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else { return false };
+    ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")
+}
+
 /// The file name of `path` without folders and extension, for showing a
 /// book whose title isn't known.
 pub fn stem(path: &str) -> &str {
@@ -82,6 +96,10 @@ pub struct NoCard;
 
 impl Storage for NoCard {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        Err(StorageError::NoCard)
+    }
+
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
         Err(StorageError::NoCard)
     }
 
@@ -118,6 +136,16 @@ impl Storage for MemStorage {
         Ok(self.files.keys().filter(|p| is_book(p) && !p.contains("/.")).cloned().collect())
     }
 
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        let dir = alloc::format!("{}/", crate::fonts::FONT_DIR);
+        Ok(self
+            .files
+            .keys()
+            .filter(|p| is_font(p) && p.strip_prefix(&dir).is_some_and(|rest| rest.matches('/').count() <= 1))
+            .cloned()
+            .collect())
+    }
+
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
         self.files.get(path).map(|d| d.len() as u64).ok_or(StorageError::NotFound)
     }
@@ -146,6 +174,9 @@ mod tests {
         assert!(is_book("/notes.txt"));
         assert!(!is_book("/cover.jpg"));
         assert!(!is_book("/README"));
+        assert!(is_font("/.kinda/fonts/A.TTF"));
+        assert!(is_font("/x.otf"));
+        assert!(!is_font("/x.woff2"));
         assert_eq!(stem("/Dune/Dune Messiah.epub"), "Dune Messiah");
         assert_eq!(stem("plain"), "plain");
     }

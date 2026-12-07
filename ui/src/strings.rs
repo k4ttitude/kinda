@@ -44,6 +44,30 @@ pub const ENGINE_TODO: &str = "Status bar engine: exercise 1, not written yet.";
 pub const ENGINE_TODO_HINT: &str = "Set IMPLEMENTED in ui/src/statusbar/mod.rs when its tests pass.";
 pub const ENGINE_ERROR: &str = "The default config didn't parse:";
 
+// Typography (`09-typography*`) and the font list
+pub const FONT: &str = "Font";
+pub const SIZE: &str = "Size";
+pub const LINE_SPACING: &str = "Line spacing";
+pub const ALIGNMENT: &str = "Alignment";
+pub const ALIGNMENTS: [&str; 2] = ["Left", "Justified"];
+pub const TEXT_DARKNESS: &str = "Text darkness";
+pub const HYPHENATION: &str = "Hyphenation";
+pub const PARAGRAPH_SPACING: &str = "Paragraph spacing";
+pub const FIRST_LINE_INDENT: &str = "First-line indent";
+pub const TOP_MARGIN: &str = "Top margin";
+pub const BOTTOM_MARGIN: &str = "Bottom margin";
+pub const LEFT_MARGIN: &str = "Left margin";
+pub const RIGHT_MARGIN: &str = "Right margin";
+pub const PX: &str = "px";
+pub const EM: &str = "em";
+/// The typography preview, with soft hyphens where the mockup has them.
+pub const PREVIEW_TEXT: &str = "It is a truth universally ac\u{AD}knowl\u{AD}edged, that a single man in pos\u{AD}ses\u{AD}sion of a good fortune, must be in want of a wife. Tiếng Việt có dấu: ệ, ẫ, ở, ựa.";
+pub const SIZE_NOTE: &str = "From 24 to 64 px. Changes apply as you go.";
+pub const STYLES: &str = "styles";
+pub const BUILT_IN: &str = "Built in";
+pub const FONT_FAILED: &str = "This font didn't load. The file may be damaged, too large, or not a TTF or OTF font.";
+pub const CANT_LOAD_FONT: &str = "Can't load this font";
+
 // Reader and library
 pub const NO_BOOKS: &str = "No books yet";
 pub const NO_BOOKS_HINT: &str = "Copy .epub or .txt files to the SD card.";
@@ -76,11 +100,11 @@ pub const STUB_STATS: &str = "Reading stats are exercise 3. The screen comes wit
 pub const STUB_FILE_BROWSER: &str = "The file browser isn't designed yet.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer comes with M5, Wi-Fi.";
 pub const STUB_DISPLAY: &str = "Display settings come later in step 3.";
-pub const STUB_TYPOGRAPHY: &str = "Typography comes with M2 and M3.";
+pub const STUB_TYPOGRAPHY_OPTION: &str = "Font and Size work now; the other typography settings come later.";
 pub const STUB_CONTROLS: &str = "Control settings come with M2.";
 pub const STUB_POWER: &str = "Power settings come with M4.";
 pub const STUB_WIFI: &str = "Wi-Fi comes with M5.";
-pub const STUB_FONTS: &str = "Fonts come with M3.";
+pub const STUB_FONTS: &str = "Getting and removing fonts comes with M5. Pick a font under Reader defaults, Typography.";
 pub const STUB_ABOUT: &str = "About comes with M4, with the battery reading.";
 pub const STUB_STATUS_BAR_OPTION: &str = "Changing the status bar comes with M2.";
 pub const RULED_LINES: &str = "Ruled Lines";

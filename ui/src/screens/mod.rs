@@ -5,6 +5,7 @@ mod home;
 mod menu;
 mod reader;
 mod statusbar;
+mod typography;
 
 use alloc::string::String;
 
@@ -14,7 +15,8 @@ use crate::{
     gfx::Icon,
     nav::{Action, LIBRARY_ROWS, Screen, Stub},
     placeholder as sample,
-    reader::Reader,
+    fonts,
+    reader::{Reader, engine::FontEngine, layout::Settings},
     ruled,
     storage::{self, StorageError},
     strings as s,
@@ -29,7 +31,12 @@ pub struct Ctx<'a> {
     pub library: Option<Result<&'a [String], &'a StorageError>>,
     pub recent: &'a [Recent],
     pub notice: &'a str,
+    pub notice_title: &'a str,
     pub ruled: &'a ruled::Settings,
+    /// The reader's fonts, once loaded (the typography screens load them).
+    pub engine: Option<&'a FontEngine>,
+    pub settings: &'a Settings,
+    pub families: &'a [fonts::Family],
 }
 
 /// A recently opened book, for home.
@@ -49,6 +56,9 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Settings => settings(frame),
         Screen::ReaderDefaults => reader_defaults(frame),
         Screen::StatusBar { page } => statusbar::build(frame, page),
+        Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
+        Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
+        Screen::Size => typography::size(frame, ctx.engine, ctx.settings),
         Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
             (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx.ruled),
             (Screen::GoTo { mode, value }, Some(r)) => menu::go_to(frame, r, ctx.ruled, mode, value),
@@ -57,7 +67,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
             (_, None) => notice(frame, s::READER, s::NO_BOOK_OPEN),
         },
         Screen::Library { page } => library(frame, ctx.library, page),
-        Screen::Notice => notice(frame, s::CANT_OPEN, ctx.notice),
+        Screen::Notice => notice(frame, ctx.notice_title, ctx.notice),
         Screen::Stub(stub) => self::stub(frame, stub),
     }
 }
@@ -126,7 +136,7 @@ fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     strip(frame, false);
     frame.header(s::READER_DEFAULTS, true);
     frame.rows(&[
-        Row::link(s::TYPOGRAPHY, open(Screen::Stub(Stub::Typography))),
+        Row::link(s::TYPOGRAPHY, open(Screen::Typography { page: 0 })),
         Row::link(s::STATUS_BAR, open(Screen::StatusBar { page: 0 })),
     ]);
 }
@@ -138,7 +148,7 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
         Stub::Display => (s::DISPLAY, Icon::Sun, s::STUB_DISPLAY),
-        Stub::Typography => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY),
+        Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::Controls => (s::CONTROLS, Icon::Gear, s::STUB_CONTROLS),
         Stub::Power => (s::POWER, Icon::Battery, s::STUB_POWER),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),

@@ -29,6 +29,21 @@ pub struct State {
     /// The last book opened, most recent first.
     #[serde(default)]
     pub recent: Vec<String>,
+    /// The reader's font family by name; the built-in one when unset or
+    /// missing from the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// That family's files in `Face` order, so loading it needn't list
+    /// every font on the card.
+    #[serde(default, skip_serializing_if = "no_files")]
+    pub font_files: [Option<String>; 4],
+    /// The reader's body size in px; the design's default when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+}
+
+fn no_files(files: &[Option<String>; 4]) -> bool {
+    files.iter().all(Option::is_none)
 }
 
 /// How many recent books `State` keeps.
@@ -58,18 +73,40 @@ pub fn save(storage: &mut impl Storage, book: &str, at: Position, progress: f32)
 }
 
 pub fn load_state(storage: &mut impl Storage) -> State {
-    storage.read(STATE).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    try_load_state(storage).unwrap_or_default()
+}
+
+/// The state, for changing and writing back: a missing or damaged file is
+/// the default state, but a card error is an error, so a flaky read can't
+/// lead to writing an empty state over the real one.
+pub fn try_load_state(storage: &mut impl Storage) -> Result<State, StorageError> {
+    match storage.read(STATE) {
+        Ok(data) => Ok(serde_json::from_slice(&data).unwrap_or_default()),
+        Err(StorageError::NotFound) => Ok(State::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Changes the state with `f` and writes it back, unless reading it failed.
+pub fn update_state(storage: &mut impl Storage, f: impl FnOnce(&mut State)) -> Result<State, StorageError> {
+    let mut state = try_load_state(storage)?;
+    f(&mut state);
+    save_state(storage, &state)?;
+    Ok(state)
 }
 
 /// Puts `book` first in the recent list and saves the state.
 pub fn opened(storage: &mut impl Storage, book: &str) -> Result<State, StorageError> {
-    let mut state = load_state(storage);
-    state.recent.retain(|p| p != book);
-    state.recent.insert(0, String::from(book));
-    state.recent.truncate(RECENT);
-    let json = serde_json::to_vec(&state).map_err(|_| StorageError::Io)?;
-    storage.write(STATE, &json)?;
-    Ok(state)
+    update_state(storage, |state| {
+        state.recent.retain(|p| p != book);
+        state.recent.insert(0, String::from(book));
+        state.recent.truncate(RECENT);
+    })
+}
+
+pub fn save_state(storage: &mut impl Storage, state: &State) -> Result<(), StorageError> {
+    let json = serde_json::to_vec(state).map_err(|_| StorageError::Io)?;
+    storage.write(STATE, &json)
 }
 
 #[cfg(test)]
@@ -96,11 +133,19 @@ mod tests {
         let state = opened(&mut s, "/a.txt").unwrap();
         assert_eq!(state.recent, ["/a.txt", "/b.txt"]);
         assert_eq!(load_state(&mut s), state);
+        // The font and its files survive a round trip; no files, no key.
+        let with_font = State { font: Some(String::from("F")), font_files: [Some(String::from("/f.ttf")), None, None, None], ..state.clone() };
+        save_state(&mut s, &with_font).unwrap();
+        assert_eq!(load_state(&mut s), with_font);
+        save_state(&mut s, &state).unwrap();
+        assert!(!core::str::from_utf8(&s.files[STATE]).unwrap().contains("font"));
     }
 
     #[test]
     fn broken_files_read_as_nothing() {
         let mut s = MemStorage::with(&[("/.kinda/state.json", b"{not json")]);
         assert_eq!(load_state(&mut s), State::default());
+        // A card error isn't an empty state: nothing gets written over it.
+        assert_eq!(update_state(&mut crate::storage::NoCard, |s| s.size = Some(40)).err(), Some(StorageError::NoCard));
     }
 }

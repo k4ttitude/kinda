@@ -432,6 +432,7 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
             let h = engine.hyphen(last_style);
             engine.draw(last_style, &h, pen16, y, target)?;
         }
+        engine.flush(target)?;
     }
     Ok(())
 }
@@ -443,7 +444,7 @@ mod tests {
     use super::*;
     use crate::reader::{
         doc::{Block, DocBuilder},
-        engine::Baked,
+        engine::FontEngine,
     };
 
     const AREA: Size = Size::new(604, 1108);
@@ -460,7 +461,7 @@ mod tests {
     fn line_width16(doc: &Doc, line: &Line) -> i32 {
         let mut glyphs = Vec::new();
         let style = Style { face: Face::Regular, size: 32, step: 0 };
-        Baked.shape(style, &doc.text[line.text.start as usize..line.text.end as usize], line.text.start, &mut glyphs);
+        FontEngine::builtin().shape(style, &doc.text[line.text.start as usize..line.text.end as usize], line.text.start, &mut glyphs);
         let spaces = glyphs.iter().filter(|g| doc.text.as_bytes()[g.cluster as usize] == b' ').count() as i32;
         glyphs.iter().map(|g| g.advance16).sum::<i32>() + spaces * i32::from(line.gap16)
     }
@@ -470,7 +471,7 @@ mod tests {
         let text = "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife. ".repeat(6);
         let doc = para_doc(&[&text]);
         let s = Settings::default();
-        let l = layout(&doc, &Baked, &s, AREA);
+        let l = layout(&doc, &FontEngine::builtin(), &s, AREA);
         assert!(l.lines.len() > 5);
         for (i, line) in l.lines.iter().enumerate() {
             let w = line_width16(&doc, line);
@@ -487,7 +488,7 @@ mod tests {
     fn every_character_is_on_exactly_one_line() {
         let text = (0..400).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
         let doc = para_doc(&[&text, "Short one.", &text]);
-        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), AREA);
         let mut seen = String::new();
         for line in &l.lines {
             if !seen.is_empty() {
@@ -503,7 +504,7 @@ mod tests {
     fn pages_hold_23_lines_and_offsets_map_back() {
         let text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(200);
         let doc = para_doc(&[&text]);
-        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), AREA);
         assert!(l.page_count() > 3);
         assert_eq!(l.page(0).len(), 23);
         for line in l.page(0) {
@@ -519,7 +520,7 @@ mod tests {
     #[test]
     fn long_words_are_cut_and_soft_hyphens_break() {
         let doc = para_doc(&[&"x".repeat(200)]);
-        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), AREA);
         assert!(l.lines.len() > 1);
         assert_eq!(l.lines.iter().map(|li| li.text.len()).sum::<usize>(), 200);
 
@@ -527,7 +528,7 @@ mod tests {
         // hyphen, and only there.
         let doc = para_doc(&["extra\u{AD}ordinarily ".repeat(30).as_str()]);
         let narrow = Size::new(420, 1108);
-        let l = layout(&doc, &Baked, &Settings::default(), narrow);
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), narrow);
         assert!(l.lines.iter().any(|li| li.hyphen));
         for line in &l.lines {
             let s = &doc.text[line.text.start as usize..line.text.end as usize];
@@ -546,7 +547,7 @@ mod tests {
         b.start_block(Block::default());
         b.push_text(&body);
         let doc = b.finish();
-        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), AREA);
         for p in 0..l.page_count() {
             let lines = l.page(p);
             let last = lines.last().unwrap();
@@ -563,7 +564,7 @@ mod tests {
 
     #[test]
     fn empty_doc_has_one_page() {
-        let l = layout(&Doc::default(), &Baked, &Settings::default(), AREA);
+        let l = layout(&Doc::default(), &FontEngine::builtin(), &Settings::default(), AREA);
         assert_eq!(l.page_count(), 1);
         assert!(l.page(0).is_empty());
         assert_eq!(l.page_of(5), 0);

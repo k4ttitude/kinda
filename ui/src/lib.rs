@@ -5,7 +5,9 @@
 
 extern crate alloc;
 
+pub mod fonts;
 pub mod gfx;
+pub mod glyphcache;
 pub mod input;
 pub mod nav;
 mod placeholder;

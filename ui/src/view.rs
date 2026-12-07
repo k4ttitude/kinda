@@ -264,6 +264,8 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
         if let Some(icon) = row.lead {
             self.icon(icon, IconSize::M, Point::new(left, y + (h - IconSize::M as i32) / 2), INK);
+        }
+        if row.lead.is_some() || row.lead_slot {
             left += IconSize::M as i32 + ROW_GAP;
         }
         if row.chevron {
@@ -296,8 +298,9 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
     }
 
-    /// A settings row with an in-row control: label 40%, control 60% (`setting`).
-    pub fn setting(&mut self, label: &str, control: Control, divider: bool) {
+    /// A settings row with an in-row control: label 40%, control 60%
+    /// (`setting`). Returns the row's area.
+    pub fn setting(&mut self, label: &str, control: Control, divider: bool) -> Rectangle {
         let area = self.take(RowKind::Plain.height());
         let y = area.top_left.y;
         let h = RowKind::Plain.height() as i32;
@@ -313,6 +316,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         if divider {
             self.paint(|t| gfx::dotted_line(t, LEFT, y + h - 1, CONTENT_WIDTH, INK));
         }
+        area
     }
 
     /// Button group: up to 3 options in 3 even columns, right-aligned (`seg`).
@@ -420,6 +424,9 @@ pub struct Row<'a> {
     pub sub: Option<&'a str>,
     pub value: Option<&'a str>,
     pub lead: Option<Icon>,
+    /// Keep the lead's room even without an icon, so a list of choices
+    /// lines up with its checked row.
+    pub lead_slot: bool,
     pub kind: RowKind,
     pub chevron: bool,
     pub action: Option<Action>,
@@ -434,7 +441,13 @@ pub struct Row<'a> {
 impl<'a> Row<'a> {
     /// A row that opens `action`, with a chevron.
     pub const fn link(label: &'a str, action: Action) -> Self {
-        Self { label, sub: None, value: None, lead: None, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+        Self { label, sub: None, value: None, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+    }
+
+    /// One choice of a list: a check mark if `on`, no chevron (`13-settings-key`).
+    pub const fn choice(label: &'a str, action: Action, on: bool) -> Self {
+        let lead = if on { Some(Icon::Check) } else { None };
+        Self { lead, lead_slot: true, chevron: false, bold: on, ..Self::link(label, action) }
     }
 
     /// A tall row with a line under the label.

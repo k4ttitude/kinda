@@ -54,7 +54,8 @@ const POLL: Duration = Duration::from_millis(20);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
+    // esp-hal starts the S31 at 160 MHz; text shaping and rasterizing want all 320.
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
 
     // The Metalio exposes no UART pins; logs go over the USB-C port.
     esp_log::init_usb!(peripherals);
@@ -141,7 +142,9 @@ async fn main(_spawner: Spawner) {
     let events = Channel::new();
     let power = Signal::new();
     let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
-    let ui = Ui::new(storage);
+    let mut ui = Ui::new(storage);
+    // The panel only does black-and-white updates until the gray waveforms.
+    ui.set_gray_text(false);
     join(input_loop(&board, &boot_key, &events, &power), ui_loop(ui, &mut screen, &mut panel, &board, &events, &power)).await;
 }
 
@@ -157,6 +160,13 @@ impl Storage for Card<'_> {
         match self {
             Card::Mounted(s) => s.books(),
             Card::Missing => NoCard.books(),
+        }
+    }
+
+    fn fonts(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, StorageError> {
+        match self {
+            Card::Mounted(s) => s.fonts(),
+            Card::Missing => NoCard.fonts(),
         }
     }
 
@@ -400,12 +410,14 @@ async fn ui_loop<S: Storage>(
     // The first update clears the panel; later ones change only what changed.
     let mut drive = Drive::Full;
     loop {
+        let drawn = Instant::now();
         let Ok(refresh) = ui.render(&mut screen.next);
         if let Some(refresh) = refresh {
             // `Refresh::Screen` asks for a full update once grays exist. The
             // image is dithered black and white for now, so a partial update
             // shows every screen without a flash.
-            log::info!("{:?}: {refresh:?}", ui.screen());
+            let heap = esp_alloc::HEAP.used() / 1024;
+            log::info!("{:?}: {refresh:?}, drawn in {} ms, heap {heap} KB", ui.screen(), drawn.elapsed().as_millis());
             if screen.update(panel, board, drive).await {
                 drive = Drive::Partial;
             }
@@ -414,7 +426,15 @@ async fn ui_loop<S: Storage>(
         let shown = ui.screen();
         // Power-off first: it mustn't wait behind queued events.
         match select(power.wait(), events.receive()).await {
-            Either::Second(event) => ui.handle(event),
+            Either::Second(event) => {
+                let started = Instant::now();
+                ui.handle(event);
+                let ms = started.elapsed().as_millis();
+                // Opening a book or loading fonts shows here.
+                if ms >= 20 {
+                    log::info!("{event:?} took {ms} ms");
+                }
+            }
             Either::First(()) => {
                 // Save the place and the stats, then cut power.
                 ui.sleep();

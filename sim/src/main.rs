@@ -230,6 +230,23 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("epub-tam-the", Some(tap(300, 2 + 48 + 96 + 60))),
         ("epub-tam-the-2", Some(Event::Key(Key::Next))),
         ("epub-tam-the-3", Some(Event::Key(Key::Next))),
+        ("home-for-typography", Some(Event::Key(Key::Home))),
+        ("settings-for-typography", Some(tap(150, 1165))),
+        ("reader-defaults-2", Some(tap(300, 2 + 48 + 96 + 120 + 60))),
+        ("typography", Some(tap(300, 2 + 48 + 96 + 48))),
+        ("typography-2", Some(Event::Key(Key::Next))),
+        ("typography-1", Some(Event::Key(Key::Prev))),
+        ("fonts", Some(tap(300, 2 + 48 + 96 + 274 + 48))),
+        ("fonts-picked", Some(tap(300, 2 + 48 + 96 + 4 * 120 + 60))),
+        ("size", Some(tap(300, 2 + 48 + 96 + 274 + 96 + 48))),
+        ("size-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("size-plus-2", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("size-minus", Some(tap(140, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("typography-after-size", Some(tap(40, 90))),
+        ("home-after-typography", Some(Event::Key(Key::Home))),
+        ("library-restyled", Some(tap(300, 820))),
+        ("library-restyled-2", Some(Event::Key(Key::Next))),
+        ("epub-tam-the-restyled", Some(tap(300, 2 + 48 + 96 + 60))),
     ];
     let mut ui = Ui::new(storage);
     let mut fb = Framebuffer::new(SCREEN_SIZE);

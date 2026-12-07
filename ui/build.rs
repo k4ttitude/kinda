@@ -3,12 +3,12 @@
 //!
 //! - Inter (`fonts/`) at the design's text sizes, Latin plus Vietnamese.
 //! - Every icon in `../design/icons/` at the design's four icon sizes.
-//! - Literata, the reader's body face, at the reader's sizes in four faces,
-//!   plus the pairwise canonical compositions of every character it has, so
-//!   the reader can compose decomposed text (NFC) with a small table.
+//! - The pairwise canonical compositions of the reader's characters, so the
+//!   reader can compose decomposed text (NFC) with a small table.
 //!
 //! UI pixels stay black or white (design rule 1: anything a tap changes is
-//! black and white), so both are thresholded rather than anti-aliased.
+//! black and white), so text is thresholded rather than anti-aliased. The
+//! reader's body text uses runtime fonts (`src/fonts/`), not these.
 //! Output: `$OUT_DIR/assets.rs` plus the `.bin` bitmaps it includes.
 
 use std::{
@@ -32,19 +32,6 @@ const FONTS: &[(&str, &str, u32)] = &[
     ("BOLD_38", "Inter-SemiBold.ttf", 38),
 ];
 
-/// The reader's sizes in px. The design's default is 32; headings take the
-/// next size up. M3 replaces these with runtime fonts at any size.
-const READER_SIZES: [u32; 6] = [24, 28, 32, 36, 40, 48];
-/// Literata's faces, in `reader::Face` order: regular, italic, bold, bold italic.
-const READER_FACES: [(&str, &str); 4] = [
-    ("R", "Literata-Regular.ttf"),
-    ("I", "Literata-Italic.ttf"),
-    ("B", "Literata-SemiBold.ttf"),
-    ("BI", "Literata-SemiBoldItalic.ttf"),
-];
-/// Body text keeps thin serifs and hairlines with a lower threshold than UI text.
-const READER_THRESHOLD: u8 = 96;
-
 /// Icon sizes from `design/kinda.css`: `i-s`, `i`, `i-l`, `i-xl`.
 const ICON_SIZES: [(&str, u32); 4] = [("S", 30), ("M", 40), ("L", 48), ("Xl", 96)];
 
@@ -66,25 +53,6 @@ fn main() {
     bake_fonts(&fonts_dir, &out, &mut code, &ui_fonts, &ui_chars, TEXT_THRESHOLD);
 
     let reader_chars = reader_charset();
-    let mut reader_fonts = Vec::new();
-    for size in READER_SIZES {
-        for (face, file) in READER_FACES {
-            reader_fonts.push((format!("READ_{face}_{size}"), file, size));
-        }
-    }
-    bake_fonts(&fonts_dir, &out, &mut code, &reader_fonts, &reader_chars, READER_THRESHOLD);
-    let table: Vec<String> = READER_SIZES
-        .iter()
-        .map(|s| format!("    ({s}, [&READ_R_{s}, &READ_I_{s}, &READ_B_{s}, &READ_BI_{s}]),"))
-        .collect();
-    writeln!(
-        code,
-        "/// Literata by size: (px, [regular, italic, bold, bold italic]), smallest first.\n\
-         pub static READER_FONTS: [(u32, [&Font; 4]); {}] = [\n{}\n];",
-        READER_SIZES.len(),
-        table.join("\n")
-    )
-    .unwrap();
     bake_compositions(&reader_chars, &mut code);
     bake_icons(&icons_dir, &fonts_dir, &out, &mut code);
     fs::write(out.join("assets.rs"), code).expect("write assets.rs");
@@ -114,9 +82,9 @@ fn charset() -> Vec<char> {
     ranges.iter().flat_map(|&(a, b)| (a..=b).filter_map(char::from_u32)).collect()
 }
 
-/// The reader's characters: the UI's, plus Latin Extended-A for names, the
-/// combining marks Vietnamese text uses when it isn't composed, and more
-/// typographic punctuation.
+/// The reader's characters for composing (NFC): the UI's, plus Latin
+/// Extended-A for names, the combining marks Vietnamese text uses when it
+/// isn't composed, and more typographic punctuation.
 fn reader_charset() -> Vec<char> {
     let ranges: &[(u32, u32)] = &[
         (0x100, 0x17F),
@@ -164,8 +132,8 @@ fn bake_compositions(chars: &[char], code: &mut String) {
         marks.iter().map(|&m| format!("{}", canonical_combining_class(m))).collect();
     writeln!(
         code,
-        "/// (base, combining mark, composed) for every canonical composition the\n\
-         /// reader font can show, sorted by base then mark.\n\
+        "/// (base, combining mark, composed) for every canonical composition of the\n\
+         /// reader's characters, sorted by base then mark.\n\
          pub(crate) static COMPOSE: &[(u32, u32, u32)] = &[{}];\n\
          /// Canonical combining class of U+0300 to U+036F, by offset.\n\
          pub(crate) static MARK_CLASS: [u8; {}] = [{}];",

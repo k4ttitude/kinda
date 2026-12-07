@@ -5,14 +5,19 @@
 //! works by touch alone, lists are paged (PREV, NEXT, the volume keys and
 //! swipes turn pages), and taps change only black and white pixels.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use crate::{
-    Key,
+    Key, fonts,
     input::{Event, Swipe},
-    reader::{OpenError, Position, Reader, layout::Settings, progress},
+    reader::{
+        OpenError, Position, Reader,
+        engine::{self, FontEngine},
+        layout::Settings,
+        progress,
+    },
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
     screens::{self, Ctx, Recent},
@@ -30,6 +35,12 @@ pub enum Screen {
     ReaderDefaults,
     /// Status bar settings with the exercise 1 preview; two pages.
     StatusBar { page: u8 },
+    /// The typography panel with its preview; two pages (`09-typography`).
+    Typography { page: u8 },
+    /// Pick the reader's font family, `FONT_ROWS` a page.
+    Fonts { page: u16 },
+    /// The body size, stepped with - and + (`09-typography-size`).
+    Size,
     /// The open book.
     Reader,
     /// The reader menu over the page (`07-reader-menu.html`).
@@ -65,7 +76,8 @@ pub enum Stub {
     FileBrowser,
     FileTransfer,
     Display,
-    Typography,
+    /// A typography setting other than font and size.
+    TypographyOption,
     Controls,
     Power,
     WiFi,
@@ -79,14 +91,14 @@ impl Screen {
     /// How many pages the screen has.
     pub const fn pages(self) -> u8 {
         match self {
-            Screen::Home { .. } | Screen::StatusBar { .. } => 2,
+            Screen::Home { .. } | Screen::StatusBar { .. } | Screen::Typography { .. } => 2,
             _ => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
-            Screen::Home { page } | Screen::StatusBar { page } => page,
+            Screen::Home { page } | Screen::StatusBar { page } | Screen::Typography { page } => page,
             _ => 0,
         }
     }
@@ -95,6 +107,7 @@ impl Screen {
         match self {
             Screen::Home { .. } => Screen::Home { page },
             Screen::StatusBar { .. } => Screen::StatusBar { page },
+            Screen::Typography { .. } => Screen::Typography { page },
             other => other,
         }
     }
@@ -124,6 +137,10 @@ pub enum Action {
     GoConfirm,
     /// Contents: go to this entry.
     TocEntry(u16),
+    /// Font list: use the family at this index.
+    PickFont(u16),
+    /// Size: change the body size by this many px.
+    SizeStep(i8),
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
@@ -154,6 +171,14 @@ impl Refresh {
     }
 }
 
+/// A family's files on the card in `Face` order, for the state.
+fn card_files(family: &fonts::Family) -> [Option<String>; 4] {
+    family.faces.clone().map(|f| match f {
+        Some(fonts::Source::Card(path)) => Some(path),
+        _ => None,
+    })
+}
+
 /// Deepest the screen stack goes. Opening more drops the oldest above home.
 const MAX_DEPTH: usize = 8;
 
@@ -161,6 +186,8 @@ const MAX_DEPTH: usize = 8;
 pub const LIBRARY_ROWS: usize = 8;
 /// Contents rows per page (96 px rows between the header and the pager).
 pub const TOC_ROWS: usize = 10;
+/// Font families per page of the font list (120 px rows).
+pub const FONT_ROWS: usize = 8;
 /// Recent books home shows: the current one and four covers.
 const RECENT_SHOWN: usize = 5;
 
@@ -172,12 +199,26 @@ pub struct Ui<S: Storage> {
     dirty: Option<Refresh>,
     storage: S,
     settings: Settings,
+    /// The reader's fonts, loaded when the first book opens and kept
+    /// (with their glyph cache) across books.
+    engine: Option<Rc<FontEngine>>,
+    /// Draw the reader's text anti-aliased; off while the panel can only
+    /// show black and white.
+    gray_text: bool,
+    /// The font families, listed when the font list opens.
+    families: Vec<fonts::Family>,
+    /// The font or size changed: the open book is laid out again when its
+    /// page next shows, not on every step of the size.
+    restyle: bool,
+    /// The size changed since it was saved; saved on leaving the size screen.
+    size_unsaved: bool,
     reader: Option<Reader>,
     /// The books on the card, read when the library first opens.
     library: Option<Result<Vec<String>, StorageError>>,
     recent: Vec<Recent>,
-    /// What `Screen::Notice` says.
+    /// What `Screen::Notice` says, under this title.
     notice: String,
+    notice_title: &'static str,
     /// Ruled Lines settings (exercise 2); off until changed.
     ruled: ruled::Settings,
     /// Reading Stats (exercise 3), once written.
@@ -198,23 +239,37 @@ impl<S: Storage> Ui<S> {
             dirty: Some(Refresh::Screen),
             storage,
             settings: Settings::default(),
+            engine: None,
+            gray_text: true,
+            families: Vec::new(),
+            restyle: false,
+            size_unsaved: false,
             reader: None,
             library: None,
             recent: Vec::new(),
             notice: String::new(),
+            notice_title: s::CANT_OPEN,
             ruled: ruled::Settings::default(),
             stats: None,
             now: None,
             session: false,
         };
+        let state = progress::load_state(&mut ui.storage);
+        if let Some(size) = state.size {
+            ui.settings.size = size.clamp(*engine::SIZES.start(), *engine::SIZES.end());
+        }
         ui.load_stats();
-        ui.load_recent();
+        ui.recent_from(state);
         ui
     }
 
     /// The recent books with their saved progress, for home.
     fn load_recent(&mut self) {
         let state = progress::load_state(&mut self.storage);
+        self.recent_from(state);
+    }
+
+    fn recent_from(&mut self, state: progress::State) {
         self.recent = state
             .recent
             .into_iter()
@@ -236,11 +291,24 @@ impl<S: Storage> Ui<S> {
     pub fn persist(&mut self) {
         let reading = self.screen() == Screen::Reader;
         self.save(!reading);
+        // Each step of the size would cost a card write: save once it's left.
+        if self.screen() != Screen::Size {
+            self.save_size();
+        }
     }
 
     /// Saves everything now, before power-off.
     pub fn flush(&mut self) {
         self.save(true);
+        self.save_size();
+    }
+
+    fn save_size(&mut self) {
+        if self.size_unsaved {
+            let size = self.settings.size;
+            // A failed read or write tries again at the next save.
+            self.size_unsaved = progress::update_state(&mut self.storage, |state| state.size = Some(size)).is_err();
+        }
     }
 
     /// The device is about to sleep (power off): tells Reading Stats, saves
@@ -292,6 +360,49 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Whether the reader draws anti-aliased text (16 grays) or black and
+    /// white, for a panel without gray updates.
+    pub fn set_gray_text(&mut self, gray: bool) {
+        self.gray_text = gray;
+        if let Some(engine) = &self.engine {
+            engine.set_gray(gray);
+        }
+    }
+
+    /// The reader's font engine: the family saved in the state, or the
+    /// built-in one if that's unset or doesn't load. The saved files load
+    /// directly; only if they fail does Kinda list the card's fonts to find
+    /// the family again, and then saves its files.
+    fn engine(&mut self) -> Rc<FontEngine> {
+        if let Some(engine) = &self.engine {
+            return engine.clone();
+        }
+        let engine = self.load_engine().unwrap_or_else(FontEngine::builtin);
+        engine.set_gray(self.gray_text);
+        let engine = Rc::new(engine);
+        self.engine = Some(engine.clone());
+        engine
+    }
+
+    fn load_engine(&mut self) -> Option<FontEngine> {
+        let state = progress::load_state(&mut self.storage);
+        let name = state.font.clone()?;
+        if state.font_files.iter().any(Option::is_some) {
+            let faces = state.font_files.clone().map(|f| f.map(fonts::Source::Card));
+            if let Ok(engine) = FontEngine::load(&mut self.storage, &fonts::Family { name: name.clone(), faces }) {
+                return Some(engine);
+            }
+        } else if name == fonts::BUILTIN {
+            return None;
+        }
+        let family = fonts::families(&mut self.storage).into_iter().find(|f| f.name == name)?;
+        let engine = FontEngine::load(&mut self.storage, &family).ok()?;
+        let files = card_files(&family);
+        // Not fatal: the next start lists the card again.
+        let _ = progress::update_state(&mut self.storage, |state| state.font_files = files);
+        Some(engine)
+    }
+
     /// The open book, if any.
     pub fn reader(&self) -> Option<&Reader> {
         self.reader.as_ref()
@@ -303,7 +414,11 @@ impl<S: Storage> Ui<S> {
             library: self.library.as_ref().map(|l| l.as_deref()),
             recent: &self.recent,
             notice: &self.notice,
+            notice_title: self.notice_title,
             ruled: &self.ruled,
+            engine: self.engine.as_deref(),
+            settings: &self.settings,
+            families: &self.families,
         }
     }
 
@@ -319,6 +434,7 @@ impl<S: Storage> Ui<S> {
     }
 
     fn handle_event(&mut self, event: Event) {
+        self.sync_style();
         match event {
             Event::Key(Key::Home) => self.home(),
             // In go to, the keys step the value: up and next add.
@@ -423,11 +539,86 @@ impl<S: Storage> Ui<S> {
                     self.after_jump(result);
                 }
             }
+            Action::PickFont(i) => {
+                if let Some(family) = self.families.get(usize::from(i)).cloned() {
+                    self.pick_font(&family);
+                    if self.screen() != Screen::Notice {
+                        self.act(Action::Back);
+                    }
+                }
+            }
+            Action::SizeStep(delta) => {
+                let size = self.settings.size.saturating_add_signed(i32::from(delta)).clamp(*engine::SIZES.start(), *engine::SIZES.end());
+                if size != self.settings.size {
+                    self.settings.size = size;
+                    self.size_unsaved = true;
+                    self.restyle = true;
+                    // A tap changes only black and white: the preview here
+                    // draws black and white (design rule 1).
+                    self.mark(Refresh::Partial);
+                }
+            }
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
                     let result = reader.go_to_toc(&mut self.storage, usize::from(i));
                     self.after_jump(result);
                 }
+            }
+        }
+    }
+
+    /// Lays the open book out again after a font or size change, once a
+    /// screen that shows or uses its pages is on top.
+    fn sync_style(&mut self) {
+        let shows_book = matches!(self.screen(), Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. });
+        if !self.restyle || !shows_book {
+            return;
+        }
+        self.restyle = false;
+        if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
+            reader.restyle(self.settings, engine.clone());
+        }
+    }
+
+    /// Uses `family` for the reader. The old fonts go first, so two
+    /// families never fill the heap at once; if the new one fails, the old
+    /// one loads again.
+    fn pick_font(&mut self, family: &fonts::Family) {
+        let old = self.engine().source().clone();
+        if old.name == family.name {
+            return;
+        }
+        let builtin = Rc::new(FontEngine::builtin());
+        builtin.set_gray(self.gray_text);
+        if let Some(reader) = &mut self.reader {
+            reader.set_engine(builtin.clone());
+        }
+        self.engine = Some(builtin);
+        match FontEngine::load(&mut self.storage, family) {
+            Ok(engine) => {
+                engine.set_gray(self.gray_text);
+                self.engine = Some(Rc::new(engine));
+                self.restyle = true;
+                let (name, files) = (family.name.clone(), card_files(family));
+                // Not fatal: the font stays until power-off.
+                let _ = progress::update_state(&mut self.storage, |state| {
+                    state.font = Some(name);
+                    state.font_files = files;
+                });
+            }
+            Err(_) => {
+                // Back to the family that was there: the same fonts, so the
+                // book's layout still holds.
+                let engine = Rc::new(FontEngine::load(&mut self.storage, &old).unwrap_or_else(|_| FontEngine::builtin()));
+                engine.set_gray(self.gray_text);
+                if let Some(reader) = &mut self.reader {
+                    reader.set_engine(engine.clone());
+                }
+                self.restyle |= engine.family() != old.name;
+                self.engine = Some(engine);
+                self.notice = String::from(s::FONT_FAILED);
+                self.notice_title = s::CANT_LOAD_FONT;
+                self.open(Screen::Notice);
             }
         }
     }
@@ -447,6 +638,7 @@ impl<S: Storage> Ui<S> {
         self.back_to_reader();
         if result.is_err() {
             self.notice = String::from(s::CARD_ERROR);
+            self.notice_title = s::CANT_OPEN;
             self.open(Screen::Notice);
         }
         self.mark(Refresh::Screen);
@@ -505,6 +697,21 @@ impl<S: Storage> Ui<S> {
         {
             self.library = Some(self.storage.books());
         }
+        let screen = match screen {
+            Screen::Typography { .. } | Screen::Size => {
+                self.engine();
+                screen
+            }
+            // The card may have new fonts: list them each time, and open on
+            // the page with the current family.
+            Screen::Fonts { .. } => {
+                let current = String::from(self.engine().family());
+                self.families = fonts::families(&mut self.storage);
+                let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
+                Screen::Fonts { page: (at / FONT_ROWS) as u16 }
+            }
+            other => other,
+        };
         self.push(screen);
         self.mark(Refresh::Screen);
     }
@@ -521,9 +728,15 @@ impl<S: Storage> Ui<S> {
                 self.session = false;
             }
             self.flush();
-            match Reader::open(&mut self.storage, path, self.settings) {
-                Ok(reader) => self.reader = Some(reader),
+            let engine = self.engine();
+            match Reader::open(&mut self.storage, path, self.settings, engine) {
+                Ok(reader) => {
+                    self.reader = Some(reader);
+                    // Opened with the current font and size already.
+                    self.restyle = false;
+                }
                 Err(e) => {
+                    self.notice_title = s::CANT_OPEN;
                     self.notice = String::from(match e {
                         OpenError::Storage(StorageError::NoCard) => s::NO_CARD,
                         OpenError::Storage(StorageError::NotFound) => s::BOOK_MISSING,
@@ -579,6 +792,7 @@ impl<S: Storage> Ui<S> {
                         Ok(false) => {}
                         Err(_) => {
                             self.notice = String::from(s::CARD_ERROR);
+                            self.notice_title = s::CANT_OPEN;
                             self.open(Screen::Notice);
                         }
                     }
@@ -591,6 +805,15 @@ impl<S: Storage> Ui<S> {
                 let next = page.saturating_add_signed(i16::from(delta)).min(pages - 1);
                 if next != page {
                     *self.stack.last_mut().expect("never empty") = Screen::Library { page: next };
+                    self.mark(Refresh::Screen);
+                }
+                return;
+            }
+            Screen::Fonts { page } => {
+                let pages = self.families.len().div_ceil(FONT_ROWS).max(1) as u16;
+                let next = page.saturating_add_signed(i16::from(delta)).min(pages - 1);
+                if next != page {
+                    *self.stack.last_mut().expect("never empty") = Screen::Fonts { page: next };
                     self.mark(Refresh::Screen);
                 }
                 return;
@@ -631,6 +854,7 @@ impl<S: Storage> Ui<S> {
     /// how the panel should show it. `None`: nothing to show.
     pub fn render<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<Option<Refresh>, D::Error> {
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
+        self.sync_style();
         let mut frame = Frame::draw(target);
         screens::build(self.screen(), &self.ctx(), &mut frame);
         frame.finish()?;
@@ -658,6 +882,27 @@ mod tests {
     fn rendered(ui: &mut Ui) -> Option<Refresh> {
         let Ok(r) = ui.render(&mut NullTarget);
         r
+    }
+
+    #[test]
+    fn loads_the_saved_font_and_remembers_its_files() {
+        let inter: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
+        let state = br#"{"recent":[],"font":"Inter"}"#;
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/fonts/Inter/I.ttf", inter), ("/.kinda/state.json", state)]));
+        assert_eq!(ui.engine().family(), "Inter");
+        let saved = progress::load_state(&mut ui.storage);
+        assert_eq!(saved.font_files[0].as_deref(), Some("/.kinda/fonts/Inter/I.ttf"));
+        // Next start: the saved files load without listing the card, so a
+        // file moved out of the fonts folder still loads from its path.
+        let mut storage = MemStorage::default();
+        storage.files.insert(String::from("/elsewhere.ttf"), inter.to_vec());
+        let moved = br#"{"font":"Inter","font_files":["/elsewhere.ttf",null,null,null]}"#;
+        storage.files.insert(String::from("/.kinda/state.json"), moved.to_vec());
+        assert_eq!(Ui::new(storage).engine().family(), "Inter");
+        // A family that's gone: the built-in one.
+        let gone = br#"{"font":"Gone","font_files":["/gone.ttf",null,null,null]}"#;
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", gone)]));
+        assert_eq!(ui.engine().family(), fonts::BUILTIN);
     }
 
     #[test]
@@ -719,16 +964,157 @@ mod tests {
 
     /// A TXT book with 12 chapters, open on the reader page.
     fn reading() -> Ui {
+        reading_with(&[])
+    }
+
+    /// `reading()` with more files on the card.
+    fn reading_with(files: &[(&str, &[u8])]) -> Ui {
         use alloc::{format, string::String};
         let mut text = String::new();
         for c in 1..=12 {
             text.push_str(&format!("Chapter {c}\n\n{}\n\n", "Words of the chapter go on for a while here. ".repeat(80)));
         }
-        let mut ui = Ui::new(MemStorage::with(&[("/b.txt", text.as_bytes())]));
+        let mut storage = MemStorage::with(files);
+        storage.files.insert(String::from("/b.txt"), text.into_bytes());
+        let mut ui = Ui::new(storage);
         ui.open_book("/b.txt");
         assert_eq!(ui.screen(), Screen::Reader);
         rendered(&mut ui);
         ui
+    }
+
+    #[test]
+    fn size_steps_apply_to_the_book_once_its_page_shows() {
+        let mut ui = reading();
+        let pages = ui.reader().unwrap().page_in_chapter().1;
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Size));
+        rendered(&mut ui);
+        for _ in 0..8 {
+            ui.act(Action::SizeStep(1));
+        }
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert_eq!(ui.settings.size, 40);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).size, None, "not saved while stepping");
+        assert_eq!(ui.reader().unwrap().page_in_chapter().1, pages, "not laid out while stepping");
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).size, Some(40));
+        ui.act(Action::Back); // the menu over the page
+        rendered(&mut ui);
+        assert!(ui.reader().unwrap().page_in_chapter().1 > pages, "laid out at 40 px");
+        // The size stays within 24 to 64 px.
+        for _ in 0..40 {
+            ui.act(Action::SizeStep(1));
+        }
+        assert_eq!(ui.settings.size, 64);
+        // And comes back at the next start.
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).settings.size, 40);
+    }
+
+    #[test]
+    fn the_font_list_checks_the_current_family_and_picks_another() {
+        let inter: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/fonts/I.ttf", inter), ("/.kinda/fonts/bad.ttf", b"nope")]));
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Fonts { page: 0 }));
+        let names: Vec<&str> = ui.families.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, [fonts::BUILTIN, "Inter"]);
+        assert!(rendered(&mut ui).is_some());
+        // Rows start below the strip and header; the second row is Inter.
+        tap(&mut ui, 300, 2 + 48 + 96 + 120 + 60);
+        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        assert_eq!(ui.engine().family(), "Inter");
+        let state = progress::load_state(&mut ui.storage);
+        assert_eq!(state.font.as_deref(), Some("Inter"));
+        assert_eq!(state.font_files[0].as_deref(), Some("/.kinda/fonts/I.ttf"));
+        // A family that fails to load: a notice, and the old family stays.
+        let broken = fonts::Family { name: String::from("Broken"), faces: [Some(fonts::Source::Card(String::from("/.kinda/fonts/bad.ttf"))), None, None, None] };
+        ui.pick_font(&broken);
+        assert_eq!(ui.screen(), Screen::Notice);
+        assert_eq!(ui.notice_title, s::CANT_LOAD_FONT);
+        assert_eq!(ui.engine().family(), "Inter");
+    }
+
+    const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
+
+    #[test]
+    fn picking_a_font_while_reading_lays_the_book_out_with_it() {
+        let mut ui = reading_with(&[("/.kinda/fonts/I.ttf", INTER), ("/.kinda/fonts/bad.ttf", b"nope")]);
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Fonts { page: 0 }));
+        // A broken family: a notice, and the book keeps its fonts and pages.
+        let broken = fonts::Family { name: String::from("Broken"), faces: [Some(fonts::Source::Card(String::from("/.kinda/fonts/bad.ttf"))), None, None, None] };
+        ui.pick_font(&broken);
+        assert_eq!(ui.screen(), Screen::Notice);
+        assert!(!ui.restyle, "same fonts: no new layout");
+        assert_eq!(ui.reader().unwrap().family(), fonts::BUILTIN);
+        ui.act(Action::Back);
+        let inter = ui.families.iter().position(|f| f.name == "Inter").unwrap();
+        ui.act(Action::PickFont(inter as u16));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        ui.act(Action::Back); // the menu over the page
+        assert!(rendered(&mut ui).is_some());
+        assert_eq!(ui.reader().unwrap().family(), "Inter");
+        assert!(!ui.restyle);
+    }
+
+    #[test]
+    fn home_from_the_size_screen_saves_the_size() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Size));
+        ui.act(Action::SizeStep(-1));
+        ui.handle(Event::Key(Key::Home));
+        assert_eq!(progress::load_state(&mut ui.storage).size, Some(31));
+    }
+
+    #[test]
+    fn the_font_list_pages_and_picks_on_page_two() {
+        // Ten one-face families named F0 to F9, plus the built-in one.
+        let mut ui = new();
+        for i in 0..10u8 {
+            let mut font = INTER.to_vec();
+            rename(&mut font, i);
+            ui.storage.files.insert(alloc::format!("/.kinda/fonts/f{i}.ttf"), font);
+        }
+        ui.act(Action::Open(Screen::Fonts { page: 0 }));
+        assert_eq!(ui.families.len(), 11);
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::Fonts { page: 1 });
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::Fonts { page: 1 }, "no page past the last");
+        rendered(&mut ui);
+        // Page 2's rows start under the pager; its first is the ninth family.
+        let hit = |y| {
+            let mut frame = Frame::hit_test(Point::new(300, y));
+            screens::build(ui.screen(), &ui.ctx(), &mut frame);
+            frame.hit()
+        };
+        let at = (0..1216).step_by(8).find_map(|y| match hit(y) {
+            Some(Action::PickFont(i)) => Some(i),
+            _ => None,
+        });
+        assert_eq!(at, Some(FONT_ROWS as u16));
+        let name = ui.families[FONT_ROWS].name.clone();
+        ui.act(Action::PickFont(FONT_ROWS as u16));
+        assert_eq!(ui.engine().family(), name);
+    }
+
+    /// Changes Inter's family name to "Fnter" with `i` for the 'n', so each
+    /// copy lists as its own family.
+    fn rename(font: &mut [u8], i: u8) {
+        // UTF-16BE "Inter" in the name table.
+        let from = [0, b'I', 0, b'n', 0, b't', 0, b'e', 0, b'r'];
+        let mut at = 0;
+        while let Some(p) = font[at..].windows(from.len()).position(|w| w == from) {
+            font[at + p + 1] = b'F';
+            font[at + p + 3] = b'0' + i;
+            at += p + from.len();
+        }
     }
 
     #[test]
@@ -894,6 +1280,10 @@ mod tests {
             Screen::Toc { page: 0 },
             Screen::Library { page: 0 },
             Screen::Notice,
+            Screen::Typography { page: 0 },
+            Screen::Typography { page: 1 },
+            Screen::Fonts { page: 0 },
+            Screen::Size,
         ];
         for screen in screens {
             let mut ui = new();
@@ -904,7 +1294,15 @@ mod tests {
             }
         }
         // Every screen with a header goes back with its back button.
-        let with_header = [Screen::Settings, Screen::ReaderDefaults, Screen::StatusBar { page: 1 }, Screen::Stub(Stub::About)];
+        let with_header = [
+            Screen::Settings,
+            Screen::ReaderDefaults,
+            Screen::StatusBar { page: 1 },
+            Screen::Stub(Stub::About),
+            Screen::Typography { page: 1 },
+            Screen::Fonts { page: 0 },
+            Screen::Size,
+        ];
         for screen in with_header {
             let mut ui = new();
             ui.act(Action::Open(screen));

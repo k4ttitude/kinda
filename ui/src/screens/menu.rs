@@ -56,7 +56,7 @@ impl Tool {
     fn action(self) -> Action {
         Action::Open(match self {
             Tool::Contents => Screen::Toc { page: 0 },
-            Tool::Type => Screen::Stub(Stub::Typography),
+            Tool::Type => Screen::Typography { page: 0 },
             Tool::GoTo => Screen::GoTo { mode: GoMode::Chapter, value: 0 },
             Tool::Lines => Screen::Stub(Stub::RuledLines),
             Tool::Status => Screen::StatusBar { page: 0 },

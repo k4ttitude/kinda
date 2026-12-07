@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kinda_ui::storage::{Storage, StorageError, is_book};
+use kinda_ui::{
+    fonts::FONT_DIR,
+    storage::{Storage, StorageError, is_book, is_font},
+};
 
 pub struct DirStorage {
     root: PathBuf,
@@ -37,9 +40,19 @@ fn io_error(e: std::io::Error) -> StorageError {
 impl Storage for DirStorage {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
         let mut books = Vec::new();
-        walk(&self.root, "", &mut books).map_err(io_error)?;
+        walk(&self.root, "", usize::MAX, is_book, &mut books).map_err(io_error)?;
         books.sort();
         Ok(books)
+    }
+
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        let mut fonts = Vec::new();
+        match walk(&self.host_path(FONT_DIR)?, FONT_DIR, 1, is_font, &mut fonts) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => r.map_err(io_error)?,
+        }
+        fonts.sort();
+        Ok(fonts)
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
@@ -71,8 +84,9 @@ impl Storage for DirStorage {
     }
 }
 
-/// Collects book paths under `dir`, skipping dot-folders, as card paths.
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+/// Collects the paths under `dir` that `keep` accepts, as card paths,
+/// skipping dot-folders and going at most `depth` folders down.
+fn walk(dir: &Path, prefix: &str, depth: usize, keep: fn(&str) -> bool, out: &mut Vec<String>) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -81,8 +95,10 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> 
         }
         let path = format!("{prefix}/{name}");
         if entry.file_type()?.is_dir() {
-            walk(&entry.path(), &path, out)?;
-        } else if is_book(&path) {
+            if depth > 0 {
+                walk(&entry.path(), &path, depth - 1, keep, out)?;
+            }
+        } else if keep(&path) {
             out.push(path);
         }
     }
@@ -103,6 +119,12 @@ mod tests {
         fs::write(dir.join("cover.jpg"), b"x").unwrap();
         let mut s = DirStorage::new(dir.clone());
         assert_eq!(s.books().unwrap(), ["/Dune/a.txt"]);
+        assert_eq!(s.fonts().unwrap(), Vec::<String>::new());
+        fs::create_dir_all(dir.join(".kinda/fonts/F/deeper")).unwrap();
+        for f in ["a.ttf", "F/b.otf", "F/deeper/c.ttf", "F/notes.txt"] {
+            fs::write(dir.join(".kinda/fonts").join(f), b"x").unwrap();
+        }
+        assert_eq!(s.fonts().unwrap(), ["/.kinda/fonts/F/b.otf", "/.kinda/fonts/a.ttf"]);
         let mut buf = [0; 5];
         assert_eq!(s.read_at("/Dune/a.txt", 6, &mut buf).unwrap(), 5);
         assert_eq!(&buf, b"world");

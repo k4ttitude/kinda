@@ -1,4 +1,4 @@
-//! Baked text: `build.rs` turns Inter (UI) and Literata (reader body) into
+//! Baked UI text: `build.rs` turns Inter into
 //! 1-bit glyphs, one `Font` per size and face. Advances are kept in 1/16 px
 //! so spacing doesn't drift.
 
@@ -7,7 +7,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 pub(crate) use super::assets::{COMPOSE, MARK_CLASS};
 
 pub use super::assets::{
-    BOLD_22, BOLD_26, BOLD_30, BOLD_38, READER_FONTS, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
+    BOLD_22, BOLD_26, BOLD_30, BOLD_38, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
 };
 
 /// One baked glyph. The bitmap's rows are padded to whole bytes.
