@@ -8,10 +8,12 @@ extern crate alloc;
 mod board;
 mod disk;
 mod epd;
-mod image;
 mod sd;
 mod storage;
 mod tps;
+
+use alloc::vec::Vec;
+use core::ops::Range;
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -29,7 +31,10 @@ use esp_hal::{
 use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
 use epd::Epd;
-use image::Mono;
+use kinda_panel::{
+    image::{self, Gray, PairTable, Skip},
+    waveform,
+};
 use embassy_futures::{
     join::join,
     select::{Either, select},
@@ -37,15 +42,21 @@ use embassy_futures::{
 };
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex, signal::Signal};
 use kinda_ui::{
-    Event, Gestures, Inputs, Key, Ui,
+    Event, Gestures, Inputs, Key, Refresh, Ui,
     storage::{NoCard, Storage, StorageError},
 };
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Frames per screen update. Enough to take a pixel fully black or white.
-const UPDATE_FRAMES: usize = 10;
+const _: () = assert!(
+    kinda_panel::image::WIDTH == kinda_ui::SCREEN_SIZE.width && kinda_panel::image::HEIGHT == kinda_ui::SCREEN_SIZE.height,
+    "the panel image must match the UI's screen size"
+);
+
+/// Every this many screen changes, the full GC16 instead of the trimmed one,
+/// to clear what the trimmed one leaves.
+const GC16_EVERY: u32 = 6;
 /// Holding POWER this long cuts power without waiting for the UI loop to
 /// save (it asks at 2 s).
 const FORCE_OFF: Duration = Duration::from_secs(6);
@@ -125,7 +136,8 @@ async fn main(_spawner: Spawner) {
         .expect("CKV channel config")
         .with_pin(peripherals.GPIO40);
     let frame = esp_hal::dma_tx_buffer!(epd::FRAME_BYTES).expect("frame DMA buffer");
-    let mut panel = Epd::new(dpi, ckv, frame, spv, xoe, mode);
+    let noop = esp_hal::dma_loop_buffer!(epd::ROW_BYTES);
+    let mut panel = Epd::new(dpi, ckv, frame, noop, spv, xoe, mode);
     // Between updates every frame row is a no-op; `Screen::update` keeps it so.
     panel.frame_mut().fill(epd::NOOP);
 
@@ -141,10 +153,10 @@ async fn main(_spawner: Spawner) {
     let board = Mutex::new(Board { bus, expander });
     let events = Channel::new();
     let power = Signal::new();
-    let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
-    let mut ui = Ui::new(storage);
-    // The panel only does black-and-white updates until the gray waveforms.
-    ui.set_gray_text(false);
+    // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
+    static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
+    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), pairs: PAIRS.take() };
+    let ui = Ui::new(storage);
     join(input_loop(&board, &boot_key, &events, &power), ui_loop(ui, &mut screen, &mut panel, &board, &events, &power)).await;
 }
 
@@ -257,33 +269,90 @@ fn i2c_scan(bus: &mut Bus, label: &str) {
     board::log_chip_ids(bus);
 }
 
-/// How much of the panel an update drives.
+/// How an update drives the panel. Following CrossPoint on this panel: page
+/// turns drive every pixel with the trimmed GC16, since driving only the
+/// changed ones leaves traces of earlier pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Drive {
-    /// Clear the whole panel first, then draw. Removes ghosts; flashes.
+    /// Clear to white, then GC16 from white: the first update after boot.
     Full,
-    /// Drive only the pixels that change, in the gate rows that change.
-    Partial,
+    /// GC16 on every pixel: the cleanest update, with a full flash.
+    Gc16,
+    /// Trimmed GC16 on every pixel: a new screen or page.
+    Fast,
+    /// DU on the changed pixels: black and white only, fast.
+    Du,
 }
 
-/// What the panel shows, and the image to show next.
+impl Drive {
+    fn waveform(self) -> (&'static [waveform::Phase], Skip) {
+        match self {
+            // The panel is white after the clear: no need to flash white again.
+            Drive::Full => (&waveform::GC16, Skip::White),
+            Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
+            Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
+            Drive::Du => (&waveform::DU, Skip::Unchanged),
+        }
+    }
+
+    /// Whether it drives every gate row, changed or not.
+    fn all_rows(self) -> bool {
+        matches!(self, Drive::Full | Drive::Gc16 | Drive::Fast)
+    }
+}
+
+/// After a panic (esp-backtrace calls this once it has logged it): turn the
+/// gate driver off, XOE (GPIO18) and MODE (GPIO19) low, so no pixel keeps
+/// the voltage of a phase cut short, then restart. Boot powers the panel's
+/// rails off.
+#[unsafe(no_mangle)]
+fn custom_halt() -> ! {
+    // SAFETY: nothing else runs after a panic; writing the clear-bits
+    // register only drives the two pins low.
+    let gpio = unsafe { &*esp32s31::GPIO::ptr() };
+    gpio.out_w1tc().write(|w| unsafe { w.bits((1 << 18) | (1 << 19)) });
+    esp_hal::system::software_reset()
+}
+
+/// One gate row on the bus, in µs: 338 clocks at 20 MHz.
+const ROW_US: f32 = 16.9;
+/// A scan from its start to the next one's: the frame (686 rows) and the
+/// start and CKV overhead.
+const SCAN_US: u32 = 11_800;
+/// Time each phase leaves the input poller (an I²C read of touch and keys).
+const POLL_SPARE_US: u32 = 1_500;
+
+/// Waits until `at`: yields to the input poller while there's room for a
+/// poll, then spins, so a poll never pushes a phase late.
+async fn wait_until(at: Instant) {
+    while Instant::now() + Duration::from_micros(u64::from(POLL_SPARE_US)) < at {
+        yield_now().await;
+    }
+    while Instant::now() < at {
+        core::hint::spin_loop();
+    }
+}
+
+/// What the panel shows, the image to show next, and the lookup table that
+/// turns them into frames.
 struct Screen {
-    shown: Mono,
-    next: Mono,
+    shown: Gray,
+    next: Gray,
+    pairs: &'static mut PairTable,
 }
 
 impl Screen {
-    /// Powers the panel, turns `shown` into `next`, and powers it off again.
-    /// Yields between frames so the input poller keeps running. Returns
-    /// whether the panel shows `next` now.
-    async fn update(&mut self, panel: &mut Epd<'_>, board: &Shared<Board>, drive: Drive) -> bool {
-        let rows = match drive {
-            Drive::Full => 0..epd::GATE_ROWS,
-            Drive::Partial => match self.shown.changed_rows(&self.next) {
-                Some(rows) => rows,
-                None => return true,
-            },
-        };
+    /// Powers the panel, turns `shown` into `next` in gate rows `rows` with
+    /// `drive`, and powers it off again. Returns whether the panel shows
+    /// `next` now.
+    ///
+    /// A pixel holds its last scan's voltage until it's scanned again, so a
+    /// phase drives from its scan to the next one. Every phase therefore
+    /// starts a fixed period after the last: a scan, or the time a frame
+    /// takes to build if that's longer. The next phase's frame is built row
+    /// by row behind the scan, and the input poller runs in the waits.
+    async fn update(&mut self, panel: &mut Epd<'_>, board: &Shared<Board>, drive: Drive, rows: Range<usize>) -> bool {
+        let (waveform, skip) = drive.waveform();
         let started = Instant::now();
         let powered = {
             let mut b = board.lock().await;
@@ -291,6 +360,7 @@ impl Screen {
             tps::power_on(bus, expander).await
         };
         let shown = powered.is_ok();
+        let mut period = Duration::from_ticks(0);
         match powered {
             Ok(_) => {
                 panel.output_on();
@@ -298,10 +368,42 @@ impl Screen {
                     panel.clear().await;
                     self.shown.clear_white();
                 }
-                self.shown.update_frame(&self.next, panel.frame_mut(), rows.clone());
-                for _ in 0..UPDATE_FRAMES {
-                    panel.scan();
-                    yield_now().await;
+                let active = self.shown.active(&self.next, rows.clone(), skip);
+                let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
+                // The first frame, timing each row: the period between phases
+                // follows from how the rewrite behind a scan will go.
+                let built = Instant::now();
+                pairs.build(&waveform[0], skip);
+                let mut row_done = Vec::with_capacity(rows.len());
+                for (row, bytes) in rows.clone().zip(&mut panel.frame_mut().as_chunks_mut::<{ epd::ROW_BYTES }>().0[rows.clone()]) {
+                    old.phase_row(new, pairs, &active, rows.start, row, bytes);
+                    row_done.push(built.elapsed().as_micros() as u32);
+                }
+                let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
+                period = Duration::from_micros(u64::from(period_us));
+                let mut start = Instant::now();
+                let mut late = Duration::from_ticks(0);
+                for (i, phase) in waveform.iter().enumerate() {
+                    wait_until(start).await;
+                    late = late.max(Instant::now() - start);
+                    start += period;
+                    match waveform.get(i + 1) {
+                        Some(next) if next != phase => panel.scan_rewriting(rows.clone(), |row, bytes| {
+                            if row == rows.start {
+                                pairs.build(next, skip);
+                            }
+                            old.phase_row(new, pairs, &active, rows.start, row, bytes);
+                        }),
+                        _ => panel.scan(),
+                    }
+                }
+                // End the last phase's drive if it drives (DU reinforces black).
+                if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
+                    wait_until(start).await;
+                    panel.scan_noop();
+                }
+                if late > Duration::from_micros(500) {
+                    log::warn!("a phase started {} us late", late.as_micros());
                 }
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
@@ -316,7 +418,12 @@ impl Screen {
         if let Err(e) = tps::power_off(bus, expander).await {
             log::error!("tps: power off failed: {e:?}");
         }
-        log::info!("{drive:?} update of gate rows {rows:?} in {} ms", started.elapsed().as_millis());
+        log::info!(
+            "{drive:?} update of gate rows {rows:?} in {} ms ({} phases of {} us)",
+            started.elapsed().as_millis(),
+            waveform.len(),
+            period.as_micros()
+        );
         shown
     }
 }
@@ -407,19 +514,36 @@ async fn ui_loop<S: Storage>(
     events: &Events,
     power: &PowerOff,
 ) -> ! {
-    // The first update clears the panel; later ones change only what changed.
-    let mut drive = Drive::Full;
+    // The first update clears the panel; later ones follow the UI's refresh.
+    let mut first = true;
+    let mut screens = 0u32;
     loop {
         let drawn = Instant::now();
         let Ok(refresh) = ui.render(&mut screen.next);
         if let Some(refresh) = refresh {
-            // `Refresh::Screen` asks for a full update once grays exist. The
-            // image is dithered black and white for now, so a partial update
-            // shows every screen without a flash.
             let heap = esp_alloc::HEAP.used() / 1024;
             log::info!("{:?}: {refresh:?}, drawn in {} ms, heap {heap} KB", ui.screen(), drawn.elapsed().as_millis());
-            if screen.update(panel, board, drive).await {
-                drive = Drive::Partial;
+            let changed = screen.shown.changed_rows(&screen.next);
+            let update = match (refresh, changed.clone()) {
+                _ if first => Some(Drive::Full),
+                (_, None) => None,
+                (Refresh::Screen, Some(_)) if (screens + 1).is_multiple_of(GC16_EVERY) => Some(Drive::Gc16),
+                (Refresh::Screen, Some(_)) => Some(Drive::Fast),
+                // A tap changes black and white pixels (design rule 1), but
+                // closing an overlay uncovers the page's gray text, which DU
+                // can't draw. Redrawing only the uncovered pixels left the
+                // overlay's outline as a ghost, so the whole page is redrawn.
+                (Refresh::Partial, Some(rows)) if screen.shown.makes_grays(&screen.next, rows.clone()) => Some(Drive::Fast),
+                (Refresh::Partial, Some(_)) => Some(Drive::Du),
+            }
+            .map(|drive| (drive, if drive.all_rows() { 0..epd::GATE_ROWS } else { changed.clone().unwrap_or(0..0) }));
+            if let Some((drive, rows)) = update
+                && screen.update(panel, board, drive, rows).await
+            {
+                first = false;
+                if refresh == Refresh::Screen {
+                    screens += 1;
+                }
             }
             ui.persist();
         }

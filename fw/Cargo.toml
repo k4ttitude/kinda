@@ -10,7 +10,7 @@ publish = false
 esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "unstable", "log-04"] }
 esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "embassy", "log-04"] }
 esp-bootloader-esp-idf = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31"] }
-esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "panic-handler", "log-04"] }
+esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "panic-handler", "log-04", "custom-halt"] }
 esp-log = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "log-04"] }
 esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", default-features = false, features = ["esp32s31", "global-allocator"] }
 embassy-executor = "0.10"
@@ -21,6 +21,7 @@ log = "0.4"
 critical-section = "1"
 embedded-graphics = "0.8"
 kinda-ui = { path = "../ui" }
+kinda-panel = { path = "../panel" }
 # FAT with long names, reading and writing, no_std. 0.4 is only on GitHub;
 # crates.io's 0.3 needs std. Pinned like esp-hal.
 fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2", default-features = false, features = ["alloc", "lfn", "unicode"] }

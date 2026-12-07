@@ -120,6 +120,16 @@ const MAX_CACHED_WORD: usize = 48;
 /// white, the same cut the baked M2 fonts used for thin serifs.
 const THRESHOLD: u8 = 96;
 
+/// Anti-aliased text uses four tones, as CrossPoint does on this panel:
+/// paper, a mid gray (40% of the way from black to paper), a dark gray (22%)
+/// and black. Edges stay dark and strokes keep their weight; spreading the
+/// coverage over 16 even grays made text look faint on the glass. Coverage
+/// below `TONES[0]` is paper, at or above `TONES[2]` black.
+const TONES: [u8; 3] = [64, 128, 192];
+/// The lumas of those tones (the panel maps lumas to its own levels).
+const MID: u8 = 6;
+const DARK: u8 = 3;
+
 /// Characters shaping draws as an invisible space (default ignorables):
 /// they get `NONE` so drawing skips them.
 const IGNORABLE: [char; 7] = ['\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{34F}'];
@@ -131,7 +141,15 @@ const fn luma_table(gray: bool) -> [u8; 256] {
     let mut c = 0;
     while c < 256 {
         t[c] = if gray {
-            15 - ((c as u32 * 15 + 127) / 255) as u8
+            if c >= TONES[2] as usize {
+                0
+            } else if c >= TONES[1] as usize {
+                DARK
+            } else if c >= TONES[0] as usize {
+                MID
+            } else {
+                15
+            }
         } else if c >= THRESHOLD as usize {
             0
         } else {
@@ -734,6 +752,22 @@ mod tests {
         for i in [0, 1, 2, 3, 5, 6] {
             assert!(marked.iter().any(|g| g.cluster == i), "byte {i}: {marked:?}");
         }
+    }
+
+    #[test]
+    fn text_uses_four_tones() {
+        let tones = |c: u8| (GRAY[usize::from(c)], MONO[usize::from(c)]);
+        assert_eq!(tones(0), (15, 15));
+        assert_eq!(tones(63), (15, 15));
+        assert_eq!(tones(64), (MID, 15));
+        assert_eq!(tones(96), (MID, 0));
+        assert_eq!(tones(128), (DARK, 0));
+        assert_eq!(tones(192), (0, 0));
+        assert_eq!(tones(255), (0, 0));
+        let mut used: Vec<u8> = GRAY.to_vec();
+        used.sort_unstable();
+        used.dedup();
+        assert_eq!(used, [0, DARK, MID, 15]);
     }
 
     #[test]

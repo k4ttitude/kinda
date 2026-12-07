@@ -24,8 +24,10 @@ impl Framebuffer {
         Self { size, gray: vec![15; size.width as usize * size.height as usize] }
     }
 
-    /// The screen as RGB24 bytes. `panel`: dither grays to black and white
-    /// as the panel does until it has grayscale waveforms.
+    /// The screen as RGB24 bytes. `panel`: dither grays to black and white,
+    /// the look of a black-and-white-only drive. The device shows grays
+    /// since M3's waveforms, so this now only checks screens meant for
+    /// black-and-white updates.
     pub fn rgb(&self, panel: bool, out: &mut Vec<u8>) {
         out.clear();
         let width = self.size.width as usize;

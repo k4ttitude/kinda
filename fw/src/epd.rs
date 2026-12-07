@@ -5,10 +5,12 @@
 //! 8-bit bus, so 304 bytes per row with the first pixel in bits 7:6. Per pixel
 //! `01` darkens, `10` lightens and `00` leaves it alone.
 
+use core::ops::Range;
+
 use esp_hal::{
     Blocking,
     delay::Delay,
-    dma::DmaTxBuf,
+    dma::{DmaLoopBuf, DmaTxBuf, DmaTxBuffer},
     gpio::{Level, Output},
     lcd_cam::lcd::{
         ClockMode, Phase, Polarity,
@@ -18,27 +20,16 @@ use esp_hal::{
     time::{Duration, Instant, Rate},
 };
 
-/// Gate rows, scanned one after another by CKV.
-pub const GATE_ROWS: usize = 684;
-/// Pixels in one gate row.
-pub const ROW_PIXELS: usize = 1216;
-/// Bytes in one gate row on the bus (4 pixels per byte).
-pub const ROW_BYTES: usize = ROW_PIXELS / 4;
-/// Bytes in one frame, the size of the DMA buffer.
-pub const FRAME_BYTES: usize = GATE_ROWS * ROW_BYTES;
-
-/// Four pixels that each darken one step.
-pub const DARKEN: u8 = 0x55;
-/// Four pixels that each lighten one step.
-pub const LIGHTEN: u8 = 0xAA;
-/// Four pixels left alone.
-pub const NOOP: u8 = 0x00;
+pub use kinda_panel::{DARKEN, FRAME_BYTES, GATE_ROWS, LIGHTEN, NOOP, ROW_BYTES};
 
 // One gate row is 338 XCL clocks at 20 MHz = 16.9 µs: XLE 9, back porch 4,
 // 304 data, 21 tail.
 const XLE_CLOCKS: usize = 9;
 const BACK_PORCH_CLOCKS: usize = 4;
 const TAIL_CLOCKS: usize = 21;
+
+/// One gate row's time on the bus, in ns: 338 clocks at 20 MHz.
+const ROW_NS: u64 = 16_900;
 
 // CKV runs at the row period (10 MHz ticks: 15.9 µs high, 1 µs low),
 // free-running for every row plus 5 extra.
@@ -67,9 +58,14 @@ pub fn dpi_config() -> Config {
 }
 
 pub struct Epd<'d> {
-    /// The LCD and the frame it sends. `Dpi::send` takes both by value, so they
-    /// leave together during a scan and come back together.
-    lcd: Option<(Dpi<'d, Blocking>, DmaTxBuf)>,
+    /// The LCD. `Dpi::send` takes it and the buffer by value, so they leave
+    /// during a scan and come back after it.
+    dpi: Option<Dpi<'d, Blocking>>,
+    /// The frame a scan sends.
+    frame: Option<DmaTxBuf>,
+    /// One row of no-ops that the DMA repeats for every row: a scan that
+    /// leaves every pixel alone, while `frame` is being rewritten.
+    noop: Option<DmaLoopBuf>,
     ckv: TxChannel<'d, Blocking>,
     spv: Output<'d>,
     xoe: Output<'d>,
@@ -81,11 +77,13 @@ impl<'d> Epd<'d> {
         dpi: Dpi<'d, Blocking>,
         ckv: TxChannel<'d, Blocking>,
         frame: DmaTxBuf,
+        mut noop: DmaLoopBuf,
         spv: Output<'d>,
         xoe: Output<'d>,
         mode: Output<'d>,
     ) -> Self {
-        Self { lcd: Some((dpi, frame)), ckv, spv, xoe, mode }
+        noop.fill(NOOP);
+        Self { dpi: Some(dpi), frame: Some(frame), noop: Some(noop), ckv, spv, xoe, mode }
     }
 
     /// Gate driver on: XOE and MODE high. Only with the TPS65185 rails up.
@@ -103,8 +101,7 @@ impl<'d> Epd<'d> {
 
     /// The next frame: `FRAME_BYTES`, one gate row after another.
     pub fn frame_mut(&mut self) -> &mut [u8] {
-        let (_, frame) = self.lcd.as_mut().expect("frame is back after every scan");
-        frame.as_mut_slice()
+        self.frame.as_mut().expect("frame is back after every scan").as_mut_slice()
     }
 
     /// EPDiy's clear: 3 cycles of 10 darken, 10 lighten and 3 no-op frames.
@@ -124,7 +121,55 @@ impl<'d> Epd<'d> {
 
     /// Scans the frame once. Blocks for the frame, about 11.6 ms.
     pub fn scan(&mut self) {
-        let (dpi, frame) = self.lcd.take().expect("frame is back after every scan");
+        let frame = self.frame.take().expect("frame is back after every scan");
+        let frame = self.send(frame, |_| {});
+        self.frame = Some(frame);
+    }
+
+    /// Scans a frame of no-ops, which ends the previous scan's drive: a pixel
+    /// keeps the voltage of its last scan until it's scanned again.
+    pub fn scan_noop(&mut self) {
+        let noop = self.noop.take().expect("no-op row is back after every scan");
+        let noop = self.send(noop, |_| {});
+        self.noop = Some(noop);
+    }
+
+    /// Scans the frame and meanwhile rewrites gate rows `rows` of it with
+    /// `rewrite(row, bytes)`, each row once the LCD has sent it, for the next
+    /// scan. Returns when the scan is done and every row is rewritten; a
+    /// rewrite slower than the scan finishes after it.
+    pub fn scan_rewriting(&mut self, rows: Range<usize>, mut rewrite: impl FnMut(usize, &mut [u8; ROW_BYTES])) {
+        let mut frame = self.frame.take().expect("frame is back after every scan");
+        let base = frame.as_mut_slice().as_mut_ptr();
+        let frame = self.send(frame, |started| {
+            for row in rows {
+                // The LCD sends gate row r during about (r + 1..r + 2) × 16.9 µs
+                // after it starts (one blank row first); the DMA reads ahead of
+                // it. A row's margin on top.
+                let due = started + Duration::from_micros((row as u64 + 3) * ROW_NS / 1000);
+                while Instant::now() < due {
+                    core::hint::spin_loop();
+                }
+                // SAFETY: the buffer is a static DMA buffer that outlives the
+                // transfer, nothing else writes it during the scan, and this
+                // row is behind the LCD, so the DMA (which reads ahead of the
+                // LCD) is done with it. Internal RAM isn't cached on the S31,
+                // so the DMA sees these writes as they happen. Writing through
+                // a pointer while the transfer owns the buffer is outside
+                // Rust's aliasing model (esp-hal has no API for it); the
+                // compiler never sees the DMA's reads, so this holds in
+                // practice.
+                let bytes = unsafe { &mut *base.add(row * ROW_BYTES).cast::<[u8; ROW_BYTES]>() };
+                rewrite(row, bytes);
+            }
+        });
+        self.frame = Some(frame);
+    }
+
+    /// Sends one frame from `buffer`, calling `during` with the time the LCD
+    /// started while the DMA runs.
+    fn send<B: DmaTxBuffer<Final = B>>(&mut self, buffer: B, during: impl FnOnce(Instant)) -> B {
+        let dpi = self.dpi.take().expect("dpi is back after every scan");
         let delay = Delay::new();
 
         // Start of frame, vendor order: SPV low and CKV start together, SPV high
@@ -136,10 +181,11 @@ impl<'d> Epd<'d> {
             self.spv.set_high();
             delay.delay_micros(15);
             set_vendor_lcd_bits(&dpi);
-            (ckv, dpi.send(false, frame))
+            (ckv, dpi.send(false, buffer))
         });
+        during(Instant::now());
 
-        self.lcd = Some(match transfer {
+        let (dpi, buffer) = match transfer {
             Ok(t) => {
                 while !t.is_done() {
                     core::hint::spin_loop();
@@ -149,13 +195,14 @@ impl<'d> Epd<'d> {
                 // frame and rotate every row (by 76 bytes with a looping buffer).
                 t.stop()
             }
-            Err((e, dpi, frame)) => {
+            Err((e, dpi, buffer)) => {
                 log::error!("epd: send {e:?}");
-                (dpi, frame)
+                (dpi, buffer)
             }
-        });
+        };
+        self.dpi = Some(dpi);
 
-        // CKV runs 5 rows past the LCD, so it ends within ~0.1 ms.
+        // CKV runs 5 rows past the LCD, so it ends within ~0.1 ms of the frame.
         match ckv {
             Ok(ckv) => {
                 let deadline = Instant::now() + Duration::from_millis(2);
@@ -169,6 +216,7 @@ impl<'d> Epd<'d> {
             }
             Err(e) => log::error!("epd: ckv {e:?}"),
         }
+        buffer
     }
 }
 

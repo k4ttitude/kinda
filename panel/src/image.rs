@@ -1,0 +1,303 @@
+//! A 16-gray portrait image (684×1216) that the UI draws on, and the panel
+//! frames that turn one image into another through a waveform.
+//!
+//! Panel layout: a gate row runs top to bottom in portrait, so portrait y is
+//! the pixel within a panel row and portrait x picks the gate row, counted
+//! from the right edge. Grays are stored as the UI draws them and as the
+//! waveforms count them: 0 is black, 15 white.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::ops::Range;
+
+use embedded_graphics::{
+    pixelcolor::{Gray4, GrayColor},
+    prelude::*,
+    primitives::Rectangle,
+};
+
+use crate::{FRAME_BYTES, GATE_ROWS, ROW_BYTES, ROW_PIXELS, waveform::Phase};
+
+/// Portrait width: one pixel per gate row.
+pub const WIDTH: u32 = GATE_ROWS as u32;
+/// Portrait height: the pixels of one gate row.
+pub const HEIGHT: u32 = ROW_PIXELS as u32;
+/// Bytes of one gate row here, two pixels a byte (first in the high nibble).
+const GRAY_ROW_BYTES: usize = ROW_PIXELS / 2;
+/// Size of the image buffer.
+const BYTES: usize = GATE_ROWS * GRAY_ROW_BYTES;
+// A frame byte holds 4 pixels: two image bytes.
+const _: () = assert!(ROW_PIXELS.is_multiple_of(4) && ROW_BYTES * 2 == GRAY_ROW_BYTES);
+
+const WHITE: u8 = 0xFF;
+
+/// The waveform level that shows each UI luma (0 black .. 15 white) at the
+/// gray it means. The panel's levels aren't even: a flatbed scan of a GC16
+/// ramp put level 3 at 22% of the way from black to paper, 5 at 40%, 7 at 62%
+/// and 10 at 86% (CrossPoint's `kInkLevel`, measured on this panel). So a
+/// luma of 3 (20%) is level 3, 6 (40%) level 5, 11 (73%) level 8.
+pub const LEVEL: [u8; 16] = [0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10, 13, 15];
+
+/// Four bits per pixel in panel order (gate row, then pixel).
+pub struct Gray {
+    pixels: Box<[u8; BYTES]>,
+}
+
+impl Default for Gray {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gray {
+    /// A white image, on the heap (416 KB).
+    pub fn new() -> Self {
+        let pixels = vec![WHITE; BYTES].into_boxed_slice().try_into().expect("length is BYTES");
+        Self { pixels }
+    }
+
+    /// Makes every pixel white.
+    pub fn clear_white(&mut self) {
+        self.pixels.fill(WHITE);
+    }
+
+    fn rows(&self) -> &[[u8; GRAY_ROW_BYTES]] {
+        self.pixels.as_chunks::<GRAY_ROW_BYTES>().0
+    }
+
+    /// The gate rows where `self` and `other` differ, first to last; `None`
+    /// when they are the same.
+    pub fn changed_rows(&self, other: &Gray) -> Option<Range<usize>> {
+        let differs = |(a, b): (&[u8; GRAY_ROW_BYTES], &[u8; GRAY_ROW_BYTES])| a != b;
+        let pairs = || self.rows().iter().zip(other.rows());
+        let first = pairs().position(differs)?;
+        let last = GATE_ROWS - 1 - pairs().rev().position(differs)?;
+        Some(first..last + 1)
+    }
+
+    /// Whether going from `self` to `next` in `rows` turns any pixel into a
+    /// gray (neither black nor white), which DU can't draw.
+    pub fn makes_grays(&self, next: &Gray, rows: Range<usize>) -> bool {
+        // A pixel that changes to a gray level.
+        let to_gray = |o: u8, n: u8| o != n && n != 0 && n != 15;
+        let old = self.pixels[rows.start * GRAY_ROW_BYTES..rows.end * GRAY_ROW_BYTES].iter();
+        let new = next.pixels[rows.start * GRAY_ROW_BYTES..rows.end * GRAY_ROW_BYTES].iter();
+        old.zip(new).any(|(&o, &n)| o != n && (to_gray(o >> 4, n >> 4) || to_gray(o & 15, n & 15)))
+    }
+
+    /// Copies `rows` of `other` into this image.
+    pub fn copy_rows(&mut self, other: &Gray, rows: Range<usize>) {
+        let bytes = rows.start * GRAY_ROW_BYTES..rows.end * GRAY_ROW_BYTES;
+        self.pixels[bytes.clone()].copy_from_slice(&other.pixels[bytes]);
+    }
+
+    /// Which 16-pixel chunks of each gate row in `rows` an update from
+    /// `self` to `next` must drive. Chunks it may skip (`skip`) stay no-ops in
+    /// every frame, which saves reading them from PSRAM once per phase. For
+    /// GC16, chunks that are white before and after get a frame byte that
+    /// doesn't depend on the image, so they aren't read either.
+    pub fn active(&self, next: &Gray, rows: Range<usize>, skip: Skip) -> Active {
+        let old_rows = &self.rows()[rows.clone()];
+        let new_rows = &next.rows()[rows];
+        let white = [WHITE; CHUNK_BYTES];
+        let mut active = Active { drive: Vec::with_capacity(old_rows.len()), white: Vec::with_capacity(old_rows.len()) };
+        for (old, new) in old_rows.iter().zip(new_rows) {
+            let (old, _) = old.as_chunks::<CHUNK_BYTES>();
+            let (new, _) = new.as_chunks::<CHUNK_BYTES>();
+            let (mut drive, mut both_white) = (0u128, 0u128);
+            for (c, (o, n)) in old.iter().zip(new).enumerate() {
+                let white_stays = o == &white && n == &white;
+                let bit = 1u128 << c;
+                match skip {
+                    Skip::Nothing if white_stays => both_white |= bit,
+                    Skip::Nothing => drive |= bit,
+                    Skip::White if !white_stays => drive |= bit,
+                    Skip::Unchanged if o != n => drive |= bit,
+                    _ => {}
+                }
+            }
+            active.drive.push(drive);
+            active.white.push(both_white);
+        }
+        active
+    }
+
+    /// Writes the active chunks of frame rows `rows` for one waveform phase
+    /// going from `self` to `next`, through `pairs` built for that phase.
+    /// `active` comes from `Gray::active` for these rows. Everything else in
+    /// the frame is left as it is.
+    pub fn phase_frame(&self, next: &Gray, pairs: &PairTable, active: &Active, out: &mut [u8], rows: Range<usize>) {
+        assert_eq!(out.len(), FRAME_BYTES);
+        let dst_rows = &mut out.as_chunks_mut::<ROW_BYTES>().0[rows.clone()];
+        for (i, dst) in rows.clone().zip(dst_rows) {
+            self.phase_row(next, pairs, active, rows.start, i, dst);
+        }
+    }
+
+    /// One gate row of `phase_frame`: row `row` (in the range `active` was
+    /// made for, starting at `first`) into `dst`.
+    pub fn phase_row(&self, next: &Gray, pairs: &PairTable, active: &Active, first: usize, row: usize, dst: &mut [u8; ROW_BYTES]) {
+        let table = &pairs.0;
+        let (old, new) = (&self.rows()[row], &next.rows()[row]);
+        let (mut mask, mut white) = (active.drive[row - first], active.white[row - first]);
+        if white != 0 {
+            // Two white pixels staying white, then four.
+            let white2 = table[0xFFFF];
+            let white4 = white2 << 4 | white2;
+            while white != 0 {
+                let c = white.trailing_zeros() as usize;
+                white &= white - 1;
+                dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2].fill(white4);
+            }
+        }
+        while mask != 0 {
+            let c = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let old = &old[c * CHUNK_BYTES..][..CHUNK_BYTES];
+            let new = &new[c * CHUNK_BYTES..][..CHUNK_BYTES];
+            let dst = &mut dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2];
+            for ((o, n), d) in old.as_chunks::<2>().0.iter().zip(new.as_chunks::<2>().0).zip(dst.iter_mut()) {
+                let hi = table[usize::from(o[0]) << 8 | usize::from(n[0])];
+                let lo = table[usize::from(o[1]) << 8 | usize::from(n[1])];
+                *d = hi << 4 | lo;
+            }
+        }
+    }
+}
+
+/// Pixels per chunk of `Gray::active`, and the image bytes they take.
+const CHUNK_PIXELS: usize = 16;
+const CHUNK_BYTES: usize = CHUNK_PIXELS / 2;
+const _: () = assert!(ROW_PIXELS.is_multiple_of(CHUNK_PIXELS) && ROW_PIXELS / CHUNK_PIXELS <= 128);
+
+/// The chunks an update drives, per gate row (bit `c` for pixels
+/// `16c..16c + 16`): `drive` from the images, `white` (GC16 only) white
+/// before and after, the same frame byte everywhere.
+pub struct Active {
+    drive: Vec<u128>,
+    white: Vec<u128>,
+}
+
+/// Which pixels an update leaves alone, so it needn't compute them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// Drive every pixel (GC16 after anything but a clear).
+    Nothing,
+    /// Leave pixels that stay white alone: right after a clear to white.
+    White,
+    /// Drive only the pixels that change. DU and the trimmed GC16 reinforce
+    /// pixels that stay black or white, and DU pushes an unchanged gray to
+    /// black or white; skipping leaves all of those as they are.
+    Unchanged,
+}
+
+/// For one phase: two pixels' old grays (one image byte) and new grays (the
+/// other byte), `old << 8 | new`, to their two codes (first pixel in bits
+/// 3:2). 64 KB, kept in internal RAM. It halves the cost of a frame against
+/// looking each pixel up in a 256-entry table.
+pub struct PairTable(pub [u8; 65536]);
+
+impl PairTable {
+    /// Fills the table for `phase`, with no drive for the pixels `skip`
+    /// leaves alone. `active` skips whole chunks; this skips them inside the
+    /// chunks it drives, so a skipped pixel next to a changed one stays put
+    /// (DU would otherwise turn an unchanged gray black or white).
+    pub fn build(&mut self, phase: &Phase, skip: Skip) {
+        // The code for each (from, to), `from << 4 | to`.
+        let mut code = [0u8; 256];
+        for (i, c) in code.iter_mut().enumerate() {
+            let (from, to) = (i >> 4, i & 15);
+            let skipped = match skip {
+                Skip::Nothing => false,
+                Skip::White => from == 15 && to == 15,
+                Skip::Unchanged => from == to,
+            };
+            *c = if skipped { 0 } else { (phase[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11 };
+        }
+        // Each old byte's row is 16 runs of 16: the first pixel's code
+        // (`new >> 4`) is the same along a run, the second's repeats per run.
+        for (old, row) in self.0.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+            let hi: [u8; 16] = core::array::from_fn(|n| code[(old & 0xF0) | n] << 2);
+            let lo: [u8; 16] = core::array::from_fn(|n| code[(old & 0x0F) << 4 | n]);
+            for (run, &h) in row.as_chunks_mut::<16>().0.iter_mut().zip(&hi) {
+                *run = lo.map(|l| l | h);
+            }
+        }
+    }
+}
+
+impl OriginDimensions for Gray {
+    fn size(&self) -> Size {
+        Size::new(WIDTH, HEIGHT)
+    }
+}
+
+impl DrawTarget for Gray {
+    type Color = Gray4;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+        for Pixel(p, color) in pixels {
+            let (Ok(x), Ok(y)) = (usize::try_from(p.x), usize::try_from(p.y)) else { continue };
+            if x >= GATE_ROWS || y >= ROW_PIXELS {
+                continue;
+            }
+            // Gate row 0 is the right edge in portrait.
+            let byte = &mut self.pixels[(GATE_ROWS - 1 - x) * GRAY_ROW_BYTES + y / 2];
+            let level = LEVEL[usize::from(color.luma())];
+            *byte = if y % 2 == 0 { (*byte & 0x0F) | level << 4 } else { (*byte & 0xF0) | level };
+        }
+        Ok(())
+    }
+
+    /// Byte at a time: a rectangle is a run of bytes in each gate row.
+    fn fill_solid(&mut self, area: &Rectangle, color: Gray4) -> Result<(), Self::Error> {
+        let area = area.intersection(&self.bounding_box());
+        let Some(end) = area.bottom_right() else { return Ok(()) };
+        let (y0, y1) = (area.top_left.y as usize, end.y as usize);
+        let luma = LEVEL[usize::from(color.luma())];
+        let both = luma << 4 | luma;
+        for x in area.top_left.x..=end.x {
+            let row = &mut self.pixels[(GATE_ROWS - 1 - x as usize) * GRAY_ROW_BYTES..][..GRAY_ROW_BYTES];
+            // Odd first pixel and even last pixel are half bytes.
+            let mut a = y0;
+            if a % 2 == 1 {
+                row[a / 2] = (row[a / 2] & 0xF0) | luma;
+                a += 1;
+            }
+            let mut b = y1 + 1;
+            if b % 2 == 1 && b > a {
+                b -= 1;
+                row[b / 2] = (row[b / 2] & 0x0F) | luma << 4;
+            }
+            if b > a {
+                row[a / 2..b / 2].fill(both);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The shortest period between phase starts that lets the next frame be
+/// rewritten behind the scan, with every phase driving equally long.
+///
+/// `row_done[i]` is the time from the start of a frame build to the end of
+/// row `first + i` (µs), measured on a build that didn't wait. During a
+/// scan, row `r` can be rewritten only once the LCD has sent it, at
+/// `(r + 3) × row_us`; the rewrite of the remaining rows then takes as long
+/// as it did in the measured build. The period also covers a whole scan
+/// (`scan_us`) plus `spare_us`, the time the input poller gets per phase.
+pub fn phase_period(row_done: &[u32], first: usize, row_us: f32, scan_us: u32, spare_us: u32) -> u32 {
+    let total = row_done.last().copied().unwrap_or(0);
+    let mut before = 0;
+    let mut need = 0u32;
+    for (i, &done) in row_done.iter().enumerate() {
+        let due = ((first + i + 3) as f32 * row_us) as u32;
+        need = need.max(due + (total - before));
+        before = done;
+    }
+    // A margin for the table build at the start of each rewrite and for timing jitter.
+    (need + need / 16 + 300).max(scan_us + spare_us)
+}

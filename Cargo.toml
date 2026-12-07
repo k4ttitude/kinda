@@ -2,7 +2,7 @@
 # the RISC-V target through `fw/.cargo/config.toml`.
 [workspace]
 resolver = "3"
-members = ["ui", "sim"]
+members = ["ui", "sim", "panel"]
 exclude = ["fw"]
 
 [workspace.package]

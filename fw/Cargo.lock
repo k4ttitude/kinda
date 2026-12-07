@@ -1323,9 +1323,17 @@ dependencies = [
  "esp-rtos",
  "esp32s31",
  "fatfs",
+ "kinda-panel",
  "kinda-ui",
  "log",
  "static_cell",
+]
+
+[[package]]
+name = "kinda-panel"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
 ]
 
 [[package]]

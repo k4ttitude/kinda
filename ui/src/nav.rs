@@ -149,15 +149,13 @@ pub enum Action {
 /// How the panel should show a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
-    /// Black-and-white changes: a fast update of the changed pixels. The
-    /// reader menu and go to appear and go this way. Note for grayscale
-    /// waveforms: uncovering the page under them redraws anti-aliased text
-    /// with a fast update, which shows it black and white until the next
-    /// full update; the firmware should then treat an uncover as a full
-    /// update of the text area.
+    /// Black-and-white changes: a fast update of the changed pixels (DU on
+    /// the device). The reader menu and go to appear and go this way. When
+    /// closing one uncovers the page's gray text, the firmware redraws the
+    /// whole page with the trimmed GC16 instead.
     Partial,
-    /// A different screen, which may bring grays: once the panel has
-    /// grayscale waveforms, a full update.
+    /// A different screen, which may bring grays: the trimmed GC16 on every
+    /// pixel, and every few screens the full GC16, which clears ghosts.
     Screen,
 }
 
