@@ -10,3 +10,4 @@ kinda-ui = { path = "../ui" }
 embedded-graphics.workspace = true
 # pkg-config finds the system SDL2 (Homebrew on macOS, the distro package on Linux).
 sdl2 = { version = "0.38", features = ["use-pkgconfig"] }
+serde_json = "1"

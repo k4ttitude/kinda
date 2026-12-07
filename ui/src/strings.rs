@@ -44,12 +44,34 @@ pub const ENGINE_TODO: &str = "Status bar engine: exercise 1, not written yet.";
 pub const ENGINE_TODO_HINT: &str = "Set IMPLEMENTED in ui/src/statusbar/mod.rs when its tests pass.";
 pub const ENGINE_ERROR: &str = "The default config didn't parse:";
 
+// Reader and library
+pub const NO_BOOKS: &str = "No books yet";
+pub const NO_BOOKS_HINT: &str = "Copy .epub or .txt files to the SD card.";
+pub const NO_CARD_TITLE: &str = "No SD card";
+pub const NO_CARD: &str = "Kinda can't read the SD card. Check that it's inserted and formatted as FAT32.";
+pub const CARD_ERROR: &str = "The SD card gave an error. Take it out, put it back, and try again.";
+pub const BOOK_MISSING: &str = "This book isn't on the SD card anymore.";
+pub const BOOK_TOO_BIG: &str = "This book is too large for Kinda to open.";
+pub const CANT_OPEN: &str = "Can't open this book";
+pub const SD_CARD: &str = "SD card";
+
+// Reader menu, go to, contents
+pub const CONTENTS: &str = "Contents";
+pub const NO_CONTENTS: &str = "No contents";
+pub const NO_CONTENTS_HINT: &str = "This book has no table of contents. Go to in the reader menu still jumps by chapter or percent.";
+pub const READING: &str = "Reading";
+pub const GO_TO: &str = "Go to";
+pub const CHAPTER: &str = "Chapter";
+pub const PERCENT: &str = "Percent";
+pub const CANCEL: &str = "Cancel";
+pub const GO: &str = "Go";
+pub const IS_IN: &str = "is in";
+pub const NO_BOOK_OPEN: &str = "No book is open. Pick one in the library.";
+
 // Stubs: what each unbuilt screen says.
 pub const NOT_BUILT: &str = "Not built yet";
 pub const READER: &str = "Reader";
 pub const READING_STATS: &str = "Reading stats";
-pub const STUB_READER: &str = "Opening a book comes with M2, the reader.";
-pub const STUB_LIBRARY: &str = "The library comes with M4.";
 pub const STUB_STATS: &str = "Reading stats are exercise 3. The screen comes with M2.";
 pub const STUB_FILE_BROWSER: &str = "The file browser isn't designed yet.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer comes with M5, Wi-Fi.";
@@ -61,3 +83,5 @@ pub const STUB_WIFI: &str = "Wi-Fi comes with M5.";
 pub const STUB_FONTS: &str = "Fonts come with M3.";
 pub const STUB_ABOUT: &str = "About comes with M4, with the battery reading.";
 pub const STUB_STATUS_BAR_OPTION: &str = "Changing the status bar comes with M2.";
+pub const RULED_LINES: &str = "Ruled Lines";
+pub const STUB_RULED_LINES: &str = "Ruled Lines are exercise 2. Their settings screen comes when the drawing works.";

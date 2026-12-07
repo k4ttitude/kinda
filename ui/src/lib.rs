@@ -9,8 +9,12 @@ pub mod gfx;
 pub mod input;
 pub mod nav;
 mod placeholder;
+pub mod reader;
+pub mod ruled;
 mod screens;
+pub mod stats;
 pub mod statusbar;
+pub mod storage;
 mod strings;
 pub mod view;
 

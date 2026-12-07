@@ -1,13 +1,17 @@
 //! Home: continue reading, the reading heatmap, recent books, and the last
 //! row (`03-home.html`); page 2 holds File browser and File transfer
-//! (`03-home-more.html`). All book data is placeholder for now.
+//! (`03-home-more.html`). The current and recent books are real once a book
+//! has been opened; covers, the heatmap and the book count are placeholders
+//! until M4 and exercise 3.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{open, strip};
+use core::fmt::Write as _;
+
+use super::{Recent, open, strip};
 use crate::{
     gfx::{self, INK, Icon, STROKE, TINT, text},
-    nav::{Screen, Stub},
+    nav::{Action, Screen, Stub},
     placeholder::{self as sample, Book},
     strings as s,
     view::{CONTENT_WIDTH, Frame, LEFT, RADIUS, RADIUS_S, Row},
@@ -19,13 +23,13 @@ const WEEKS: usize = 18;
 const CELL: u32 = 28;
 const CELL_GAP: i32 = 4;
 
-pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recent]) {
     strip(frame, true);
-    continue_reading(frame);
+    continue_reading(frame, books.first());
     frame.group(s::READING_WEEKS, Some(open(Screen::Stub(Stub::Stats))));
     heatmap(frame);
-    frame.group(s::LIBRARY, Some(open(Screen::Stub(Stub::Library))));
-    recent(frame);
+    frame.group(s::LIBRARY, Some(open(Screen::Library { page: 0 })));
+    recent(frame, books.get(1..).unwrap_or(&[]));
     frame.homebar(open(Screen::Settings), false);
 }
 
@@ -38,11 +42,13 @@ pub fn more<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     frame.homebar(open(Screen::Settings), true);
 }
 
-/// The current book: big cover, title, author, chapter and progress.
-fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+/// The current book: big cover, title, author, chapter and progress. Sample
+/// data until a book has been opened.
+fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, current: Option<&Recent>) {
     let area = frame.take(24 + COVER_L.height + 8);
     let top = area.top_left.y + 24;
-    let book = &sample::CURRENT;
+    let real = current.map(|r| Book { title: &r.title, author: "", ..sample::CURRENT });
+    let book = real.as_ref().unwrap_or(&sample::CURRENT);
     cover(frame, book, Rectangle::new(Point::new(LEFT, top), COVER_L));
 
     let left = LEFT + COVER_L.width as i32 + 32;
@@ -62,11 +68,26 @@ fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     // Chapter, progress bar and time left sit at the bottom of the cover.
     let bottom = top + COVER_L.height as i32;
     let line_y = bottom - small.line_height();
-    frame.text(small, sample::PROGRESS_LINE, Point::new(left, line_y), width, text::Align::Left, INK);
-    let bar = Rectangle::new(Point::new(left, line_y - 8 - 8), Size::new(width * sample::PROGRESS_PERCENT / 100, 8));
+    let mut line = text::Buf::<40>::new();
+    let percent = match current {
+        Some(r) => {
+            let p = (r.progress * 100.0) as u32;
+            // Fits: at most "100%".
+            let _ = write!(line, "{p}%");
+            p
+        }
+        None => {
+            let _ = line.write_str(sample::PROGRESS_LINE);
+            sample::PROGRESS_PERCENT
+        }
+    };
+    frame.text(small, line.as_str(), Point::new(left, line_y), width, text::Align::Left, INK);
+    let bar = Rectangle::new(Point::new(left, line_y - 8 - 8), Size::new(width * percent.min(100) / 100, 8));
     frame.paint(|t| gfx::fill_rounded(t, bar, 2, INK));
-    frame.text(small, sample::CHAPTER, Point::new(left, bar.top_left.y - 8 - small.line_height()), width, text::Align::Left, INK);
-    frame.tappable(area, open(Screen::Stub(Stub::Reader)));
+    if current.is_none() {
+        frame.text(small, sample::CHAPTER, Point::new(left, bar.top_left.y - 8 - small.line_height()), width, text::Align::Left, INK);
+    }
+    frame.tappable(area, Action::OpenRecent(0));
 }
 
 /// The gray a day's reading gets: white for none, darker with more minutes.
@@ -121,14 +142,19 @@ fn heatmap<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     });
 }
 
-/// Four recent covers and a "+210 more" tile.
-fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+/// Four recent covers and a "+210 more" tile. Sample covers until books
+/// have been opened; each opens its book, or the library.
+fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recent]) {
     let area = frame.take(COVER_M.height);
     let step = COVER_M.width as i32 + 24;
-    for (i, book) in sample::RECENT.iter().enumerate() {
+    for (i, sample_book) in sample::RECENT.iter().enumerate() {
         let r = Rectangle::new(Point::new(LEFT + i as i32 * step, area.top_left.y), COVER_M);
-        cover(frame, book, r);
-        frame.tappable(r, open(Screen::Stub(Stub::Reader)));
+        match books.get(i) {
+            Some(b) => cover(frame, &Book { title: &b.title, author: "", ..sample::RECENT[i] }, r),
+            None if books.is_empty() => cover(frame, sample_book, r),
+            None => continue,
+        }
+        frame.tappable(r, Action::OpenRecent(i as u8 + 1));
     }
     let tile = Rectangle::new(Point::new(LEFT + 4 * step, area.top_left.y), COVER_M);
     frame.paint(|t| gfx::outline_rounded(t, tile, RADIUS_S, 2, STROKE, gfx::PAPER));
@@ -136,7 +162,7 @@ fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     let top = tile.top_left.y + (COVER_M.height as i32 - big.line_height() - small.line_height()) / 2;
     frame.text(big, sample::MORE_BOOKS, Point::new(tile.top_left.x, top), COVER_M.width, text::Align::Center, INK);
     frame.text(small, s::MORE, Point::new(tile.top_left.x, top + big.line_height()), COVER_M.width, text::Align::Center, INK);
-    frame.tappable(tile, open(Screen::Stub(Stub::Library)));
+    frame.tappable(tile, open(Screen::Library { page: 0 }));
 }
 
 /// A placeholder cover: a gray card with the title near the top and, on big

@@ -7,9 +7,14 @@ publish.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
+# Inflates EPUB (zip) entries.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 # build.rs bakes the UI font (Inter) and the design's icons into 1-bit bitmaps.
 # These run on the build machine only, never on the device.
 [build-dependencies]
 fontdue = "0.9"
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.50", default-features = false, features = ["text"] }
+unicode-normalization = "0.1"

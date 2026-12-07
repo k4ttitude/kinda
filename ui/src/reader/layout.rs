@@ -1,0 +1,571 @@
+//! Reflow: breaks a chapter's blocks into lines and the lines into pages.
+//!
+//! A chapter is laid out whole when it opens; lines keep only byte ranges,
+//! positions and justification, 28 bytes each, and drawing a page shapes
+//! its lines again. Positions in a book are byte offsets in a
+//! chapter's text, so they survive a font size change.
+//!
+//! Lines break greedily at spaces, after dashes and slashes, and at soft
+//! hyphens (with a hyphen drawn). Justified lines spread the leftover room
+//! over their spaces; the last line of a block stays ragged.
+
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
+
+use super::{
+    doc::{BlockKind, Doc, Face, TextAlign},
+    engine::{Glyph, Style, TextEngine},
+};
+use crate::gfx::INK;
+
+/// The reader's typography settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Body size in px.
+    pub size: u32,
+    /// Line height in percent of the size.
+    pub line_height: u32,
+    pub justify: bool,
+    /// First-line indent of paragraphs that follow a paragraph, 1/16 em.
+    pub indent: i16,
+    /// Space between paragraphs, 1/16 line.
+    pub paragraph_space: u16,
+    pub margins: Margins,
+}
+
+/// Page margins in px, from the screen's edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Margins {
+    pub top: u32,
+    pub bottom: u32,
+    pub left: u32,
+    pub right: u32,
+}
+
+impl Default for Settings {
+    /// The design's defaults (`design/tokens.css`): Literata 32 px, line
+    /// height 1.5, justified, 1.4 em indent, a body of exactly 23 lines.
+    fn default() -> Self {
+        Self {
+            size: 32,
+            line_height: 150,
+            justify: true,
+            indent: 22,
+            paragraph_space: 0,
+            margins: Margins { top: 52, bottom: 56, left: 40, right: 40 },
+        }
+    }
+}
+
+impl Settings {
+    /// The body line height in px.
+    pub fn line_px(&self) -> i32 {
+        (self.size * self.line_height).div_ceil(100) as i32
+    }
+
+    /// The text area on a screen of `screen` px.
+    pub fn area(&self, screen: Size) -> Rectangle {
+        let m = self.margins;
+        Rectangle::new(
+            Point::new(m.left as i32, m.top as i32),
+            Size::new(screen.width.saturating_sub(m.left + m.right), screen.height.saturating_sub(m.top + m.bottom)),
+        )
+    }
+
+    fn em16(&self, sixteenths: i32) -> i32 {
+        sixteenths * self.size as i32 / 16
+    }
+}
+
+/// One line of a page, relative to the text area's top-left corner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub block: u32,
+    /// The characters on the line, without the spaces at its end.
+    pub text: Range<u32>,
+    /// The line box: left edge and width (block margins applied).
+    pub left: i16,
+    pub width: i16,
+    /// Where the pen starts, from `left` (indent, centering).
+    pub x: i16,
+    pub baseline: i16,
+    pub height: i16,
+    /// Extra advance per space, 1/16 px, for justification.
+    pub gap16: i16,
+    /// A hyphen ends the line (a break at a soft hyphen).
+    pub hyphen: bool,
+}
+
+/// The lines of a chapter and where its pages start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub lines: Vec<Line>,
+    /// The first line of each page. Never empty: an empty chapter has one
+    /// empty page.
+    pub pages: Vec<u32>,
+}
+
+/// A text line's box, for Ruled Lines (exercise 2). Screen coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineBox {
+    pub baseline: i32,
+    pub left: i32,
+    pub right: i32,
+    pub height: i32,
+}
+
+impl Layout {
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// The lines of `page`.
+    pub fn page(&self, page: usize) -> &[Line] {
+        let start = self.pages.get(page).map_or(self.lines.len(), |&s| s as usize);
+        let end = self.pages.get(page + 1).map_or(self.lines.len(), |&e| e as usize);
+        &self.lines[start..end]
+    }
+
+    /// The byte offset where `page` starts.
+    pub fn page_start(&self, page: usize) -> u32 {
+        self.page(page).first().map_or(0, |l| l.text.start)
+    }
+
+    /// The page that shows byte `offset`.
+    pub fn page_of(&self, offset: u32) -> usize {
+        // The last line starting at or before `offset`, then its page.
+        let line = self.lines.partition_point(|l| l.text.start <= offset).saturating_sub(1);
+        self.pages.partition_point(|&p| p as usize <= line).saturating_sub(1)
+    }
+
+    /// The line boxes of `page` on screen, with the text area at `area`.
+    pub fn line_boxes(&self, page: usize, area: Rectangle) -> impl Iterator<Item = LineBox> + '_ {
+        let origin = area.top_left;
+        self.page(page).iter().filter(|l| l.text.start < l.text.end).map(move |l| LineBox {
+            baseline: origin.y + i32::from(l.baseline),
+            left: origin.x + i32::from(l.left),
+            right: origin.x + i32::from(l.left) + i32::from(l.width),
+            height: i32::from(l.height),
+        })
+    }
+}
+
+fn body_style(settings: &Settings, face: Face, kind: BlockKind) -> Style {
+    let step = match kind {
+        BlockKind::Heading(1) => 2,
+        BlockKind::Heading(2 | 3) => 1,
+        _ => 0,
+    };
+    Style { face, size: settings.size, step }
+}
+
+/// Lays out `doc` for a text area of `area` px.
+pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: Size) -> Layout {
+    let mut out = Layout { lines: Vec::with_capacity(doc.text.len() / 30 + 1), pages: Vec::with_capacity(doc.text.len() / 700 + 1) };
+    out.pages.push(0);
+    let page_h = area.height as i32;
+    let lh = settings.line_px();
+    let text = doc.text.as_bytes();
+    let mut glyphs: Vec<Glyph> = Vec::new();
+    let mut y = 0;
+    // Space owed below the last block (after a heading); dropped at a page top.
+    let mut pending = 0;
+    let mut prev_kind = None;
+
+    for (bi, block) in doc.blocks.iter().enumerate() {
+        let style = body_style(settings, Face::Regular, block.kind);
+        let m = engine.metrics(style);
+        let line_h = if style.step == 0 { lh } else { lh.max((m.size * 6).div_ceil(5) as i32) };
+        let baseline = (line_h - m.ascent - m.descent) / 2 + m.ascent;
+
+        let mut space = pending.max(i32::from(block.space_before) * lh / 16);
+        if block.kind == BlockKind::Paragraph && prev_kind == Some(BlockKind::Paragraph) {
+            space = space.max(i32::from(settings.paragraph_space) * lh / 16);
+        }
+        let heading = matches!(block.kind, BlockKind::Heading(_));
+        pending = if heading { lh } else { 0 };
+
+        let left = settings.em16(i32::from(block.margin_left)).min(area.width as i32 / 2);
+        let width = (area.width as i32 - left - settings.em16(i32::from(block.margin_right))).max(lh);
+        let indent = match block.indent {
+            Some(i) => settings.em16(i32::from(i)),
+            None if block.kind == BlockKind::Paragraph && prev_kind == Some(BlockKind::Paragraph) => settings.em16(i32::from(settings.indent)),
+            None => 0,
+        };
+        let align = block.align.unwrap_or(match block.kind {
+            BlockKind::Rule => TextAlign::Center,
+            BlockKind::Heading(_) => TextAlign::Center,
+            _ if settings.justify => TextAlign::Justify,
+            _ => TextAlign::Left,
+        });
+        prev_kind = Some(block.kind);
+
+        // Break the block into lines first, then place them on pages.
+        let first_line = out.lines.len();
+        if block.kind == BlockKind::Rule || block.text.is_empty() {
+            out.lines.push(Line {
+                block: bi as u32,
+                text: block.text.start..block.text.start,
+                left: left as i16,
+                width: width as i16,
+                x: 0,
+                baseline: 0,
+                height: line_h as i16,
+                gap16: 0,
+                hyphen: false,
+            });
+        } else {
+            glyphs.clear();
+            for (range, face) in doc.block_runs(block) {
+                let s = &doc.text[range.start as usize..range.end as usize];
+                engine.shape(Style { face, ..style }, s, range.start, &mut glyphs);
+            }
+            let hyphen16 = engine.hyphen(style).advance16;
+            break_lines(&glyphs, text, block.text.end, hyphen16, width, indent, align, |range, natural16, gap16, hyphen, first| {
+                let x = if first { indent } else { 0 };
+                let room = width - x;
+                let natural = natural16 / 16;
+                let x = match align {
+                    TextAlign::Center => x + (room - natural).max(0) / 2,
+                    TextAlign::Right => x + (room - natural).max(0),
+                    _ => x,
+                };
+                out.lines.push(Line {
+                    block: bi as u32,
+                    text: range,
+                    left: left as i16,
+                    width: width as i16,
+                    x: x as i16,
+                    baseline: 0,
+                    height: line_h as i16,
+                    gap16: gap16.clamp(0, i32::from(i16::MAX)) as i16,
+                    hyphen,
+                });
+            });
+        }
+
+        // Place the block's lines. A heading moves to the next page when it
+        // and the first line after it don't fit.
+        let block_lines = out.lines.len() - first_line;
+        let keep = if heading { block_lines as i32 * line_h + pending + lh } else { line_h };
+        if y > 0 && y + space + keep > page_h {
+            new_page(&mut out, first_line, &mut y);
+        } else if y > 0 {
+            y += space;
+        }
+        for i in first_line..out.lines.len() {
+            if y > 0 && y + line_h > page_h {
+                new_page(&mut out, i, &mut y);
+            }
+            out.lines[i].baseline = (y + baseline) as i16;
+            y += line_h;
+        }
+    }
+    out.lines.shrink_to_fit();
+    out.pages.shrink_to_fit();
+    out
+}
+
+fn new_page(out: &mut Layout, first_line: usize, y: &mut i32) {
+    if out.pages.last() != Some(&(first_line as u32)) {
+        out.pages.push(first_line as u32);
+    }
+    *y = 0;
+}
+
+/// What the character at `cluster` allows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Space,
+    /// Break after it (dashes, slashes).
+    BreakAfter,
+    SoftHyphen,
+    /// A zero-width break opportunity.
+    ZeroWidthBreak,
+    NewLine,
+    Other,
+}
+
+fn class(text: &[u8], cluster: u32) -> Class {
+    let rest = &text[cluster as usize..];
+    match rest {
+        [b' ', ..] => Class::Space,
+        [b'\n', ..] => Class::NewLine,
+        [b'-' | b'/', ..] => Class::BreakAfter,
+        [0xC2, 0xAD, ..] => Class::SoftHyphen,
+        // U+2013 en dash, U+2014 em dash, U+2026 ellipsis ("well…then").
+        [0xE2, 0x80, 0x93 | 0x94 | 0xA6, ..] => Class::BreakAfter,
+        // U+200B zero-width space.
+        [0xE2, 0x80, 0x8B, ..] => Class::ZeroWidthBreak,
+        _ => Class::Other,
+    }
+}
+
+/// Greedy line breaking of one block's glyphs. Calls `line` with each line's
+/// byte range, natural width (1/16 px), justification gap, whether it ends in
+/// an added hyphen, and whether it's the block's first line.
+#[allow(clippy::too_many_arguments)]
+fn break_lines(
+    glyphs: &[Glyph],
+    text: &[u8],
+    end: u32,
+    hyphen16: i32,
+    width: i32,
+    indent: i32,
+    align: TextAlign,
+    mut line: impl FnMut(Range<u32>, i32, i32, bool, bool),
+) {
+    let n = glyphs.len();
+    let cluster_end = |i: usize| if i < n { glyphs[i].cluster } else { end };
+    let mut start = 0;
+    let mut first = true;
+    while start < n {
+        let avail16 = (width - if first { indent } else { 0 }) * 16;
+        // Best break so far: (end glyph, next start glyph, width16, hyphen).
+        let mut best: Option<(usize, usize, i32, bool)> = None;
+        let mut w16 = 0;
+        let mut j = start;
+        let mut forced = false;
+        let (stop, next, natural16, hyphen) = loop {
+            if j == n {
+                break (n, n, w16, false);
+            }
+            let g = glyphs[j];
+            match class(text, g.cluster) {
+                Class::NewLine => {
+                    forced = true;
+                    break (j, j + 1, w16, false);
+                }
+                Class::Space => {
+                    best = Some((j, j + 1, w16, false));
+                    w16 += g.advance16;
+                    j += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if w16 + g.advance16 > avail16 && j > start {
+                match best {
+                    Some(b) => break b,
+                    // A word longer than the line: cut it where it overflows.
+                    None => break (j, j, w16, false),
+                }
+            }
+            w16 += g.advance16;
+            match class(text, g.cluster) {
+                Class::BreakAfter | Class::ZeroWidthBreak => best = Some((j + 1, j + 1, w16, false)),
+                Class::SoftHyphen if w16 + hyphen16 <= avail16 => best = Some((j + 1, j + 1, w16 + hyphen16, true)),
+                _ => {}
+            }
+            j += 1;
+        };
+        // Spaces never end a line or start the next one.
+        let mut stop_trim = stop;
+        let mut natural16 = natural16;
+        while stop_trim > start && class(text, glyphs[stop_trim - 1].cluster) == Class::Space {
+            stop_trim -= 1;
+            natural16 -= glyphs[stop_trim].advance16;
+        }
+        let mut next = next;
+        while next < n && class(text, glyphs[next].cluster) == Class::Space {
+            next += 1;
+        }
+        let last = next >= n || forced;
+        let gap16 = if align == TextAlign::Justify && !last {
+            let spaces = glyphs[start..stop_trim].iter().filter(|g| class(text, g.cluster) == Class::Space).count() as i32;
+            if spaces > 0 { (avail16 - natural16).max(0) / spaces } else { 0 }
+        } else {
+            0
+        };
+        line(glyphs[start].cluster..cluster_end(stop_trim), natural16, gap16, hyphen, first);
+        first = false;
+        start = next.max(start + 1);
+    }
+}
+
+/// Draws `page` of `layout` with the text area at `area`.
+pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
+    doc: &Doc,
+    layout: &Layout,
+    page: usize,
+    engine: &E,
+    settings: &Settings,
+    area: Rectangle,
+    target: &mut D,
+) -> Result<(), D::Error> {
+    let text = doc.text.as_bytes();
+    let mut glyphs = Vec::new();
+    for line in layout.page(page) {
+        let block = &doc.blocks[line.block as usize];
+        let left = area.top_left.x + i32::from(line.left);
+        let y = area.top_left.y + i32::from(line.baseline);
+        if block.kind == BlockKind::Rule {
+            let w = i32::from(line.width) / 3;
+            let x = left + (i32::from(line.width) - w) / 2;
+            let rule = Rectangle::new(Point::new(x, y - i32::from(line.height) / 2 + 2), Size::new(w as u32, 2));
+            target.fill_solid(&rule, INK)?;
+            continue;
+        }
+        let mut pen16 = (left + i32::from(line.x)) * 16;
+        let mut last_style = body_style(settings, Face::Regular, block.kind);
+        for (range, face) in doc.block_runs(block) {
+            let start = range.start.max(line.text.start);
+            let end = range.end.min(line.text.end);
+            if start >= end {
+                continue;
+            }
+            let style = body_style(settings, face, block.kind);
+            last_style = style;
+            glyphs.clear();
+            engine.shape(style, &doc.text[start as usize..end as usize], start, &mut glyphs);
+            for g in &glyphs {
+                engine.draw(style, g, pen16, y, target)?;
+                pen16 += g.advance16;
+                if text[g.cluster as usize] == b' ' {
+                    pen16 += i32::from(line.gap16);
+                }
+            }
+        }
+        if line.hyphen {
+            let h = engine.hyphen(last_style);
+            engine.draw(last_style, &h, pen16, y, target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, string::String};
+
+    use super::*;
+    use crate::reader::{
+        doc::{Block, DocBuilder},
+        engine::Baked,
+    };
+
+    const AREA: Size = Size::new(604, 1108);
+
+    fn para_doc(paragraphs: &[&str]) -> Doc {
+        let mut b = DocBuilder::new();
+        for p in paragraphs {
+            b.start_block(Block::default());
+            b.push_text(p);
+        }
+        b.finish()
+    }
+
+    fn line_width16(doc: &Doc, line: &Line) -> i32 {
+        let mut glyphs = Vec::new();
+        let style = Style { face: Face::Regular, size: 32, step: 0 };
+        Baked.shape(style, &doc.text[line.text.start as usize..line.text.end as usize], line.text.start, &mut glyphs);
+        let spaces = glyphs.iter().filter(|g| doc.text.as_bytes()[g.cluster as usize] == b' ').count() as i32;
+        glyphs.iter().map(|g| g.advance16).sum::<i32>() + spaces * i32::from(line.gap16)
+    }
+
+    #[test]
+    fn lines_fit_and_justify_to_the_edge() {
+        let text = "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife. ".repeat(6);
+        let doc = para_doc(&[&text]);
+        let s = Settings::default();
+        let l = layout(&doc, &Baked, &s, AREA);
+        assert!(l.lines.len() > 5);
+        for (i, line) in l.lines.iter().enumerate() {
+            let w = line_width16(&doc, line);
+            assert!(w <= i32::from(line.width) * 16 + 16, "line {i} overflows: {w}");
+            if i + 1 < l.lines.len() {
+                // Justified lines reach the right edge within a pixel per space.
+                assert!(w >= (i32::from(line.width) - 8) * 16, "line {i} short: {w}");
+            }
+            assert!(!doc.text[line.text.start as usize..line.text.end as usize].ends_with(' '));
+        }
+    }
+
+    #[test]
+    fn every_character_is_on_exactly_one_line() {
+        let text = (0..400).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        let doc = para_doc(&[&text, "Short one.", &text]);
+        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        let mut seen = String::new();
+        for line in &l.lines {
+            if !seen.is_empty() {
+                seen.push(' ');
+            }
+            seen.push_str(&doc.text[line.text.start as usize..line.text.end as usize]);
+        }
+        let expected = [text.as_str(), "Short one.", text.as_str()].join(" ");
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn pages_hold_23_lines_and_offsets_map_back() {
+        let text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(200);
+        let doc = para_doc(&[&text]);
+        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        assert!(l.page_count() > 3);
+        assert_eq!(l.page(0).len(), 23);
+        for line in l.page(0) {
+            assert!(i32::from(line.baseline) < AREA.height as i32);
+        }
+        for p in 0..l.page_count() {
+            assert_eq!(l.page_of(l.page_start(p)), p);
+            assert_eq!(l.page_of(l.page_start(p) + 1), p);
+        }
+        assert_eq!(l.page_of(u32::MAX), l.page_count() - 1);
+    }
+
+    #[test]
+    fn long_words_are_cut_and_soft_hyphens_break() {
+        let doc = para_doc(&[&"x".repeat(200)]);
+        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        assert!(l.lines.len() > 1);
+        assert_eq!(l.lines.iter().map(|li| li.text.len()).sum::<usize>(), 200);
+
+        // A narrow column of hyphenatable words must break some at the soft
+        // hyphen, and only there.
+        let doc = para_doc(&["extra\u{AD}ordinarily ".repeat(30).as_str()]);
+        let narrow = Size::new(420, 1108);
+        let l = layout(&doc, &Baked, &Settings::default(), narrow);
+        assert!(l.lines.iter().any(|li| li.hyphen));
+        for line in &l.lines {
+            let s = &doc.text[line.text.start as usize..line.text.end as usize];
+            assert_eq!(line.hyphen, s.ends_with('\u{AD}'), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn headings_keep_with_the_next_line_and_center() {
+        let body = "Body text that goes on for a while. ".repeat(60);
+        let mut b = DocBuilder::new();
+        b.start_block(Block::default());
+        b.push_text(&body);
+        b.start_block(Block { kind: BlockKind::Heading(2), ..Block::default() });
+        b.push_text("Chapter Two");
+        b.start_block(Block::default());
+        b.push_text(&body);
+        let doc = b.finish();
+        let l = layout(&doc, &Baked, &Settings::default(), AREA);
+        for p in 0..l.page_count() {
+            let lines = l.page(p);
+            let last = lines.last().unwrap();
+            assert_ne!(doc.blocks[last.block as usize].kind, BlockKind::Heading(2), "heading ends page {p}");
+        }
+        let heading = l.lines.iter().find(|li| doc.blocks[li.block as usize].kind == BlockKind::Heading(2)).unwrap();
+        assert!(heading.x > 100, "centered: {}", heading.x);
+    }
+
+    #[test]
+    fn lines_stay_small() {
+        assert!(core::mem::size_of::<Line>() <= 28);
+    }
+
+    #[test]
+    fn empty_doc_has_one_page() {
+        let l = layout(&Doc::default(), &Baked, &Settings::default(), AREA);
+        assert_eq!(l.page_count(), 1);
+        assert!(l.page(0).is_empty());
+        assert_eq!(l.page_of(5), 0);
+    }
+}

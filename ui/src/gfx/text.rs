@@ -1,10 +1,13 @@
-//! UI text: Inter baked by `build.rs` into 1-bit glyphs, one `Font` per size
-//! and weight. Advances are kept in 1/16 px so spacing doesn't drift.
+//! Baked text: `build.rs` turns Inter (UI) and Literata (reader body) into
+//! 1-bit glyphs, one `Font` per size and face. Advances are kept in 1/16 px
+//! so spacing doesn't drift.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
+pub(crate) use super::assets::{COMPOSE, MARK_CLASS};
+
 pub use super::assets::{
-    BOLD_22, BOLD_26, BOLD_30, BOLD_38, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
+    BOLD_22, BOLD_26, BOLD_30, BOLD_38, READER_FONTS, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
 };
 
 /// One baked glyph. The bitmap's rows are padded to whole bytes.
@@ -22,7 +25,7 @@ pub struct Glyph {
     pub offset: u32,
 }
 
-/// One size and weight of Inter.
+/// One size and face of a baked font.
 pub struct Font {
     /// Pixel size (CSS `font-size`).
     pub size: u32,
@@ -49,14 +52,46 @@ pub enum Align {
 const ELLIPSIS: &str = "…";
 
 impl Font {
-    fn glyph(&self, c: char) -> Option<&Glyph> {
+    /// The glyph index of `c`, if the font has it.
+    #[inline]
+    pub fn index(&self, c: char) -> Option<u16> {
         let cp = c as u32;
         let index = if (0x20..0x7F).contains(&cp) {
             self.ascii[(cp - 0x20) as usize]
         } else {
             self.extra.binary_search_by_key(&cp, |&(c, _)| c).map_or(u16::MAX, |i| self.extra[i].1)
         };
-        self.glyphs.get(usize::from(index))
+        (usize::from(index) < self.glyphs.len()).then_some(index)
+    }
+
+    fn glyph(&self, c: char) -> Option<&Glyph> {
+        self.index(c).map(|i| &self.glyphs[usize::from(i)])
+    }
+
+    /// Ascent in whole pixels, rounded.
+    pub const fn ascent(&self) -> i32 {
+        (self.ascent16 + 8) / 16
+    }
+
+    /// Descent below the baseline in whole pixels, rounded, as a positive number.
+    pub const fn descent(&self) -> i32 {
+        (self.content16 - self.ascent16 + 8) / 16
+    }
+
+    /// Draws glyph `index` with the pen at `x16` (in 1/16 px) on baseline `y`.
+    #[inline]
+    pub fn draw_glyph<D>(&self, target: &mut D, index: u16, x16: i32, y: i32, color: Gray4) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        let Some(g) = self.glyphs.get(usize::from(index)) else { return Ok(()) };
+        let (w, h) = (usize::from(g.width), usize::from(g.height));
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let at = Point::new((x16 + 8).div_euclid(16) + i32::from(g.left), y - i32::from(g.top));
+        let start = g.offset as usize;
+        target.draw_iter(super::ink_pixels(&self.bits[start..start + w.div_ceil(8) * h], w, h, at, color))
     }
 
     /// The glyph for `c`, or `?` when the font lacks it.

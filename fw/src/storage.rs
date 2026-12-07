@@ -1,0 +1,197 @@
+//! `kinda_ui::Storage` on the SD card's FAT volume.
+//!
+//! Files are opened by path on every call, as the trait asks; the disk's
+//! sector cache keeps that cheap.
+//!
+//! A write goes to `<name>.tmp`, then the old file is removed and the copy
+//! renamed, with the disk flushed after each step, so a power cut between
+//! steps leaves the old file, the new one, or the new one as `.tmp`. A read
+//! falls back to `.tmp`, and the next write of that file first puts a lone
+//! `.tmp` in place. Within one step `fatfs` can still leave a window: its
+//! rename marks the old entry deleted before it writes the new one, so a
+//! cut there in a folder that spans sectors can lose both names.
+//!
+//! On power-off `close` unmounts the volume, which writes the FAT32 free
+//! count and clears the "not unmounted" flag that PCs warn about.
+
+use alloc::{format, string::String, vec::Vec};
+
+use fatfs::{Dir, FileSystem, FsOptions, LossyOemCpConverter, NullTimeProvider, Read, Seek, SeekFrom, Write};
+use kinda_ui::storage::{Storage, StorageError, is_book};
+
+use crate::{
+    disk::{Disk, DiskError},
+    sd::SdError,
+};
+
+type Fs<'d> = FileSystem<Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
+type FsDir<'a, 'd> = Dir<'a, Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
+type FsFile<'a, 'd> = fatfs::File<'a, Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
+
+/// Folders the library walks into, at most: deeper trees are rare and a
+/// cycle in a damaged filesystem must not hang the scan.
+const MAX_DEPTH: usize = 8;
+
+pub struct SdStorage<'d> {
+    /// `None` after `close`.
+    fs: Option<Fs<'d>>,
+}
+
+fn error(e: fatfs::Error<DiskError>) -> StorageError {
+    match e {
+        fatfs::Error::NotFound => StorageError::NotFound,
+        fatfs::Error::Io(DiskError::Card(SdError::NoCard)) => StorageError::NoCard,
+        e => {
+            log::warn!("sd: {e:?}");
+            StorageError::Io
+        }
+    }
+}
+
+/// A card path without its leading `/`, as `fatfs` wants it.
+fn rel(path: &str) -> &str {
+    path.trim_start_matches('/')
+}
+
+impl<'d> SdStorage<'d> {
+    pub fn mount(disk: Disk<'d>) -> Result<Self, fatfs::Error<DiskError>> {
+        let fs = FileSystem::new(disk, FsOptions::new())?;
+        log::info!("sd: {:?} volume mounted", fs.fat_type());
+        Ok(Self { fs: Some(fs) })
+    }
+
+    fn fs(&self) -> Result<&Fs<'d>, StorageError> {
+        self.fs.as_ref().ok_or(StorageError::NoCard)
+    }
+
+    fn walk(dir: &FsDir<'_, 'd>, prefix: &str, depth: usize, out: &mut Vec<String>) -> Result<(), fatfs::Error<DiskError>> {
+        for entry in dir.iter() {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = format!("{prefix}/{name}");
+            if entry.is_dir() {
+                if depth < MAX_DEPTH {
+                    Self::walk(&entry.to_dir(), &path, depth + 1, out)?;
+                }
+            } else if is_book(&path) {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens `path`, or its `.tmp` copy left by a write cut short.
+    fn open(&self, path: &str) -> Result<FsFile<'_, 'd>, StorageError> {
+        let root = self.fs()?.root_dir();
+        match root.open_file(rel(path)) {
+            Err(fatfs::Error::NotFound) => root.open_file(&format!("{}.tmp", rel(path))).map_err(error),
+            other => other.map_err(error),
+        }
+    }
+
+    /// Creates the folders of `path` that don't exist yet.
+    fn create_dirs(root: &FsDir<'_, 'd>, path: &str) -> Result<(), StorageError> {
+        let Some((dirs, _)) = path.rsplit_once('/') else { return Ok(()) };
+        let mut at = 0;
+        for part in dirs.split('/') {
+            at += part.len();
+            let sub = &dirs[..at];
+            at += 1;
+            match root.create_dir(sub) {
+                Ok(_) | Err(fatfs::Error::AlreadyExists) => {}
+                Err(e) => return Err(error(e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `data` as `tmp`, a new file each time.
+    fn write_tmp(root: &FsDir<'_, 'd>, path: &str, tmp: &str, data: &[u8]) -> Result<(), StorageError> {
+        let mut file = match root.create_file(tmp) {
+            // The folder is missing: the first write under it.
+            Err(fatfs::Error::NotFound) => {
+                Self::create_dirs(root, path)?;
+                root.create_file(tmp).map_err(error)?
+            }
+            other => other.map_err(error)?,
+        };
+        file.truncate().map_err(error)?;
+        file.write_all(data).map_err(error)?;
+        file.flush().map_err(error)
+    }
+}
+
+impl Storage for SdStorage<'_> {
+    fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        let mut books = Vec::new();
+        Self::walk(&self.fs()?.root_dir(), "", 0, &mut books).map_err(error)?;
+        books.sort();
+        Ok(books)
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        let mut file = self.open(path)?;
+        file.seek(SeekFrom::End(0)).map_err(error)
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        let mut file = self.open(path)?;
+        file.seek(SeekFrom::Start(offset)).map_err(error)?;
+        let mut n = 0;
+        while n < buf.len() {
+            match file.read(&mut buf[n..]).map_err(error)? {
+                0 => break,
+                m => n += m,
+            }
+        }
+        Ok(n)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        let fs = self.fs()?;
+        let root = fs.root_dir();
+        let path = rel(path);
+        let tmp = format!("{path}.tmp");
+        let flush = || fs.flush().map_err(error);
+
+        // A `.tmp` from a write cut short: alone, it's the newest copy, so
+        // put it in place before it gets overwritten; next to the file, the
+        // file is complete and the copy can go.
+        let has_file = root.open_file(path).is_ok();
+        if root.open_file(&tmp).is_ok() {
+            if has_file {
+                root.remove(&tmp).map_err(error)?;
+            } else {
+                root.rename(&tmp, &root, path).map_err(error)?;
+            }
+            flush()?;
+        }
+
+        if let Err(e) = Self::write_tmp(&root, path, &tmp, data) {
+            // Don't leave a partial copy for a read to find.
+            let _ = root.remove(&tmp);
+            let _ = flush();
+            return Err(e);
+        }
+        flush()?;
+        match root.remove(path) {
+            Ok(()) | Err(fatfs::Error::NotFound) => {}
+            Err(e) => return Err(error(e)),
+        }
+        flush()?;
+        root.rename(&tmp, &root, path).map_err(error)?;
+        flush()
+    }
+
+    fn close(&mut self) {
+        if let Some(fs) = self.fs.take() {
+            // Unmounting drops the disk, which flushes and waits for the card.
+            if let Err(e) = fs.unmount() {
+                log::error!("sd: unmount failed ({e:?})");
+            }
+        }
+    }
+}

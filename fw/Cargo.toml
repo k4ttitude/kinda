@@ -21,6 +21,10 @@ log = "0.4"
 critical-section = "1"
 embedded-graphics = "0.8"
 kinda-ui = { path = "../ui" }
+# FAT with long names, reading and writing, no_std. 0.4 is only on GitHub;
+# crates.io's 0.3 needs std. Pinned like esp-hal.
+fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2", default-features = false, features = ["alloc", "lfn", "unicode"] }
+static_cell = "2"
 # Raw LCD_CAM registers that esp-hal's Dpi does not set. Same version esp-hal uses.
 esp32s31 = "=0.4.0"
 

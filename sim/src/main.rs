@@ -3,13 +3,26 @@
 //! does not imitate e-paper refresh or ghosting. Press D to see the image as
 //! the black-and-white panel shows it today (grays dithered).
 //!
-//! `kinda-sim --shots DIR` runs without a window and writes a PGM image of
-//! each M1 screen to DIR, for checking layouts.
+//! The window opens at the panel's real size (58.5 mm wide), from the
+//! monitor's DPI; `--ppi N` overrides a DPI the system gets wrong. Press Z to
+//! switch to one screen pixel per monitor pixel and back.
+//!
+//! The SD card is a folder: `--sd DIR`, by default
+//! `~/.local/share/kinda-sim/sd`. Put `.epub` and `.txt` books in it; Kinda
+//! keeps its data in `DIR/.kinda/` as on the card.
+//!
+//! `kinda-sim [--sd DIR] --shots OUT` runs without a window and writes a PGM
+//! image of each screen in a fixed walk to OUT, for checking layouts.
 
 mod framebuffer;
 mod keymap;
+mod storage;
 
-use std::{error::Error, path::Path, time::Instant};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use embedded_graphics::prelude::Point;
 use kinda_ui::{Event, Gestures, Inputs, Key, SCREEN_SIZE, Ui};
@@ -22,7 +35,10 @@ use sdl2::{
 };
 
 use framebuffer::Framebuffer;
+use storage::DirStorage;
 
+/// The panel's active area is 58.5 mm wide (hardware note).
+const PANEL_WIDTH_MM: f32 = 58.5;
 /// Share of the usable screen height the window may take.
 const MAX_HEIGHT_SHARE: f32 = 0.9;
 /// How often to sample inputs while a key or the mouse is down, as the
@@ -30,11 +46,22 @@ const MAX_HEIGHT_SHARE: f32 = 0.9;
 const POLL_MS: u32 = 20;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    if let [_, flag, dir] = args.as_slice()
-        && flag == "--shots"
-    {
-        return shots(Path::new(dir));
+    let mut sd = default_sd();
+    let mut shots_dir = None;
+    let mut ppi_override = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--sd" => sd = PathBuf::from(args.next().ok_or("--sd needs a folder")?),
+            "--shots" => shots_dir = Some(PathBuf::from(args.next().ok_or("--shots needs a folder")?)),
+            "--ppi" => ppi_override = Some(args.next().and_then(|v| v.parse::<f32>().ok()).ok_or("--ppi needs a number")?),
+            other => return Err(format!("unknown argument {other:?}; use --sd DIR, --ppi N and --shots OUT").into()),
+        }
+    }
+    std::fs::create_dir_all(&sd)?;
+    println!("SD card folder: {}", sd.display());
+    if let Some(dir) = shots_dir {
+        return shots(&dir, DirStorage::new(sd));
     }
 
     let sdl = sdl2::init()?;
@@ -48,7 +75,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         .hidden()
         .build()?;
     let usable_height = video.display_usable_bounds(0)?.height();
-    let scale = fit_window(&mut window, usable_height)?;
+    // The monitor's pixels per inch, if the system knows them. SDL answers
+    // 96 when it doesn't (Wayland), so ask Hyprland for the physical size then.
+    let sdl_ppi = video.display_dpi(0).ok().map(|(_, h, _)| h).filter(|&p| p > 40.0 && p != 96.0);
+    let ppi = ppi_override.or(sdl_ppi).or_else(hyprland_ppi);
+    match ppi {
+        Some(p) => println!("monitor: {p:.0} ppi; window at the panel's real size (Z: pixel for pixel)"),
+        None => println!("monitor DPI unknown; window pixel for pixel (pass --ppi N for real size)"),
+    }
+    let mut real_size = ppi.is_some();
+    let mut scale = fit_window(&mut window, usable_height, real_size.then_some(ppi).flatten())?;
     window.show();
 
     let mut canvas = window.into_canvas().present_vsync().build()?;
@@ -61,7 +97,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("{}", keymap::HELP);
     let started = Instant::now();
-    let mut ui = Ui::new();
+    let mut ui = Ui::new(DirStorage::new(sd));
+    let utc_offset = utc_offset_seconds();
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     let mut panel = false;
@@ -70,6 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let now_ms = started.elapsed().as_millis() as u64;
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
+            ui.set_time(local_time(utc_offset));
             ui.handle(event);
         });
         let Ok(refresh) = ui.render(&mut framebuffer);
@@ -81,6 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             framebuffer.rgb(panel, &mut rgb);
             texture.update(None, &rgb, framebuffer.pitch())?;
             upload = false;
+            ui.persist();
         }
         canvas.copy(&texture, None, None)?;
         canvas.present();
@@ -92,7 +131,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         for event in first.into_iter().chain(events.poll_iter()) {
             let before = inputs;
             match event {
-                SdlEvent::Quit { .. } | SdlEvent::KeyDown { keycode: Some(Keycode::ESCAPE), .. } => return Ok(()),
+                SdlEvent::Quit { .. } | SdlEvent::KeyDown { keycode: Some(Keycode::ESCAPE), .. } => {
+                    // Quitting the sim is the device going to sleep.
+                    ui.set_time(local_time(utc_offset));
+                    ui.sleep();
+                    return Ok(());
+                }
+                SdlEvent::KeyDown { keycode: Some(Keycode::Z), repeat: false, .. } if ppi.is_some() => {
+                    real_size = !real_size;
+                    scale = fit_window(canvas.window_mut(), usable_height, real_size.then_some(ppi).flatten())?;
+                    println!("window: {}", if real_size { "real size" } else { "pixel for pixel" });
+                }
                 SdlEvent::KeyDown { keycode: Some(Keycode::D), repeat: false, .. } => {
                     panel = !panel;
                     upload = true;
@@ -116,6 +165,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             if inputs != before {
                 gestures.update(inputs, started.elapsed().as_millis() as u64, |event| {
                     println!("{event:?}");
+                    // Stamp each event when it happens, not at the last render.
+                    ui.set_time(local_time(utc_offset));
                     ui.handle(event);
                 });
             }
@@ -123,8 +174,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Walks the M1 screens without a window and writes each as a PGM image.
-fn shots(dir: &Path) -> Result<(), Box<dyn Error>> {
+fn default_sd() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    home.join(".local/share/kinda-sim/sd")
+}
+
+/// Walks the screens without a window and writes each as a PGM image. The
+/// reader steps open the most recent book, or the library's first.
+fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let steps = [
@@ -138,14 +195,50 @@ fn shots(dir: &Path) -> Result<(), Box<dyn Error>> {
         ("stub-option", Some(tap(300, 2 + 48 + 96 + 274 + 48))),
         ("home-from-stub", Some(Event::Key(Key::Home))),
         ("stub-stats", Some(tap(300, 600))),
+        ("home-for-library", Some(Event::Key(Key::Home))),
+        ("library", Some(tap(300, 820))),
+        ("library-next", Some(Event::Key(Key::Next))),
+        ("library-back", Some(Event::Key(Key::Prev))),
+        ("reader", Some(tap(300, 2 + 48 + 96 + 3 * 120 + 60))),
+        ("reader-next", Some(Event::Key(Key::Next))),
+        ("reader-next-2", Some(tap(600, 600))),
+        ("reader-prev", Some(tap(60, 600))),
+        ("home-after-reading", Some(Event::Key(Key::Home))),
+        ("library-again", Some(tap(300, 820))),
+        ("reader-eighth-book", Some(tap(300, 2 + 48 + 96 + 7 * 120 + 60))),
+        ("reader-eighth-next", Some(Event::Key(Key::Next))),
+        ("home-for-epub", Some(Event::Key(Key::Home))),
+        ("library-for-epub", Some(tap(300, 820))),
+        ("epub-dune", Some(tap(300, 2 + 48 + 96 + 2 * 120 + 60))),
+        ("epub-dune-2", Some(Event::Key(Key::Next))),
+        ("epub-dune-3", Some(Event::Key(Key::Next))),
+        ("epub-dune-4", Some(Event::Key(Key::Next))),
+        ("epub-dune-5", Some(Event::Key(Key::Next))),
+        ("epub-dune-6", Some(Event::Key(Key::Next))),
+        ("menu", Some(tap(342, 600))),
+        ("go-to", Some(tap(342, 1160))),
+        ("go-to-plus-1", Some(tap(500, 760))),
+        ("go-to-percent", Some(tap(530, 640))),
+        ("go-to-cancel", Some(tap(200, 952))),
+        ("menu-closed", Some(tap(342, 600))),
+        ("menu-again", Some(tap(342, 600))),
+        ("toc", Some(tap(70, 1160))),
+        ("toc-entry", Some(tap(300, 2 + 48 + 96 + 5 * 96 + 48))),
+        ("home-for-viet", Some(Event::Key(Key::Home))),
+        ("library-for-viet", Some(tap(300, 820))),
+        ("library-page-2", Some(Event::Key(Key::Next))),
+        ("epub-tam-the", Some(tap(300, 2 + 48 + 96 + 60))),
+        ("epub-tam-the-2", Some(Event::Key(Key::Next))),
+        ("epub-tam-the-3", Some(Event::Key(Key::Next))),
     ];
-    let mut ui = Ui::new();
+    let mut ui = Ui::new(storage);
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     for (i, (name, event)) in steps.into_iter().enumerate() {
         if let Some(event) = event {
             ui.handle(event);
         }
         let Ok(refresh) = ui.render(&mut fb);
+        ui.persist();
         let path = dir.join(format!("{i:02}-{name}.pgm"));
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
@@ -153,20 +246,66 @@ fn shots(dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Sizes the window to show one screen pixel per display pixel when it fits,
-/// and smaller when it doesn't. Returns the window's points per screen pixel.
-fn fit_window(window: &mut Window, usable_height: u32) -> Result<f32, Box<dyn Error>> {
+/// Sizes the window: at the panel's real size on a monitor of `ppi` pixels
+/// per inch, or else one screen pixel per monitor pixel; smaller when that
+/// doesn't fit. Returns the window's points per screen pixel.
+fn fit_window(window: &mut Window, usable_height: u32, ppi: Option<f32>) -> Result<f32, Box<dyn Error>> {
     // On a Retina display one point is two pixels.
     let pixels_per_point = window.drawable_size().1 as f32 / window.size().1 as f32;
-    let one_to_one = 1.0 / pixels_per_point;
+    let wanted = match ppi {
+        // Monitor pixels per screen pixel for the real width.
+        Some(ppi) => real_size_pixels(ppi) / pixels_per_point,
+        None => 1.0 / pixels_per_point,
+    };
     let fits = usable_height as f32 * MAX_HEIGHT_SHARE / SCREEN_SIZE.height as f32;
-    let scale = one_to_one.min(fits);
+    let scale = wanted.min(fits);
 
     let width = (SCREEN_SIZE.width as f32 * scale).round() as u32;
     let height = (SCREEN_SIZE.height as f32 * scale).round() as u32;
     window.set_size(width, height)?;
     window.set_position(WindowPos::Centered, WindowPos::Centered);
     Ok(scale)
+}
+
+/// The first monitor's pixels per inch from `hyprctl monitors -j`, under
+/// Hyprland.
+fn hyprland_ppi() -> Option<f32> {
+    let out = std::process::Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    let monitors: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let m = monitors.as_array()?.first()?;
+    // Device pixels; `fit_window` turns them into points for a scaled output.
+    let (px, mm) = (m["width"].as_f64()?, m["physicalWidth"].as_f64()?);
+    (mm > 0.0).then(|| (px / (mm / 25.4)) as f32)
+}
+
+/// The host's offset from UTC in seconds, from `date +%z` ("+0700").
+fn utc_offset_seconds() -> i64 {
+    let out = std::process::Command::new("date").arg("+%z").output().ok();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    parse_utc_offset(&text).unwrap_or(0)
+}
+
+fn parse_utc_offset(s: &str) -> Option<i64> {
+    let (sign, digits) = match s.as_bytes().first()? {
+        b'+' => (1, &s[1..]),
+        b'-' => (-1, &s[1..]),
+        _ => return None,
+    };
+    let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..4)?.parse::<i64>().ok()?);
+    Some(sign * (h * 3600 + m * 60))
+}
+
+/// The host clock as the device's RTC would give it: local seconds since
+/// 2000-01-01.
+fn local_time(utc_offset: i64) -> Option<kinda_ui::stats::Timestamp> {
+    const UNIX_2000: i64 = 946_684_800;
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    u64::try_from(unix + utc_offset - UNIX_2000).ok().map(kinda_ui::stats::Timestamp)
+}
+
+/// Monitor pixels per screen pixel that show the panel at its real size.
+fn real_size_pixels(ppi: f32) -> f32 {
+    ppi / 25.4 * PANEL_WIDTH_MM / SCREEN_SIZE.width as f32
 }
 
 /// A window position in points to a screen pixel.
@@ -188,6 +327,22 @@ mod tests {
     fn half_scale_window_maps_to_full_screen_pixels() {
         assert_eq!(to_screen(342, 608, 0.5), Point::new(684, 1216));
         assert_eq!(to_screen(0, 0, 0.5), Point::zero());
+    }
+
+    #[test]
+    fn utc_offsets_parse() {
+        assert_eq!(parse_utc_offset("+0700"), Some(7 * 3600));
+        assert_eq!(parse_utc_offset("-0130"), Some(-5400));
+        assert_eq!(parse_utc_offset("UTC"), None);
+    }
+
+    #[test]
+    fn real_size_matches_the_panel() {
+        // The panel itself is about 297 ppi: one pixel per pixel.
+        assert!((real_size_pixels(297.0) - 1.0).abs() < 0.01);
+        // A 110 ppi monitor shows it at about 0.37.
+        let s = real_size_pixels(110.0);
+        assert!((SCREEN_SIZE.width as f32 * s / 110.0 * 25.4 - PANEL_WIDTH_MM).abs() < 0.1, "{s}");
     }
 
     #[test]

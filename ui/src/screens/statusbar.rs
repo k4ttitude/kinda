@@ -31,7 +31,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, page: u8) {
         let rows = core::array::from_fn::<_, 6, _>(|i| Row::link(labels[i], edit).value(sample::STATUS_SLOTS[i]));
         frame.rows(&rows);
     }
-    frame.pager(page, 2);
+    frame.pager(u16::from(page), 2);
 }
 
 /// Sample text with the status bar under it, as the engine renders the
@@ -100,7 +100,7 @@ fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectang
 
 /// One status bar line: left and right slots share the room left by the
 /// center slot and are cut with an ellipsis; separators between filled slots.
-fn draw_bar<D: DrawTarget<Color = Gray4>>(
+pub(super) fn draw_bar<D: DrawTarget<Color = Gray4>>(
     t: &mut D,
     font: &'static Font,
     bar: &statusbar::Bar,

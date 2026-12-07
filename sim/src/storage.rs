@@ -1,0 +1,114 @@
+//! The emulator's SD card: a folder on the host.
+
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use kinda_ui::storage::{Storage, StorageError, is_book};
+
+pub struct DirStorage {
+    root: PathBuf,
+}
+
+impl DirStorage {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn host_path(&self, path: &str) -> Result<PathBuf, StorageError> {
+        // Card paths are absolute from the card's root; never step outside it.
+        let rel = path.trim_start_matches('/');
+        if rel.split('/').any(|part| part == "..") {
+            return Err(StorageError::NotFound);
+        }
+        Ok(self.root.join(rel))
+    }
+}
+
+fn io_error(e: std::io::Error) -> StorageError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => StorageError::NotFound,
+        _ => StorageError::Io,
+    }
+}
+
+impl Storage for DirStorage {
+    fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        let mut books = Vec::new();
+        walk(&self.root, "", &mut books).map_err(io_error)?;
+        books.sort();
+        Ok(books)
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        Ok(fs::metadata(self.host_path(path)?).map_err(io_error)?.len())
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        let mut file = fs::File::open(self.host_path(path)?).map_err(io_error)?;
+        file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+        let mut n = 0;
+        while n < buf.len() {
+            match file.read(&mut buf[n..]).map_err(io_error)? {
+                0 => break,
+                m => n += m,
+            }
+        }
+        Ok(n)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        let target = self.host_path(path)?;
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir).map_err(io_error)?;
+        }
+        // Write aside, then rename: a crash leaves the old or the new file.
+        let tmp = target.with_extension("tmp");
+        fs::write(&tmp, data).map_err(io_error)?;
+        fs::rename(&tmp, &target).map_err(io_error)
+    }
+}
+
+/// Collects book paths under `dir`, skipping dot-folders, as card paths.
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = format!("{prefix}/{name}");
+        if entry.file_type()?.is_dir() {
+            walk(&entry.path(), &path, out)?;
+        } else if is_book(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_books_reads_and_writes() {
+        let dir = std::env::temp_dir().join(format!("kinda-sim-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Dune")).unwrap();
+        fs::create_dir_all(dir.join(".kinda")).unwrap();
+        fs::write(dir.join("Dune/a.txt"), b"hello world").unwrap();
+        fs::write(dir.join(".kinda/hidden.txt"), b"x").unwrap();
+        fs::write(dir.join("cover.jpg"), b"x").unwrap();
+        let mut s = DirStorage::new(dir.clone());
+        assert_eq!(s.books().unwrap(), ["/Dune/a.txt"]);
+        let mut buf = [0; 5];
+        assert_eq!(s.read_at("/Dune/a.txt", 6, &mut buf).unwrap(), 5);
+        assert_eq!(&buf, b"world");
+        s.write("/.kinda/progress/x.json", b"{}").unwrap();
+        assert_eq!(s.read("/.kinda/progress/x.json").unwrap(), b"{}");
+        assert_eq!(s.size("/../etc/passwd"), Err(StorageError::NotFound));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

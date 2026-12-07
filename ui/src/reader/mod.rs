@@ -1,0 +1,575 @@
+//! The reader: opens a book, lays out the open chapter, turns pages across
+//! chapters, and remembers where you are.
+//!
+//! - `doc`: a chapter as blocks of styled runs, which every format parses into.
+//! - `txt`: plain text books.
+//! - `epub`: EPUB 2 and 3, with `zip`, `xml` and `css` under it.
+//! - `engine`: the text engine trait and the baked Literata behind it.
+//! - `layout`: line breaking and pagination.
+//! - `progress`: saved positions and the recent books, as JSON on the card.
+
+mod css;
+pub mod doc;
+pub mod engine;
+pub mod epub;
+pub mod layout;
+mod nfc;
+pub mod progress;
+pub mod txt;
+mod xml;
+mod zip;
+
+use alloc::{string::String, vec, vec::Vec};
+
+use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
+
+use self::{
+    doc::{Doc, DocBuilder, Face},
+    engine::Baked,
+    epub::Epub,
+    layout::{Layout, LineBox, Settings},
+    txt::Txt,
+};
+use crate::{
+    SCREEN_SIZE,
+    storage::{self, Storage, StorageError},
+};
+
+/// Bytes of book per stable page number, which stays put at any font size
+/// (KOReader uses a similar idea). About one page at the default size:
+/// Dune averages 770 bytes a page, the Vietnamese Tam Thể 1080.
+const STABLE_PAGE: u64 = 1024;
+/// The largest TXT Kinda opens. The decoded text stays in memory while the
+/// book is open, so this leaves the heap room for everything else.
+const MAX_TXT: u64 = 4 << 20;
+
+/// The text engine the reader draws with. M3 swaps in runtime fonts.
+pub type Engine = Baked;
+
+/// A place in a book: a chapter and a byte offset in its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Position {
+    pub chapter: u32,
+    pub offset: u32,
+}
+
+/// One entry of a table of contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TocEntry {
+    pub title: String,
+    /// Nesting depth, 0 at the top.
+    pub level: u8,
+    pub chapter: u32,
+    /// Where in the chapter. EPUB entries that point at an element id keep
+    /// 0 here; `Reader::toc_offset` has theirs once the chapter is parsed.
+    pub offset: u32,
+}
+
+/// Why a book didn't open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    Storage(StorageError),
+    /// The file isn't a book Kinda can read; says why.
+    Format(&'static str),
+}
+
+impl From<StorageError> for OpenError {
+    fn from(e: StorageError) -> Self {
+        OpenError::Storage(e)
+    }
+}
+
+/// The formats Kinda reads.
+#[derive(Debug)]
+enum Format {
+    Txt(Txt),
+    Epub(Epub),
+}
+
+/// An open book: its metadata, chapters and contents.
+#[derive(Debug)]
+pub struct Book {
+    pub path: String,
+    pub title: String,
+    pub author: String,
+    format: Format,
+    /// Running total of chapter sizes: `weights[i]` is the size of chapters
+    /// before `i`; the last entry is the whole book.
+    weights: Vec<u64>,
+}
+
+impl Book {
+    /// Opens a `.txt` or `.epub` file; the extension says which.
+    pub fn open(storage: &mut impl Storage, path: &str) -> Result<Self, OpenError> {
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let stem = String::from(storage::stem(path));
+        let (format, title, author) = if ext.eq_ignore_ascii_case("txt") {
+            if storage.size(path)? > MAX_TXT {
+                return Err(OpenError::Storage(StorageError::TooBig));
+            }
+            (Format::Txt(Txt::parse(storage.read(path)?)), stem, String::new())
+        } else if ext.eq_ignore_ascii_case("epub") {
+            let mut epub = Epub::open(storage, path)?;
+            let title = if epub.title.is_empty() { stem } else { core::mem::take(&mut epub.title) };
+            let author = core::mem::take(&mut epub.author);
+            (Format::Epub(epub), title, author)
+        } else {
+            return Err(OpenError::Format("Kinda reads EPUB and TXT books."));
+        };
+        let weights = match &format {
+            Format::Txt(t) => prefix_sums(t.weights()),
+            Format::Epub(e) => prefix_sums(e.weights()),
+        };
+        Ok(Self { path: String::from(path), title, author, format, weights })
+    }
+
+    pub fn chapter_count(&self) -> usize {
+        match &self.format {
+            Format::Txt(t) => t.chapter_count(),
+            Format::Epub(e) => e.chapter_count(),
+        }
+    }
+
+    pub fn toc(&self) -> &[TocEntry] {
+        match &self.format {
+            Format::Txt(t) => t.toc(),
+            Format::Epub(e) => e.toc(),
+        }
+    }
+
+    /// The element id contents entry `i` points at, if any.
+    pub fn toc_anchor(&self, i: usize) -> Option<&str> {
+        match &self.format {
+            Format::Txt(_) => None,
+            Format::Epub(e) => e.anchor(i),
+        }
+    }
+
+    pub fn chapter(&self, storage: &mut impl Storage, index: usize) -> Result<Doc, OpenError> {
+        match &self.format {
+            Format::Txt(t) => Ok(t.chapter(index)),
+            Format::Epub(e) => e.chapter(storage, index),
+        }
+    }
+
+    /// How far into the book `fraction` of chapter `chapter` is, 0.0 to 1.0.
+    pub fn progress(&self, chapter: usize, fraction: f32) -> f32 {
+        let total = *self.weights.last().unwrap_or(&0);
+        if total == 0 {
+            return 0.0;
+        }
+        let before = self.weights.get(chapter).copied().unwrap_or(total);
+        let size = self.weights.get(chapter + 1).copied().unwrap_or(total) - before;
+        ((before as f32 + size as f32 * fraction) / total as f32).clamp(0.0, 1.0)
+    }
+
+    /// The chapter at `progress` (0.0 to 1.0) through the book, and how far
+    /// into it.
+    pub fn at_progress(&self, progress: f32) -> (usize, f32) {
+        let total = *self.weights.last().unwrap_or(&0);
+        let target = (progress.clamp(0.0, 1.0) as f64 * total as f64) as u64;
+        let chapter = self.weights.partition_point(|&w| w <= target).saturating_sub(1).min(self.chapter_count().saturating_sub(1));
+        let before = self.weights[chapter];
+        let size = self.weights.get(chapter + 1).copied().unwrap_or(total).saturating_sub(before).max(1);
+        (chapter, (target.saturating_sub(before)) as f32 / size as f32)
+    }
+
+    /// A page number that stays the same at any font size: one page per
+    /// `STABLE_PAGE` bytes of the book, from 1. Chapter sizes are file
+    /// sizes, which for EPUB include the markup (about half of Penguin's
+    /// XHTML), while the offset counts text: numbers run slower inside a
+    /// chapter and jump at its start. Good enough for a status bar item;
+    /// exact counts would need every chapter parsed once.
+    pub fn stable_page(&self, at: Position) -> u32 {
+        let before = self.weights.get(at.chapter as usize).copied().unwrap_or(0);
+        ((before + u64::from(at.offset)) / STABLE_PAGE) as u32 + 1
+    }
+}
+
+fn prefix_sums(sizes: impl Iterator<Item = u32>) -> Vec<u64> {
+    let mut sums = Vec::new();
+    let mut total = 0u64;
+    sums.push(0);
+    for s in sizes {
+        total += u64::from(s);
+        sums.push(total);
+    }
+    sums
+}
+
+/// The open book, laid out at the current chapter.
+pub struct Reader {
+    book: Book,
+    settings: Settings,
+    chapter: usize,
+    doc: Doc,
+    layout: Layout,
+    page: usize,
+    /// The position changed since it was last saved.
+    unsaved: bool,
+    /// Page turns since the last save.
+    turns: u32,
+    /// Chapters known to have nothing to show (no lines), so turning past
+    /// them doesn't parse them again.
+    empty: Vec<bool>,
+    /// Contents entries' offsets resolved from their anchors, filled in as
+    /// their chapters are parsed.
+    toc_offsets: Vec<Option<u32>>,
+}
+
+/// `Reader::save` writes at most every this many page turns unless forced:
+/// each save is a few sector writes on the card. A hard power cut loses at
+/// most this many pages.
+const SAVE_EVERY: u32 = 10;
+
+impl Reader {
+    /// Opens `path` where it was left, and records it as the latest book.
+    pub fn open(storage: &mut impl Storage, path: &str, settings: Settings) -> Result<Self, OpenError> {
+        let book = Book::open(storage, path)?;
+        let saved = progress::load(storage, path);
+        let at = saved.as_ref().map_or(Position::default(), |s| Position { chapter: s.chapter, offset: s.offset });
+        let chapters = book.chapter_count();
+        let toc_offsets = vec![None; book.toc().len()];
+        let mut reader = Self {
+            book,
+            settings,
+            chapter: 0,
+            doc: Doc::default(),
+            layout: Layout::default(),
+            page: 0,
+            unsaved: false,
+            turns: 0,
+            empty: vec![false; chapters],
+            toc_offsets,
+        };
+        reader.go_to(storage, at)?;
+        // A new book opens at its first text, past a cover page that holds
+        // only an image (with or without a description).
+        if saved.is_none() && !reader.doc.has_text {
+            reader.enter_chapter(storage, true, |doc, _| doc.has_text)?;
+        }
+        // Opening isn't a jump: nothing to save yet.
+        reader.unsaved = false;
+        reader.turns = 0;
+        // Not fatal: the book still reads without a recent list.
+        let _ = progress::opened(storage, path);
+        Ok(reader)
+    }
+
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
+    /// The text area on screen.
+    pub fn area(&self) -> Rectangle {
+        self.settings.area(SCREEN_SIZE)
+    }
+
+    /// Parses and lays out `chapter`. One that can't be parsed (damaged,
+    /// too large) becomes a page saying so, so the rest of the book stays
+    /// readable; only card errors fail.
+    fn build(&self, storage: &mut impl Storage, chapter: usize) -> Result<(Doc, Layout), OpenError> {
+        let doc = match self.book.chapter(storage, chapter) {
+            Ok(doc) => doc,
+            Err(OpenError::Format(why)) => {
+                let mut b = DocBuilder::new();
+                b.set_face(Face::Italic);
+                b.push_text(why);
+                b.finish()
+            }
+            Err(e) => return Err(e),
+        };
+        let layout = layout::layout(&doc, &Engine::default(), &self.settings, self.area().size);
+        Ok((doc, layout))
+    }
+
+    /// Makes `chapter`, already built, the open one.
+    fn commit(&mut self, chapter: usize, doc: Doc, layout: Layout) {
+        for (i, entry) in self.book.toc().iter().enumerate() {
+            if entry.chapter as usize == chapter
+                && let Some(id) = self.book.toc_anchor(i)
+            {
+                self.toc_offsets[i] = doc.anchor(id);
+            }
+        }
+        self.empty[chapter] = layout.lines.is_empty();
+        self.doc = doc;
+        self.layout = layout;
+        self.chapter = chapter;
+    }
+
+    /// Opens `chapter`. On a card error nothing changes.
+    fn load_chapter(&mut self, storage: &mut impl Storage, chapter: usize) -> Result<(), OpenError> {
+        if chapter != self.chapter || self.layout.pages.is_empty() {
+            let (doc, layout) = self.build(storage, chapter)?;
+            self.commit(chapter, doc, layout);
+        }
+        Ok(())
+    }
+
+    /// Shows the page holding `at`.
+    pub fn go_to(&mut self, storage: &mut impl Storage, at: Position) -> Result<(), OpenError> {
+        let chapter = (at.chapter as usize).min(self.book.chapter_count().saturating_sub(1));
+        self.load_chapter(storage, chapter)?;
+        self.page = self.layout.page_of(at.offset);
+        self.jumped();
+        Ok(())
+    }
+
+    /// A jump saves at the next `save`, not after `SAVE_EVERY` turns.
+    fn jumped(&mut self) {
+        self.unsaved = true;
+        self.turns = SAVE_EVERY;
+    }
+
+    /// Shows the page `progress` (0.0 to 1.0) through the book.
+    pub fn go_to_progress(&mut self, storage: &mut impl Storage, progress: f32) -> Result<(), OpenError> {
+        let (chapter, fraction) = self.book.at_progress(progress);
+        self.load_chapter(storage, chapter)?;
+        let pages = self.layout.page_count();
+        self.page = ((fraction * pages as f32) as usize).min(pages - 1);
+        self.jumped();
+        Ok(())
+    }
+
+    /// Turns one page forward (`true`) or back, into the next or previous
+    /// chapter at its ends. Returns whether the page changed.
+    pub fn turn(&mut self, storage: &mut impl Storage, forward: bool) -> Result<bool, OpenError> {
+        let moved = if forward {
+            if self.page + 1 < self.layout.page_count() {
+                self.page += 1;
+                true
+            } else {
+                self.enter_chapter(storage, true, |_, l| !l.lines.is_empty())?
+            }
+        } else if self.page > 0 {
+            self.page -= 1;
+            true
+        } else {
+            self.enter_chapter(storage, false, |_, l| !l.lines.is_empty())?
+        };
+        self.unsaved |= moved;
+        self.turns += u32::from(moved);
+        Ok(moved)
+    }
+
+    /// Moves to the nearest chapter forward or back that `show` accepts, on
+    /// its first or last page. Chapters with nothing to show (a cover image)
+    /// are skipped and remembered. The open chapter stays open until another
+    /// is ready, so a card error or no such chapter changes nothing.
+    fn enter_chapter(
+        &mut self,
+        storage: &mut impl Storage,
+        forward: bool,
+        show: impl Fn(&Doc, &Layout) -> bool,
+    ) -> Result<bool, OpenError> {
+        let mut chapter = self.chapter;
+        loop {
+            chapter = match (forward, chapter.checked_sub(1)) {
+                (true, _) if chapter + 1 < self.book.chapter_count() => chapter + 1,
+                (false, Some(prev)) => prev,
+                _ => return Ok(false),
+            };
+            if self.empty[chapter] {
+                continue;
+            }
+            let (doc, layout) = self.build(storage, chapter)?;
+            if layout.lines.is_empty() {
+                self.empty[chapter] = true;
+            }
+            if show(&doc, &layout) {
+                self.commit(chapter, doc, layout);
+                self.page = if forward { 0 } else { self.layout.page_count() - 1 };
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Where the current page starts.
+    pub fn position(&self) -> Position {
+        Position { chapter: self.chapter as u32, offset: self.layout.page_start(self.page) }
+    }
+
+    /// The page in the chapter (from 0) and the chapter's page count.
+    pub fn page_in_chapter(&self) -> (usize, usize) {
+        (self.page, self.layout.page_count())
+    }
+
+    /// How far into the book the current page ends, 0.0 to 1.0.
+    pub fn progress(&self) -> f32 {
+        let (page, pages) = self.page_in_chapter();
+        self.book.progress(self.chapter, (page + 1) as f32 / pages as f32)
+    }
+
+    /// Where contents entry `i` points in its chapter. An entry with an
+    /// anchor knows its offset once its chapter has been parsed; before that
+    /// it points at the chapter's start.
+    pub fn toc_offset(&self, i: usize) -> u32 {
+        self.toc_offsets[i].unwrap_or(self.book.toc()[i].offset)
+    }
+
+    /// How far into the book contents entry `i` starts, 0.0 to 1.0. Exact
+    /// in the open chapter; elsewhere its chapter's start.
+    pub fn toc_progress(&self, i: usize) -> f32 {
+        let chapter = self.book.toc()[i].chapter as usize;
+        let fraction = if chapter == self.chapter && !self.doc.text.is_empty() {
+            self.toc_offset(i) as f32 / self.doc.text.len() as f32
+        } else {
+            0.0
+        };
+        self.book.progress(chapter, fraction)
+    }
+
+    /// The contents entry at `progress` (0.0 to 1.0) through the book, for
+    /// go to's percent mode: in the chapter there, the last entry starting
+    /// at or before `progress` (entries not resolved yet count as the
+    /// chapter's start), or the last entry of an earlier chapter.
+    pub fn toc_at_progress(&self, progress: f32) -> Option<usize> {
+        let (chapter, _) = self.book.at_progress(progress);
+        let toc = self.book.toc();
+        let last_before = toc.iter().rposition(|e| (e.chapter as usize) < chapter);
+        let in_chapter = (0..toc.len()).filter(|&i| toc[i].chapter as usize == chapter);
+        let mut found = None;
+        for i in in_chapter {
+            if found.is_none() || self.toc_progress(i) <= progress {
+                found = Some(i);
+            }
+        }
+        found.or(last_before)
+    }
+
+    /// The contents entry the current page is in: the last one starting at
+    /// or before the page's end, so a page that opens a chapter shows it.
+    /// Assumes the contents list entries in reading order, as books do.
+    pub fn toc_index(&self) -> Option<usize> {
+        let chapter = self.chapter as u32;
+        let end = self.layout.page(self.page).last().map_or(0, |l| l.text.start);
+        let toc = self.book.toc();
+        (0..toc.len()).rev().find(|&i| {
+            let e = &toc[i];
+            e.chapter < chapter || (e.chapter == chapter && self.toc_offset(i) <= end)
+        })
+    }
+
+    /// The title of the contents entry the page is in.
+    pub fn chapter_title(&self) -> Option<&str> {
+        self.toc_index().map(|i| self.book.toc()[i].title.as_str())
+    }
+
+    /// Shows the page where contents entry `i` points.
+    pub fn go_to_toc(&mut self, storage: &mut impl Storage, i: usize) -> Result<(), OpenError> {
+        let Some(entry) = self.book.toc().get(i) else { return Ok(()) };
+        let chapter = entry.chapter;
+        self.go_to(storage, Position { chapter, offset: 0 })?;
+        let offset = self.toc_offset(i);
+        self.page = self.layout.page_of(offset);
+        Ok(())
+    }
+
+    /// Saves the position if it changed: every `SAVE_EVERY` turns, after a
+    /// jump (`go_to`), or always when `force` (leaving the book, sleep).
+    pub fn save(&mut self, storage: &mut impl Storage, force: bool) -> Result<(), StorageError> {
+        let due = force || self.turns == 0 || self.turns >= SAVE_EVERY;
+        if self.unsaved && due {
+            progress::save(storage, &self.book.path, self.position(), self.progress())?;
+            self.unsaved = false;
+            self.turns = 0;
+        }
+        Ok(())
+    }
+
+    /// Draws the page's text (not the status bar).
+    pub fn draw<D: DrawTarget<Color = Gray4>>(&self, target: &mut D) -> Result<(), D::Error> {
+        layout::draw_page(&self.doc, &self.layout, self.page, &Engine::default(), &self.settings, self.area(), target)
+    }
+
+    /// The boxes of the page's text lines, for Ruled Lines.
+    pub fn line_boxes(&self) -> impl Iterator<Item = LineBox> + '_ {
+        self.layout.line_boxes(self.page, self.area())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use super::*;
+    use crate::storage::MemStorage;
+
+    fn book_text() -> alloc::string::String {
+        let body = "It was a dark and stormy night; the rain fell in torrents, except at occasional intervals. ".repeat(40);
+        format!("Chapter 1\n\n{body}\n\nChapter 2\n\n{body}\n\nChapter 3\n\n{body}\n")
+    }
+
+    #[test]
+    fn turns_pages_across_chapters_and_back() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        assert_eq!(r.book().toc().len(), 3);
+        let (_, pages) = r.page_in_chapter();
+        for _ in 0..pages {
+            assert!(r.turn(&mut s, true).unwrap());
+        }
+        assert_eq!(r.position().chapter, 1);
+        assert_eq!(r.page_in_chapter().0, 0);
+        assert!(r.turn(&mut s, false).unwrap());
+        assert_eq!((r.position().chapter, r.page_in_chapter().0), (0, pages - 1));
+        r.go_to(&mut s, Position { chapter: 0, offset: 0 }).unwrap();
+        assert!(!r.turn(&mut s, false).unwrap(), "no page before the first");
+    }
+
+    #[test]
+    fn progress_is_saved_and_restored() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        for _ in 0..5 {
+            r.turn(&mut s, true).unwrap();
+        }
+        let at = r.position();
+        r.save(&mut s, false).unwrap();
+        assert!(progress::load(&mut s, "/b.txt").is_none(), "five turns aren't saved yet");
+        r.save(&mut s, true).unwrap();
+        let r2 = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        assert_eq!(r2.position(), at);
+        assert_eq!(progress::load_state(&mut s).recent, ["/b.txt"]);
+    }
+
+    #[test]
+    fn progress_and_go_to_progress_agree() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default()).unwrap();
+        r.go_to_progress(&mut s, 0.5).unwrap();
+        assert!((r.progress() - 0.5).abs() < 0.15, "{}", r.progress());
+        assert_eq!(r.chapter_title(), Some("Chapter 2"));
+        r.go_to_progress(&mut s, 1.0).unwrap();
+        assert!(!r.turn(&mut s, true).unwrap(), "1.0 is the last page");
+    }
+
+    #[test]
+    fn epub_skips_an_empty_cover_and_resolves_anchors() {
+        let mut s = MemStorage::with(&[("/c.epub", include_bytes!("testdata/cover.epub"))]);
+        let mut r = Reader::open(&mut s, "/c.epub", Settings::default()).unwrap();
+        assert_eq!(r.book().title, "Tiếng Việt & Friends");
+        assert_eq!(r.position().chapter, 1, "opens past the image-only cover");
+        assert!(!r.turn(&mut s, false).unwrap(), "nothing to show before it");
+        assert_eq!(r.position().chapter, 1);
+        // "One, part B" points at an id inside chapter 1.
+        assert!(r.toc_offset(1) > 0);
+        r.go_to_toc(&mut s, 2).unwrap();
+        assert_eq!((r.position().chapter, r.chapter_title()), (2, Some("Two")));
+        r.go_to_toc(&mut s, 1).unwrap();
+        assert_eq!(r.position().chapter, 1);
+    }
+
+    #[test]
+    fn missing_and_unknown_files_fail_cleanly() {
+        let mut s = MemStorage::default();
+        assert_eq!(Reader::open(&mut s, "/none.txt", Settings::default()).err(), Some(OpenError::Storage(StorageError::NotFound)));
+    }
+}
+
+
+

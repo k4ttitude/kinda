@@ -44,6 +44,8 @@ pub const RADIUS_S: u32 = 6;
 const ICON_BUTTON: u32 = 96;
 /// Gap between a row's parts (`.row` gap).
 const ROW_GAP: i32 = 24;
+/// Indent per nesting level of a contents row (`.row.l1`).
+const LEVEL_INDENT: i32 = 40;
 
 /// A draw target that draws nothing, for finding what a tap hits.
 pub struct NullTarget;
@@ -202,11 +204,11 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     /// "Page 1 of 2" with previous and next buttons, at the bottom (`pager`).
-    pub fn pager(&mut self, page: u8, pages: u8) {
+    pub fn pager(&mut self, page: u16, pages: u16) {
         let area = self.take_bottom(FOOTER);
         let font = &text::REGULAR_26;
         let mut label = Buf::<32>::new();
-        // Fits: the strings are short and the numbers at most 3 digits.
+        // Fits: the strings are short and the numbers at most 5 digits.
         let _ = write!(label, "{} {} {} {}", crate::strings::PAGE, page + 1, crate::strings::OF, pages);
         let top = area.top_left.y + (FOOTER as i32 - font.line_height()) / 2;
         self.text(font, label.as_str(), Point::new(area.top_left.x, top), area.size.width, Align::Center, INK);
@@ -252,8 +254,14 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let area = self.take(row.kind.height());
         let y = area.top_left.y;
         let h = row.kind.height() as i32;
-        let mut left = LEFT;
+        let mut left = LEFT + i32::from(row.level) * LEVEL_INDENT;
         let mut right = LEFT + CONTENT_WIDTH as i32;
+        if row.current {
+            // A bar at the margin marks the current entry (`.row.current`).
+            let bar = Rectangle::new(Point::new(LEFT, y + 24), Size::new(8, (h - 48) as u32));
+            self.paint(|t| gfx::fill_rounded(t, bar, 2, INK));
+            left = left.max(LEFT + 8 + ROW_GAP);
+        }
         if let Some(icon) = row.lead {
             self.icon(icon, IconSize::M, Point::new(left, y + (h - IconSize::M as i32) / 2), INK);
             left += IconSize::M as i32 + ROW_GAP;
@@ -269,7 +277,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
             self.text(font, value, Point::new(right - w, y + (h - font.line_height()) / 2), w as u32, Align::Right, INK);
             right -= w + ROW_GAP;
         }
-        let label = &text::REGULAR_30;
+        let label = if row.current || row.bold { &text::BOLD_30 } else { &text::REGULAR_30 };
         let width = (right - left).max(0) as u32;
         match row.sub {
             None => self.text(label, row.label, Point::new(left, y + (h - label.line_height()) / 2), width, Align::Left, INK),
@@ -415,12 +423,18 @@ pub struct Row<'a> {
     pub kind: RowKind,
     pub chevron: bool,
     pub action: Option<Action>,
+    /// Nesting depth (contents): each level indents `LEVEL_INDENT`.
+    pub level: u8,
+    /// The current entry: bold, with a bar at the margin.
+    pub current: bool,
+    /// A bold label (a part heading in the contents).
+    pub bold: bool,
 }
 
 impl<'a> Row<'a> {
     /// A row that opens `action`, with a chevron.
     pub const fn link(label: &'a str, action: Action) -> Self {
-        Self { label, sub: None, value: None, lead: None, kind: RowKind::Plain, chevron: true, action: Some(action) }
+        Self { label, sub: None, value: None, lead: None, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
     }
 
     /// A tall row with a line under the label.
@@ -435,6 +449,15 @@ impl<'a> Row<'a> {
 
     pub const fn lead(self, icon: Icon) -> Self {
         Self { lead: Some(icon), ..self }
+    }
+
+    pub const fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+
+    /// A contents entry: no chevron, indented by `level`, marked if current.
+    pub const fn entry(self, level: u8, current: bool) -> Self {
+        Self { chevron: false, level, current, ..self }
     }
 }
 

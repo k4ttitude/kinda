@@ -6,8 +6,11 @@
 extern crate alloc;
 
 mod board;
+mod disk;
 mod epd;
 mod image;
+mod sd;
+mod storage;
 mod tps;
 
 use embassy_executor::Spawner;
@@ -18,6 +21,7 @@ use esp_hal::{
     i2c::master::{Config as I2cConfig, I2c},
     lcd_cam::{LcdCam, lcd::dpi::Dpi},
     rmt::{Rmt, RmtConfig, TxConfig},
+    sdmmc::{Config as SdConfig, SdHostController, SlotConfig},
     time::Rate,
     timer::timg::TimerGroup,
 };
@@ -26,14 +30,25 @@ use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
 use epd::Epd;
 use image::Mono;
-use embassy_futures::{join::join, yield_now};
-use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex};
-use kinda_ui::{Event, Gestures, Inputs, Key, Ui};
+use embassy_futures::{
+    join::join,
+    select::{Either, select},
+    yield_now,
+};
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex, signal::Signal};
+use kinda_ui::{
+    Event, Gestures, Inputs, Key, Ui,
+    storage::{NoCard, Storage, StorageError},
+};
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Frames per screen update. Enough to take a pixel fully black or white.
 const UPDATE_FRAMES: usize = 10;
+/// Holding POWER this long cuts power without waiting for the UI loop to
+/// save (it asks at 2 s).
+const FORCE_OFF: Duration = Duration::from_secs(6);
 /// How often the inputs are read.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -113,10 +128,99 @@ async fn main(_spawner: Spawner) {
     // Between updates every frame row is a no-op; `Screen::update` keeps it so.
     panel.frame_mut().fill(epd::NOOP);
 
+    // The SD card: slot 0 on its own pads.
+    let sdhost = SdHostController::new(peripherals.SDHOST, SdConfig::default()).expect("SD host config");
+    let slot = sdhost.slot::<0>(SlotConfig::default()).expect("SD slot 0").with_clk(peripherals.GPIO24).with_cmd(peripherals.GPIO25)
+        .with_data0(peripherals.GPIO20)
+        .with_data1(peripherals.GPIO21)
+        .with_data2(peripherals.GPIO22)
+        .with_data3(peripherals.GPIO23);
+    let storage = mount_card(slot);
+
     let board = Mutex::new(Board { bus, expander });
     let events = Channel::new();
+    let power = Signal::new();
     let mut screen = Screen { shown: Mono::new(), next: Mono::new() };
-    join(input_loop(&board, &boot_key, &events), ui_loop(&mut screen, &mut panel, &board, &events)).await;
+    let ui = Ui::new(storage);
+    join(input_loop(&board, &boot_key, &events, &power), ui_loop(ui, &mut screen, &mut panel, &board, &events, &power)).await;
+}
+
+/// The card's storage, or why there's none (the library then says so).
+#[allow(clippy::large_enum_variant, reason = "one value for the whole run")]
+enum Card<'d> {
+    Mounted(storage::SdStorage<'d>),
+    Missing,
+}
+
+impl Storage for Card<'_> {
+    fn books(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, StorageError> {
+        match self {
+            Card::Mounted(s) => s.books(),
+            Card::Missing => NoCard.books(),
+        }
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        match self {
+            Card::Mounted(s) => s.size(path),
+            Card::Missing => NoCard.size(path),
+        }
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        match self {
+            Card::Mounted(s) => s.read_at(path, offset, buf),
+            Card::Missing => NoCard.read_at(path, offset, buf),
+        }
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        match self {
+            Card::Mounted(s) => s.write(path, data),
+            Card::Missing => NoCard.write(path, data),
+        }
+    }
+
+    fn close(&mut self) {
+        if let Card::Mounted(s) = self {
+            s.close();
+        }
+    }
+}
+
+/// Identifies the card, finds its FAT volume and mounts it.
+fn mount_card(slot: esp_hal::sdmmc::Slot<'_, 0, esp_hal::Blocking>) -> Card<'_> {
+    static BOUNCE: StaticCell<sd::Bounce> = StaticCell::new();
+    let bounce = BOUNCE.init(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
+    let started = Instant::now();
+    let mut card = match sd::Card::init(slot, bounce) {
+        Ok(card) => card,
+        Err(e) => {
+            log::warn!("sd: no card ({e:?})");
+            return Card::Missing;
+        }
+    };
+    let (start, sectors) = match disk::find_volume(&mut card) {
+        Ok(disk::Volume::Fat { start, sectors }) => (start, sectors),
+        Ok(other) => {
+            log::warn!("sd: {other:?} volume; Kinda reads FAT32");
+            return Card::Missing;
+        }
+        Err(e) => {
+            log::warn!("sd: reading the partition table failed ({e:?})");
+            return Card::Missing;
+        }
+    };
+    match storage::SdStorage::mount(disk::Disk::new(card, start, sectors)) {
+        Ok(s) => {
+            log::info!("sd: mounted in {} ms", started.elapsed().as_millis());
+            Card::Mounted(s)
+        }
+        Err(e) => {
+            log::warn!("sd: mount failed ({e:?})");
+            Card::Missing
+        }
+    }
 }
 
 /// The I²C bus and the expander, shared by the input poller and the panel's
@@ -128,6 +232,8 @@ struct Board {
 
 type Shared<T> = Mutex<NoopRawMutex, T>;
 type Events = Channel<NoopRawMutex, Event, 16>;
+/// Raised by the input loop when POWER is held: the UI loop saves, then cuts power.
+type PowerOff = Signal<NoopRawMutex, ()>;
 
 /// Logs every I²C address that answers, then the chip ids.
 fn i2c_scan(bus: &mut Bus, label: &str) {
@@ -239,11 +345,13 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
 }
 
 /// Polls every input each `POLL`, turns samples into gestures for the UI,
-/// and cuts power when POWER is held for 2 s.
-async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events) -> ! {
+/// and asks the UI loop to power off when POWER is held for 2 s.
+async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events, power: &PowerOff) -> ! {
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     let mut power_down_since: Option<Instant> = None;
+    // The UI loop was asked to power off during this hold.
+    let mut requested = false;
     loop {
         {
             let mut b = board.lock().await;
@@ -251,15 +359,22 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events
             inputs = read_inputs(bus, expander, boot_key, &inputs);
             if inputs.is_pressed(Key::Power) {
                 let since = *power_down_since.get_or_insert_with(Instant::now);
-                if since.elapsed() > Duration::from_secs(2) {
-                    log::info!("power off");
-                    Timer::after(Duration::from_millis(50)).await;
+                let held = since.elapsed();
+                if held > Duration::from_secs(2) && !requested {
+                    // The UI loop saves the reading position, then cuts power.
+                    log::info!("power off requested");
+                    power.signal(());
+                    requested = true;
+                } else if held > FORCE_OFF {
+                    // The UI loop didn't get there (stuck in a panel update or
+                    // a card wait): cut power anyway, unsaved.
+                    log::warn!("forced power off");
                     expander.power_off(bus).await;
-                    log::warn!("power switch did not cut power");
                     power_down_since = None;
                 }
             } else {
                 power_down_since = None;
+                requested = false;
             }
         }
         gestures.update(inputs, Instant::now().as_millis(), |event| {
@@ -274,8 +389,14 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events
 
 /// Draws the UI and shows it on the panel, then waits for events. Events
 /// that queue up during a panel update are all handled before the next draw.
-async fn ui_loop(screen: &mut Screen, panel: &mut Epd<'_>, board: &Shared<Board>, events: &Events) -> ! {
-    let mut ui = Ui::new();
+async fn ui_loop<S: Storage>(
+    mut ui: Ui<S>,
+    screen: &mut Screen,
+    panel: &mut Epd<'_>,
+    board: &Shared<Board>,
+    events: &Events,
+    power: &PowerOff,
+) -> ! {
     // The first update clears the panel; later ones change only what changed.
     let mut drive = Drive::Full;
     loop {
@@ -288,13 +409,30 @@ async fn ui_loop(screen: &mut Screen, panel: &mut Epd<'_>, board: &Shared<Board>
             if screen.update(panel, board, drive).await {
                 drive = Drive::Partial;
             }
+            ui.persist();
         }
         let shown = ui.screen();
-        ui.handle(events.receive().await);
+        // Power-off first: it mustn't wait behind queued events.
+        match select(power.wait(), events.receive()).await {
+            Either::Second(event) => ui.handle(event),
+            Either::First(()) => {
+                // Save the place and the stats, then cut power.
+                ui.sleep();
+                log::info!("power off");
+                Timer::after(Duration::from_millis(50)).await;
+                let mut b = board.lock().await;
+                let Board { bus, expander } = &mut *b;
+                expander.power_off(bus).await;
+                log::warn!("power switch did not cut power");
+                continue;
+            }
+        }
         // Events that queued during the update. Taps aim at what the user
         // sees, so once the screen has changed, later taps are dropped: they
         // would hit a screen that was never shown. Keys and swipes still count.
-        while let Ok(event) = events.try_receive() {
+        while !power.signaled()
+            && let Ok(event) = events.try_receive()
+        {
             let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
             if is_tap && ui.screen() != shown {
                 log::info!("dropped {event:?}: the screen changed");

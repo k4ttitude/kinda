@@ -8,20 +8,20 @@ use embedded_graphics::pixelcolor::Gray4;
 use crate::statusbar::{Battery, Date, ReaderState, Time, Weekday};
 
 /// A book as home and the library show it.
-pub struct Book {
-    pub title: &'static str,
-    pub author: &'static str,
+pub struct Book<'a> {
+    pub title: &'a str,
+    pub author: &'a str,
     /// Placeholder cover: background and text grays.
     pub cover: Gray4,
     pub cover_ink: Gray4,
 }
 
-const fn book(title: &'static str, author: &'static str, cover: u8, ink: u8) -> Book {
+const fn book(title: &'static str, author: &'static str, cover: u8, ink: u8) -> Book<'static> {
     Book { title, author, cover: Gray4::new(cover), cover_ink: Gray4::new(ink) }
 }
 
-pub const CURRENT: Book = book("Pride and Prejudice", "Jane Austen", 14, 0);
-pub const RECENT: [Book; 4] = [
+pub const CURRENT: Book<'static> = book("Pride and Prejudice", "Jane Austen", 14, 0);
+pub const RECENT: [Book<'static>; 4] = [
     book("Truyện Kiều", "Nguyễn Du", 10, 0),
     book("Moby-Dick", "Herman Melville", 2, 15),
     book("Frankenstein", "Mary Shelley", 1, 13),
