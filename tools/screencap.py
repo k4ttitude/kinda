@@ -50,6 +50,8 @@ def lock_camera(device: str) -> None:
 def grab(device: str) -> np.ndarray:
     lock_camera(device)
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    # The OBSBOT Meet SE offers 1920×1080 only as MJPG; YUYV tops out at 640×480.
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
     # The first frames come before exposure settles.
