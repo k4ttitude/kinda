@@ -2,10 +2,27 @@
 target = "riscv32imafc-unknown-none-elf"
 
 [target.riscv32imafc-unknown-none-elf]
-# 80 MHz flash, as dpReader runs this board: code and the built-in fonts
-# run from flash through the cache, and 40 MHz made a page draw 40% slower.
-runner = "espflash flash --chip esp32s31 --flash-freq 80mhz --monitor"
-rustflags = ["-C", "link-arg=-Tlinkall.x", "-C", "force-frame-pointers"]
+# Code and the built-in fonts run from flash through the cache, so flash speed
+# sets draw time. 80 MHz, as dpReader runs this board: 40 MHz made a page draw
+# 40% slower. QIO reads 4 bits per clock. espflash writes DIO by default, and
+# 1 MB read in 63.5 ms in DIO against 36.5 ms in QIO.
+runner = "espflash flash --chip esp32s31 --flash-freq 80mhz --flash-mode qio --monitor"
+# No frame pointers: a page draw is 26% faster without them. A panic still
+# prints its message and file:line, but espflash shows the stack dump undecoded
+# instead of a call chain. For one debugging build with call chains, run
+#   CARGO_TARGET_RISCV32IMAFC_UNKNOWN_NONE_ELF_RUSTFLAGS="-C force-frame-pointers" CARGO_TARGET_DIR=target/fp cargo run --release
+# (the separate target dir keeps the normal build from rebuilding afterwards).
+# That variable adds to the flags below rather than replacing them, so don't
+# repeat -Tlinkall.x in it (the link fails with "region 'RAM' already defined").
+#
+# Zba/Zbb/Zbs (address, bit and single-bit instructions): the S31 HP cores have
+# them per third-party S31 docs, not an Espressif datasheet. Three full runs
+# with them gave the same frame bytes as the plain build, and panel updates got
+# 10% faster.
+rustflags = [
+  "-C", "link-arg=-Tlinkall.x",
+  "-C", "target-feature=+zba,+zbb,+zbs",
+]
 
 [env]
 ESP_LOG = "info"
