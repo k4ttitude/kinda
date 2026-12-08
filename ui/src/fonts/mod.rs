@@ -13,7 +13,14 @@ pub mod raster;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 
 use rustybuzz::ttf_parser::{name::Table as NameTable, name_id, os2};
+use core::cell::OnceCell;
+
 use self_cell::self_cell;
+use skrifa::{
+    FontRef, MetadataProvider, OutlineGlyphCollection,
+    outline::{Engine, GlyphStyles, HintingInstance, HintingOptions, SmoothMode, Target},
+    prelude::{LocationRef, Size},
+};
 
 use self::raster::Synthetic;
 
@@ -221,32 +228,43 @@ impl FontData {
     }
 }
 
-type Shaper<'a> = rustybuzz::Face<'a>;
+/// A font parsed twice: `rustybuzz` shapes, `skrifa` reads outlines (and
+/// hints them). Both only borrow the bytes.
+pub struct Parsed<'a> {
+    shaper: rustybuzz::Face<'a>,
+    outlines: OutlineGlyphCollection<'a>,
+}
 
 self_cell!(
     struct Cell {
         owner: FontData,
         #[covariant]
-        dependent: Shaper,
+        dependent: Parsed,
     }
 );
 
-/// A loaded font: its bytes and the face parsed from them.
-pub struct Font(Cell);
+/// A loaded font: its bytes and the faces parsed from them.
+pub struct Font {
+    cell: Cell,
+    /// The auto-hinter's per-font analysis (which glyphs are Latin, Greek,
+    /// ...), shared by every size; made on first use.
+    styles: OnceCell<GlyphStyles>,
+}
 
 impl Font {
     /// Parses `data`. A font needs a space glyph: shaping draws soft hyphens
     /// and zero-width spaces with it, and without one drops them, which
     /// layout can't handle.
     pub fn new(data: FontData) -> Result<Self, FontError> {
-        Cell::try_new(data, |d| {
-            let face = rustybuzz::Face::from_slice(d.bytes(), 0).ok_or(FontError::Invalid)?;
-            if face.glyph_index(' ').is_none() {
+        let cell = Cell::try_new(data, |d| {
+            let shaper = rustybuzz::Face::from_slice(d.bytes(), 0).ok_or(FontError::Invalid)?;
+            if shaper.glyph_index(' ').is_none() {
                 return Err(FontError::Invalid);
             }
-            Ok(face)
-        })
-        .map(Font)
+            let outlines = FontRef::new(d.bytes()).map_err(|_| FontError::Invalid)?.outline_glyphs();
+            Ok(Parsed { shaper, outlines })
+        })?;
+        Ok(Font { cell, styles: OnceCell::new() })
     }
 
     /// Loads the face at `source`, if it fits in `budget` bytes of heap.
@@ -263,12 +281,26 @@ impl Font {
     }
 
     pub fn face(&self) -> &rustybuzz::Face<'_> {
-        self.0.borrow_dependent()
+        &self.cell.borrow_dependent().shaper
+    }
+
+    pub fn outlines(&self) -> &OutlineGlyphCollection<'_> {
+        &self.cell.borrow_dependent().outlines
+    }
+
+    /// A hinter for this font at `size` px, `light` (vertical only) or full
+    /// (both axes). Always FreeType's auto-hinter, as CrossPoint and dpReader
+    /// force it: a font's own TrueType hints target Windows screens.
+    pub fn hinter(&self, size: u16, light: bool) -> Option<HintingInstance> {
+        let styles = self.styles.get_or_init(|| GlyphStyles::new(self.outlines())).clone();
+        let mode = if light { SmoothMode::Light } else { SmoothMode::Normal };
+        let options = HintingOptions { engine: Engine::Auto(Some(styles)), target: Target::from(mode) };
+        HintingInstance::new(self.outlines(), Size::new(f32::from(size)), LocationRef::default(), options).ok()
     }
 
     /// The heap bytes the file takes (0 for a built-in font).
     pub fn heap_bytes(&self) -> usize {
-        match self.0.borrow_owner() {
+        match self.cell.borrow_owner() {
             FontData::Static(_) => 0,
             FontData::Owned(b) => b.len(),
         }

@@ -12,7 +12,9 @@
 //! keeps its data in `DIR/.kinda/` as on the card.
 //!
 //! `kinda-sim [--sd DIR] --shots OUT` runs without a window and writes a PGM
-//! image of each screen in a fixed walk to OUT, for checking layouts.
+//! image of each screen in a fixed walk to OUT, for checking layouts. The
+//! walk runs on a copy of the card without Kinda's saved state, so every run
+//! starts from the defaults and the card itself isn't changed.
 
 mod framebuffer;
 mod keymap;
@@ -61,7 +63,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&sd)?;
     println!("SD card folder: {}", sd.display());
     if let Some(dir) = shots_dir {
-        return shots(&dir, DirStorage::new(sd));
+        let card = std::env::temp_dir().join("kinda-sim-shots-sd");
+        if card.exists() {
+            std::fs::remove_dir_all(&card)?;
+        }
+        copy_card(&sd, &card)?;
+        return shots(&dir, DirStorage::new(card));
     }
 
     let sdl = sdl2::init()?;
@@ -181,6 +188,28 @@ fn default_sd() -> PathBuf {
 
 /// Walks the screens without a window and writes each as a PGM image. The
 /// reader steps open the most recent book, or the library's first.
+/// Copies the card folder `from` to `to`, leaving out Kinda's saved state
+/// (`.kinda/` except its fonts).
+fn copy_card(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (name, path) = (entry.file_name(), entry.path());
+        let target = to.join(&name);
+        if name == ".kinda" {
+            let fonts = path.join("fonts");
+            if fonts.is_dir() {
+                copy_card(&fonts, &target.join("fonts"))?;
+            }
+        } else if entry.file_type()?.is_dir() {
+            copy_card(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
 fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
     let tap = |x, y| Event::Tap(Point::new(x, y));
@@ -236,13 +265,26 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("typography", Some(tap(300, 2 + 48 + 96 + 48))),
         ("typography-2", Some(Event::Key(Key::Next))),
         ("typography-1", Some(Event::Key(Key::Prev))),
-        ("fonts", Some(tap(300, 2 + 48 + 96 + 274 + 48))),
+        ("fonts", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 48))),
         ("fonts-picked", Some(tap(300, 2 + 48 + 96 + 4 * 120 + 60))),
-        ("size", Some(tap(300, 2 + 48 + 96 + 274 + 96 + 48))),
+        ("size", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 96 + 48))),
         ("size-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("size-plus-2", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("size-minus", Some(tap(140, 2 + 48 + 96 + 274 + 48 + 48))),
         ("typography-after-size", Some(tap(40, 90))),
+        ("line-spacing", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 2 * 96 + 48))),
+        ("line-spacing-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("typography-after-line-spacing", Some(tap(40, 90))),
+        ("darkness", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
+        ("darkness-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("typography-after-darkness", Some(tap(40, 90))),
+        ("typography-2-again", Some(Event::Key(Key::Next))),
+        ("left-margin", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
+        ("left-margin-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("layout-after-margin", Some(tap(40, 90))),
+        ("typography-3", Some(Event::Key(Key::Next))),
+        ("hinting-light", Some(tap(466, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
+        ("hinting-full", Some(tap(600, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
         ("home-after-typography", Some(Event::Key(Key::Home))),
         ("library-restyled", Some(tap(300, 820))),
         ("library-restyled-2", Some(Event::Key(Key::Next))),

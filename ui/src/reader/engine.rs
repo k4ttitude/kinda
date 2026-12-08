@@ -20,12 +20,14 @@ use core::cell::{Cell, RefCell};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
+use serde::{Deserialize, Serialize};
+use skrifa::outline::HintingInstance;
 
 use super::doc::Face;
 use crate::{
     fonts::{
         self, Family, Font, FontError,
-        raster::{self, Rasterizer, Synthetic},
+        raster::{self, Job, Rasterizer, Synthetic},
     },
     glyphcache::{self, Bitmap, FontId, GlyphCache, GlyphKey},
     storage::Storage,
@@ -116,52 +118,84 @@ const WORD_OVERHEAD: usize = 112;
 /// text without spaces would otherwise fill the cache with one entry.
 const MAX_CACHED_WORD: usize = 48;
 
-/// Coverage at or above this (of 255) inks a pixel when drawing black and
-/// white, the same cut the baked M2 fonts used for thin serifs.
-const THRESHOLD: u8 = 96;
-
-/// Anti-aliased text uses four tones, as CrossPoint does on this panel:
-/// paper, a mid gray (40% of the way from black to paper), a dark gray (22%)
-/// and black. Edges stay dark and strokes keep their weight; spreading the
-/// coverage over 16 even grays made text look faint on the glass. Coverage
-/// below `TONES[0]` is paper, at or above `TONES[2]` black.
-const TONES: [u8; 3] = [64, 128, 192];
-/// The lumas of those tones (the panel maps lumas to its own levels).
-const MID: u8 = 6;
-const DARK: u8 = 3;
+/// Coverage at or above this (of 255) inks a pixel
+/// when drawing black and white, the same cut the baked M2 fonts used for
+/// thin serifs.
+const THRESHOLD: f32 = 96.0;
 
 /// Characters shaping draws as an invisible space (default ignorables):
 /// they get `NONE` so drawing skips them.
 const IGNORABLE: [char; 7] = ['\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{34F}'];
 
-/// Luma for each coverage value: anti-aliased (255 is ink, 0 paper) or
-/// thresholded to black and white.
-const fn luma_table(gray: bool) -> [u8; 256] {
-    let mut t = [15u8; 256];
-    let mut c = 0;
-    while c < 256 {
-        t[c] = if gray {
-            if c >= TONES[2] as usize {
-                0
-            } else if c >= TONES[1] as usize {
-                DARK
-            } else if c >= TONES[0] as usize {
-                MID
-            } else {
-                15
-            }
-        } else if c >= THRESHOLD as usize {
-            0
-        } else {
-            15
-        };
-        c += 1;
-    }
-    t
+/// How glyph outlines are hinted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hinting {
+    /// The default until the glyph cache (exercise 4) exists: without it,
+    /// every draw hints every glyph again, about 1.7 ms each on the device,
+    /// which makes a page draw 1.3 s against 0.37 s unhinted.
+    #[default]
+    Off,
+    /// Vertical only: heights and horizontal stems snap (dpReader). Costs
+    /// less than `Full`, and `Full` moves stems sideways without the pen
+    /// following, so letter gaps vary by up to a pixel.
+    Light,
+    /// Both axes: vertical stems snap too (CrossPoint's runtime fonts).
+    Full,
 }
 
-static GRAY: [u8; 256] = luma_table(true);
-static MONO: [u8; 256] = luma_table(false);
+/// How text turns into ink: the typography panel's text darkness, weight
+/// and hinting. Edges use all 16 grays (dpReader's way, which I preferred on
+/// the panel to CrossPoint's 4 tones on 2026-12-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Render {
+    /// 0 to 100 (%). Coverage `c` becomes ink `1 - (1 - c)^k`, with `k`
+    /// from 1 (0%, coverage as is) to 3 (100%): edges darken, solid stems and
+    /// paper stay. 50% is dpReader's "text contrast" curve.
+    pub darkness: u8,
+    /// Stroke weight change in 1/16 px (`WEIGHTS`).
+    pub weight16: i8,
+    pub hinting: Hinting,
+}
+
+impl Default for Render {
+    fn default() -> Self {
+        Self { darkness: 50, weight16: 0, hinting: Hinting::Off }
+    }
+}
+
+/// The text darkness range, in %.
+pub const DARKNESS: core::ops::RangeInclusive<u8> = 0..=100;
+/// The weight range, in 1/16 px: from 1 px thinner to 2 px heavier.
+pub const WEIGHTS: core::ops::RangeInclusive<i8> = -16..=32;
+
+impl Render {
+    /// Clamped to the ranges.
+    pub fn clamped(self) -> Self {
+        Self {
+            darkness: self.darkness.clamp(*DARKNESS.start(), *DARKNESS.end()),
+            weight16: self.weight16.clamp(*WEIGHTS.start(), *WEIGHTS.end()),
+            ..self
+        }
+    }
+}
+
+/// Luma for each coverage value: anti-aliased (255 is ink, 0 paper) after
+/// the darkness curve, or thresholded to black and white. Darkness only
+/// changes grays, so black-and-white text (and the fast previews) keeps its
+/// weight.
+fn luma_table(gray: bool, render: Render) -> [u8; 256] {
+    let k = 1.0 + f32::from(render.darkness.min(100)) / 50.0;
+    core::array::from_fn(|c| {
+        let ink = 1.0 - libm::powf(1.0 - c as f32 / 255.0, k);
+        if !gray {
+            if c as f32 >= THRESHOLD { 0 } else { 15 }
+        } else {
+            // The panel maps this luma (paper share) to its measured level.
+            libm::roundf(15.0 * (1.0 - ink)) as u8
+        }
+    })
+}
 
 /// One of the four faces: a loaded font, or another face drawn instead.
 struct Slot {
@@ -352,8 +386,16 @@ pub struct FontEngine {
     plans: RefCell<Vec<(usize, Script, ShapePlan)>>,
     words: RefCell<Words>,
     band: RefCell<Band>,
-    /// Draw gray edges (16 grays) or threshold to black and white.
+    /// Draw gray edges or threshold to black and white.
     gray: Cell<bool>,
+    render: Cell<Render>,
+    /// `luma_table` for black and white, then gray, under `render`.
+    lumas: RefCell<[[u8; 256]; 2]>,
+    /// Hinters by (font, px), for `render.hinting`. Making one costs more
+    /// than a glyph, so they're kept; a few sizes at most are in use.
+    /// `None` remembers a font the hinter refused, so it isn't retried per
+    /// glyph.
+    hinters: RefCell<Vec<(usize, u16, Option<HintingInstance>)>>,
     /// Glyphs rasterized so far, for the benchmark.
     rasterized: Cell<u32>,
 }
@@ -406,6 +448,9 @@ impl FontEngine {
             words: RefCell::new(Words::default()),
             band: RefCell::new(Band::default()),
             gray: Cell::new(true),
+            render: Cell::new(Render::default()),
+            lumas: RefCell::new([luma_table(false, Render::default()), luma_table(true, Render::default())]),
+            hinters: RefCell::new(Vec::new()),
             rasterized: Cell::new(0),
         })
     }
@@ -429,6 +474,49 @@ impl FontEngine {
     /// Whether it draws anti-aliased.
     pub fn gray(&self) -> bool {
         self.gray.get()
+    }
+
+    /// Draws with `render`. Darkness applies at once; a hinting or weight
+    /// change drops the glyphs made under the old one.
+    pub fn set_render(&self, render: Render) {
+        let render = render.clamped();
+        let old = self.render.replace(render);
+        if old == render {
+            return;
+        }
+        *self.lumas.borrow_mut() = [luma_table(false, render), luma_table(true, render)];
+        if old.hinting != render.hinting {
+            self.hinters.borrow_mut().clear();
+        }
+        if (old.hinting, old.weight16) != (render.hinting, render.weight16) {
+            *self.cache.borrow_mut() = glyphcache::IMPLEMENTED.then(|| GlyphCache::new(CACHE_BUDGET));
+        }
+    }
+
+    pub fn render(&self) -> Render {
+        self.render.get()
+    }
+
+    /// Makes sure `hinters` has one for `font` at `px`, if hinting is on.
+    /// Returns its index, or `None` to draw unhinted.
+    fn hinter(&self, font: usize, px: u16) -> Option<usize> {
+        let light = match self.render.get().hinting {
+            Hinting::Off => return None,
+            Hinting::Light => true,
+            Hinting::Full => false,
+        };
+        let mut hinters = self.hinters.borrow_mut();
+        if let Some(i) = hinters.iter().position(|(f, p, _)| (*f, *p) == (font, px)) {
+            return hinters[i].2.is_some().then_some(i);
+        }
+        let hinter = self.fonts[font].hinter(px, light);
+        // Body and heading sizes of a few faces; more means old sizes.
+        if hinters.len() >= 16 {
+            hinters.clear();
+        }
+        let ok = hinter.is_some();
+        hinters.push((font, px, hinter));
+        ok.then_some(hinters.len() - 1)
     }
 
     /// Glyphs rasterized since the engine was made.
@@ -569,18 +657,23 @@ impl TextEngine for FontEngine {
         let mut band = self.band.borrow_mut();
         // A glyph on another line closes the open one first.
         if band.baseline.is_some_and(|b| b != y) {
-            band.flush(self.luma(), target)?;
+            band.flush(&self.lumas.borrow()[usize::from(self.gray.get())], target)?;
         }
         if band.baseline.is_none() {
             band.open(y, px, target.bounding_box().size.width as usize);
         }
         let x = (x16 + i32::from(glyph.x_offset16) + 8).div_euclid(16);
         let dy = -(i32::from(glyph.y_offset16) + 8).div_euclid(16);
-        let (face, slot) = self.font(style.face);
+        let slot = &self.slots[style.face.index()];
         let key = GlyphKey { font: slot.id(), glyph: glyph.id, size: px as u16 };
+        let weight16 = self.render.get().weight16;
         let rasterize = |k: GlyphKey| {
             self.rasterized.set(self.rasterized.get() + 1);
-            self.raster.borrow_mut().rasterize(face, k.glyph, k.size, slot.synthetic)
+            let at = self.hinter(slot.font, k.size);
+            let hinters = self.hinters.borrow();
+            let snap_x = self.render.get().hinting == Hinting::Full;
+            let job = Job { glyph: k.glyph, size: k.size, hint: at.and_then(|i| hinters[i].2.as_ref()), snap_x, synthetic: slot.synthetic, weight16 };
+            self.raster.borrow_mut().rasterize(self.fonts[slot.font].outlines(), &job)
         };
         match self.cache.borrow_mut().as_mut() {
             Some(cache) => band.add(&cache.get(key, rasterize), x, dy),
@@ -590,7 +683,7 @@ impl TextEngine for FontEngine {
     }
 
     fn flush<D: DrawTarget<Color = Gray4>>(&self, target: &mut D) -> Result<(), D::Error> {
-        self.band.borrow_mut().flush(self.luma(), target)
+        self.band.borrow_mut().flush(&self.lumas.borrow()[usize::from(self.gray.get())], target)
     }
 }
 
@@ -650,10 +743,6 @@ impl FontEngine {
             out.push(glyph);
         }
         self.buffer.set(Some(shaped.clear()));
-    }
-
-    fn luma(&self) -> &'static [u8; 256] {
-        if self.gray.get() { &GRAY } else { &MONO }
     }
 }
 
@@ -755,19 +844,41 @@ mod tests {
     }
 
     #[test]
-    fn text_uses_four_tones() {
-        let tones = |c: u8| (GRAY[usize::from(c)], MONO[usize::from(c)]);
-        assert_eq!(tones(0), (15, 15));
-        assert_eq!(tones(63), (15, 15));
-        assert_eq!(tones(64), (MID, 15));
-        assert_eq!(tones(96), (MID, 0));
-        assert_eq!(tones(128), (DARK, 0));
-        assert_eq!(tones(192), (0, 0));
-        assert_eq!(tones(255), (0, 0));
-        let mut used: Vec<u8> = GRAY.to_vec();
-        used.sort_unstable();
+    fn darkness_darkens_edges_but_keeps_ends() {
+        let table = |darkness| luma_table(true, Render { darkness, ..Render::default() });
+        let (light, mid, dark) = (table(0), table(50), table(100));
+        assert_eq!(light[128], 7, "linear at 0%");
+        for t in [&light, &mid, &dark] {
+            assert_eq!((t[0], t[255]), (15, 0));
+            assert!(t.windows(2).all(|w| w[0] >= w[1]), "more coverage is never lighter");
+        }
+        assert!((1..255).all(|c| light[c] >= mid[c] && mid[c] >= dark[c]));
+        assert!(dark[64] < light[64]);
+        // Black and white keeps its cut whatever the darkness.
+        assert_eq!(luma_table(false, Render { darkness: 0, ..Render::default() }), luma_table(false, Render { darkness: 100, ..Render::default() }));
+        // All 16 lumas show up in a 16-gray table.
+        let mut used = light.to_vec();
         used.dedup();
-        assert_eq!(used, [0, DARK, MID, 15]);
+        assert_eq!(used.len(), 16);
+    }
+
+    #[test]
+    fn render_changes_apply() {
+        let e = FontEngine::builtin();
+        let s = style(Face::Regular, 32);
+        let ink = |e: &FontEngine| draw(e, s, "o", 10).0.iter().map(|&(_, l)| 15 - u32::from(l)).sum::<u32>();
+        let base = ink(&e);
+        e.set_render(Render { darkness: 100, ..e.render() });
+        let darker = ink(&e);
+        e.set_render(Render { weight16: 16, ..e.render() });
+        let heavier = ink(&e);
+        assert!(base < darker && darker < heavier, "{base} {darker} {heavier}");
+        for hinting in [Hinting::Off, Hinting::Light, Hinting::Full] {
+            e.set_render(Render { hinting, ..e.render() });
+            assert!(ink(&e) > 0);
+        }
+        e.set_render(Render { darkness: 250, weight16: 100, ..e.render() });
+        assert_eq!((e.render().darkness, e.render().weight16), (100, 32), "clamped");
     }
 
     #[test]

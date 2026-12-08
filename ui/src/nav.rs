@@ -14,8 +14,8 @@ use crate::{
     input::{Event, Swipe},
     reader::{
         OpenError, Position, Reader,
-        engine::{self, FontEngine},
-        layout::Settings,
+        engine::{self, FontEngine, Hinting, Render},
+        layout::{self, Settings, Side},
         progress,
     },
     ruled,
@@ -35,12 +35,13 @@ pub enum Screen {
     ReaderDefaults,
     /// Status bar settings with the exercise 1 preview; two pages.
     StatusBar { page: u8 },
-    /// The typography panel with its preview; two pages (`09-typography`).
+    /// The typography panel with its preview; three pages: Text, Layout and
+    /// Features (`09-typography`, rearranged).
     Typography { page: u8 },
     /// Pick the reader's font family, `FONT_ROWS` a page.
     Fonts { page: u16 },
-    /// The body size, stepped with - and + (`09-typography-size`).
-    Size,
+    /// A typography value stepped with - and + (`09-typography-size`).
+    Step(Stepped),
     /// The open book.
     Reader,
     /// The reader menu over the page (`07-reader-menu.html`).
@@ -58,6 +59,25 @@ pub enum Screen {
     Notice,
     /// A screen that a later milestone builds.
     Stub(Stub),
+}
+
+/// The typography values a stepper screen sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stepped {
+    /// The body size in px.
+    Size,
+    /// The line height, in % of the size.
+    LineSpacing,
+    /// One page margin in px.
+    Margin(Side),
+    /// Space between paragraphs, in 1/16 line.
+    ParagraphSpacing,
+    /// First-line indent, in tenths of an em.
+    Indent,
+    /// Text darkness in %.
+    Darkness,
+    /// Text weight in 1/16 px.
+    Weight,
 }
 
 /// What the go-to dialog picks.
@@ -91,7 +111,8 @@ impl Screen {
     /// How many pages the screen has.
     pub const fn pages(self) -> u8 {
         match self {
-            Screen::Home { .. } | Screen::StatusBar { .. } | Screen::Typography { .. } => 2,
+            Screen::Home { .. } | Screen::StatusBar { .. } => 2,
+            Screen::Typography { .. } => 3,
             _ => 1,
         }
     }
@@ -139,8 +160,12 @@ pub enum Action {
     TocEntry(u16),
     /// Font list: use the family at this index.
     PickFont(u16),
-    /// Size: change the body size by this many px.
-    SizeStep(i8),
+    /// A stepper: change its value by this many of its units.
+    Step(Stepped, i8),
+    /// Typography: justify the text (true) or align it left.
+    SetJustify(bool),
+    /// Typography: how glyphs are hinted.
+    SetHinting(Hinting),
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
@@ -167,6 +192,53 @@ impl Refresh {
             _ => Refresh::Screen,
         }
     }
+}
+
+fn clamp<T: Ord + Copy>(v: T, range: &core::ops::RangeInclusive<T>) -> T {
+    v.clamp(*range.start(), *range.end())
+}
+
+/// The typography settings saved in `state`, the design's where unset. Each
+/// value is clamped to its range and snapped to its stepper's grid, so a
+/// hand-edited file still steps cleanly.
+fn restored(state: &progress::State) -> Settings {
+    let mut s = Settings::default();
+    if let Some(size) = state.size {
+        s.size = clamp(size, &engine::SIZES);
+    }
+    if let Some(lh) = state.line_height {
+        s.line_height = clamp((lh + 5) / 10 * 10, &layout::LINE_HEIGHTS);
+    }
+    if let Some(justify) = state.justify {
+        s.justify = justify;
+    }
+    if let Some(margins) = state.margins {
+        for (side, px) in Side::ALL.into_iter().zip(margins) {
+            s.margins.set(side, px);
+        }
+    }
+    if let Some(space) = state.paragraph_space {
+        s.paragraph_space = clamp(space, &layout::PARAGRAPH_SPACES);
+    }
+    if let Some(indent) = state.indent {
+        s.indent = layout::sixteenths(clamp(layout::tenths(indent), &layout::INDENT_TENTHS));
+    }
+    s
+}
+
+/// Writes `settings` and `render` into `state`, but only what differs from
+/// the defaults: a value left at its default follows a later firmware's
+/// default instead of being pinned.
+fn save_settings(state: &mut progress::State, settings: &Settings, render: Render) {
+    let d = Settings::default();
+    let differs = |a, b| (a != b).then_some(a);
+    state.size = differs(settings.size, d.size);
+    state.line_height = differs(settings.line_height, d.line_height);
+    state.justify = (settings.justify != d.justify).then_some(settings.justify);
+    state.margins = (settings.margins != d.margins).then(|| Side::ALL.map(|side| settings.margins.get(side)));
+    state.paragraph_space = (settings.paragraph_space != d.paragraph_space).then_some(settings.paragraph_space);
+    state.indent = (settings.indent != d.indent).then_some(settings.indent);
+    state.render = (render != Render::default()).then_some(render);
 }
 
 /// A family's files on the card in `Face` order, for the state.
@@ -208,8 +280,11 @@ pub struct Ui<S: Storage> {
     /// The font or size changed: the open book is laid out again when its
     /// page next shows, not on every step of the size.
     restyle: bool,
-    /// The size changed since it was saved; saved on leaving the size screen.
-    size_unsaved: bool,
+    /// How text turns into ink (darkness, weight, hinting, grays).
+    render: Render,
+    /// The size or `render` changed since they were saved; saved on leaving
+    /// the screen that steps them.
+    typography_unsaved: bool,
     reader: Option<Reader>,
     /// The books on the card, read when the library first opens.
     library: Option<Result<Vec<String>, StorageError>>,
@@ -241,7 +316,8 @@ impl<S: Storage> Ui<S> {
             gray_text: true,
             families: Vec::new(),
             restyle: false,
-            size_unsaved: false,
+            render: Render::default(),
+            typography_unsaved: false,
             reader: None,
             library: None,
             recent: Vec::new(),
@@ -253,8 +329,9 @@ impl<S: Storage> Ui<S> {
             session: false,
         };
         let state = progress::load_state(&mut ui.storage);
-        if let Some(size) = state.size {
-            ui.settings.size = size.clamp(*engine::SIZES.start(), *engine::SIZES.end());
+        ui.settings = restored(&state);
+        if let Some(render) = state.render {
+            ui.render = render.clamped();
         }
         ui.load_stats();
         ui.recent_from(state);
@@ -289,23 +366,64 @@ impl<S: Storage> Ui<S> {
     pub fn persist(&mut self) {
         let reading = self.screen() == Screen::Reader;
         self.save(!reading);
-        // Each step of the size would cost a card write: save once it's left.
-        if self.screen() != Screen::Size {
-            self.save_size();
+        // Each step would cost a card write: save once the stepper is left.
+        if !matches!(self.screen(), Screen::Step(_)) {
+            self.save_typography();
         }
     }
 
     /// Saves everything now, before power-off.
     pub fn flush(&mut self) {
         self.save(true);
-        self.save_size();
+        self.save_typography();
     }
 
-    fn save_size(&mut self) {
-        if self.size_unsaved {
-            let size = self.settings.size;
+    fn save_typography(&mut self) {
+        if self.typography_unsaved {
+            let (settings, render) = (self.settings, self.render);
             // A failed read or write tries again at the next save.
-            self.size_unsaved = progress::update_state(&mut self.storage, |state| state.size = Some(size)).is_err();
+            self.typography_unsaved = progress::update_state(&mut self.storage, |state| save_settings(state, &settings, render))
+            .is_err();
+        }
+    }
+
+    /// A stepper's - or +: changes `which` by `delta` of its units, within
+    /// its range. Darkness and weight change how text inks; the others lay
+    /// the book out again when its page next shows.
+    fn step(&mut self, which: Stepped, delta: i8) {
+        let d = i32::from(delta);
+        let mut s = self.settings;
+        match which {
+            Stepped::Darkness => return self.set_render(Render { darkness: self.render.darkness.saturating_add_signed(delta), ..self.render }),
+            Stepped::Weight => return self.set_render(Render { weight16: self.render.weight16.saturating_add(delta), ..self.render }),
+            Stepped::Size => s.size = clamp(s.size.saturating_add_signed(d), &engine::SIZES),
+            Stepped::LineSpacing => s.line_height = clamp(s.line_height.saturating_add_signed(d), &layout::LINE_HEIGHTS),
+            Stepped::Margin(side) => s.margins.set(side, s.margins.get(side).saturating_add_signed(d)),
+            Stepped::ParagraphSpacing => s.paragraph_space = clamp(s.paragraph_space.saturating_add_signed(i16::from(delta)), &layout::PARAGRAPH_SPACES),
+            Stepped::Indent => s.indent = layout::sixteenths(clamp(layout::tenths(s.indent) + i16::from(delta), &layout::INDENT_TENTHS)),
+        }
+        if s != self.settings {
+            self.settings = s;
+            self.typography_unsaved = true;
+            self.restyle = true;
+            // Steps change only black and white: the stepper's preview draws
+            // black and white with a fast update (design rule 1).
+            self.mark(Refresh::Partial);
+        }
+    }
+
+    /// Uses `render` for the reader's text, from now on and after restarts.
+    fn set_render(&mut self, render: Render) {
+        let render = render.clamped();
+        if render != self.render {
+            self.render = render;
+            self.typography_unsaved = true;
+            if let Some(engine) = &self.engine {
+                engine.set_render(render);
+            }
+            // Grays change: the trimmed GC16, not the fast black-and-white
+            // update a size step gets, so the preview shows them.
+            self.mark(Refresh::Screen);
         }
     }
 
@@ -377,6 +495,7 @@ impl<S: Storage> Ui<S> {
         }
         let engine = self.load_engine().unwrap_or_else(FontEngine::builtin);
         engine.set_gray(self.gray_text);
+        engine.set_render(self.render);
         let engine = Rc::new(engine);
         self.engine = Some(engine.clone());
         engine
@@ -545,17 +664,18 @@ impl<S: Storage> Ui<S> {
                     }
                 }
             }
-            Action::SizeStep(delta) => {
-                let size = self.settings.size.saturating_add_signed(i32::from(delta)).clamp(*engine::SIZES.start(), *engine::SIZES.end());
-                if size != self.settings.size {
-                    self.settings.size = size;
-                    self.size_unsaved = true;
+            Action::Step(which, delta) => self.step(which, delta),
+            Action::SetJustify(justify) => {
+                if justify != self.settings.justify {
+                    self.settings.justify = justify;
+                    self.typography_unsaved = true;
                     self.restyle = true;
-                    // A tap changes only black and white: the preview here
-                    // draws black and white (design rule 1).
-                    self.mark(Refresh::Partial);
+                    // The panel's preview is gray: a gray update. One tap,
+                    // so it's saved at the next `persist`.
+                    self.mark(Refresh::Screen);
                 }
             }
+            Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
                     let result = reader.go_to_toc(&mut self.storage, usize::from(i));
@@ -588,6 +708,7 @@ impl<S: Storage> Ui<S> {
         }
         let builtin = Rc::new(FontEngine::builtin());
         builtin.set_gray(self.gray_text);
+        builtin.set_render(self.render);
         if let Some(reader) = &mut self.reader {
             reader.set_engine(builtin.clone());
         }
@@ -595,6 +716,7 @@ impl<S: Storage> Ui<S> {
         match FontEngine::load(&mut self.storage, family) {
             Ok(engine) => {
                 engine.set_gray(self.gray_text);
+                engine.set_render(self.render);
                 self.engine = Some(Rc::new(engine));
                 self.restyle = true;
                 let (name, files) = (family.name.clone(), card_files(family));
@@ -609,6 +731,7 @@ impl<S: Storage> Ui<S> {
                 // book's layout still holds.
                 let engine = Rc::new(FontEngine::load(&mut self.storage, &old).unwrap_or_else(|_| FontEngine::builtin()));
                 engine.set_gray(self.gray_text);
+                engine.set_render(self.render);
                 if let Some(reader) = &mut self.reader {
                     reader.set_engine(engine.clone());
                 }
@@ -696,7 +819,7 @@ impl<S: Storage> Ui<S> {
             self.library = Some(self.storage.books());
         }
         let screen = match screen {
-            Screen::Typography { .. } | Screen::Size => {
+            Screen::Typography { .. } | Screen::Step(_) => {
                 self.engine();
                 screen
             }
@@ -987,10 +1110,10 @@ mod tests {
         let pages = ui.reader().unwrap().page_in_chapter().1;
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Size));
+        ui.act(Action::Open(Screen::Step(Stepped::Size)));
         rendered(&mut ui);
         for _ in 0..8 {
-            ui.act(Action::SizeStep(1));
+            ui.act(Action::Step(Stepped::Size, 1));
         }
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
         assert_eq!(ui.settings.size, 40);
@@ -1005,12 +1128,235 @@ mod tests {
         assert!(ui.reader().unwrap().page_in_chapter().1 > pages, "laid out at 40 px");
         // The size stays within 24 to 64 px.
         for _ in 0..40 {
-            ui.act(Action::SizeStep(1));
+            ui.act(Action::Step(Stepped::Size, 1));
         }
         assert_eq!(ui.settings.size, 64);
         // And comes back at the next start.
         let storage = core::mem::take(&mut ui.storage);
         assert_eq!(Ui::new(storage).settings.size, 40);
+    }
+
+    #[test]
+    fn line_spacing_steps_lays_out_on_leaving_and_is_saved() {
+        let mut ui = reading();
+        let pages = ui.reader().unwrap().page_in_chapter().1;
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Step(Stepped::LineSpacing)));
+        rendered(&mut ui);
+        for _ in 0..3 {
+            ui.act(Action::Step(Stepped::LineSpacing, 10));
+        }
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial), "black and white, like the size");
+        assert_eq!(ui.settings.line_height, 180);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).line_height, None, "not saved while stepping");
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).line_height, Some(180));
+        ui.act(Action::Back); // the menu over the page
+        rendered(&mut ui);
+        assert!(ui.reader().unwrap().page_in_chapter().1 > pages, "laid out with taller lines");
+        // It stays within 1.2 to 2.
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::LineSpacing, -10));
+        }
+        assert_eq!(ui.settings.line_height, 120);
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).settings.line_height, 180, "restored at the next start");
+    }
+
+    #[test]
+    fn alignment_is_set_saved_and_lays_out_again() {
+        let mut ui = reading();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        rendered(&mut ui);
+        // The Left button: row 4 of page 1, under the preview and the heading.
+        tap(&mut ui, 466, 2 + 48 + 96 + 274 + 64 + 3 * 96 + 48);
+        assert!(!ui.settings.justify);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert!(ui.restyle, "the book is laid out again when it shows");
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).justify, Some(false));
+        let storage = core::mem::take(&mut ui.storage);
+        assert!(!Ui::new(storage).settings.justify, "restored at the next start");
+    }
+
+    #[test]
+    fn margins_step_within_their_ranges_and_are_saved() {
+        let mut ui = reading();
+        let area = ui.reader().unwrap().area();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        rendered(&mut ui);
+        // The Left margin row: row 5 of the Layout page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48);
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(Side::Left)));
+        rendered(&mut ui);
+        for _ in 0..5 {
+            ui.act(Action::Step(Stepped::Margin(Side::Left), 4));
+        }
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert_eq!(ui.settings.margins.left, 60);
+        for _ in 0..40 {
+            ui.act(Action::Step(Stepped::Margin(Side::Top), -4));
+        }
+        assert_eq!(ui.settings.margins.top, 48, "the status bar keeps its room");
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).margins, Some([48, 56, 60, 40]));
+        ui.act(Action::Back); // the menu over the page
+        rendered(&mut ui);
+        let moved = ui.reader().unwrap().area();
+        assert_eq!((moved.top_left.x, moved.size.width), (area.top_left.x + 20, area.size.width - 20), "laid out in the new area");
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).settings.margins.left, 60, "restored at the next start");
+    }
+
+    #[test]
+    fn paragraph_spacing_steps_by_quarter_lines_and_is_saved() {
+        let mut ui = reading();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        rendered(&mut ui);
+        // The first row of the Layout page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 48);
+        assert_eq!(ui.screen(), Screen::Step(Stepped::ParagraphSpacing));
+        rendered(&mut ui);
+        ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
+        ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert_eq!(ui.settings.paragraph_space, 8, "half a line");
+        for _ in 0..10 {
+            ui.act(Action::Step(Stepped::ParagraphSpacing, -4));
+        }
+        assert_eq!(ui.settings.paragraph_space, 0);
+        for _ in 0..10 {
+            ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
+        }
+        assert_eq!(ui.settings.paragraph_space, 24, "at most 1.5 lines");
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).paragraph_space, Some(24));
+        assert!(ui.restyle);
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).settings.paragraph_space, 24, "restored at the next start");
+    }
+
+    #[test]
+    fn indent_steps_by_a_fifth_of_an_em_and_is_saved() {
+        let mut ui = reading();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        rendered(&mut ui);
+        // The second row of the Layout page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 96 + 48);
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Indent));
+        rendered(&mut ui);
+        ui.act(Action::Step(Stepped::Indent, 2));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert_eq!(layout::tenths(ui.settings.indent), 16, "1.4 em to 1.6");
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::Indent, -2));
+        }
+        assert_eq!(ui.settings.indent, 0);
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::Indent, 2));
+        }
+        assert_eq!(layout::tenths(ui.settings.indent), 30, "at most 3 em");
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).indent, Some(48));
+        assert!(ui.restyle);
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).settings.indent, 48, "restored at the next start");
+    }
+
+    #[test]
+    fn panel_rows_and_cells_open_and_set_what_they_show() {
+        /// The center of row `i` under the preview and the page heading.
+        const fn row(i: i32) -> i32 {
+            2 + 48 + 96 + 274 + 64 + i * 96 + 48
+        }
+        let mut ui = Ui::new(MemStorage::default());
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        rendered(&mut ui);
+        tap(&mut ui, 300, row(5));
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Weight));
+        rendered(&mut ui);
+        tap(&mut ui, 544, 2 + 48 + 96 + 274 + 48 + 48); // +
+        assert_eq!(ui.render.weight16, 4);
+        ui.act(Action::Back);
+        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        for (i, side) in [(3, Side::Bottom), (5, Side::Right)] {
+            rendered(&mut ui);
+            tap(&mut ui, 300, row(i));
+            assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(side)));
+            ui.act(Action::Back);
+        }
+        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        for (x, hinting) in [(466, Hinting::Light), (342, Hinting::Off), (590, Hinting::Full)] {
+            rendered(&mut ui);
+            tap(&mut ui, x, row(4));
+            assert_eq!(ui.render.hinting, hinting);
+        }
+    }
+
+    #[test]
+    fn sleeping_on_a_stepper_saves_its_value() {
+        let mut ui = Ui::new(MemStorage::default());
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Step(Stepped::LineSpacing)));
+        ui.act(Action::Step(Stepped::LineSpacing, 10));
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).line_height, None);
+        ui.sleep();
+        assert_eq!(progress::load_state(&mut ui.storage).line_height, Some(160));
+    }
+
+    #[test]
+    fn defaults_are_not_pinned_and_odd_values_snap() {
+        let mut state = progress::State::default();
+        save_settings(&mut state, &Settings::default(), Render::default());
+        assert_eq!(state, progress::State::default(), "nothing at its default is written");
+        let mut wider = Settings::default();
+        wider.margins.left = 60;
+        save_settings(&mut state, &wider, Render::default());
+        assert_eq!((state.margins, state.size), (Some([52, 56, 60, 40]), None));
+        // A hand edit off the steppers' grid snaps back onto it.
+        let odd = progress::State { line_height: Some(155), indent: Some(23), ..Default::default() };
+        let s = restored(&odd);
+        assert_eq!((s.line_height, layout::tenths(s.indent)), (160, 14));
+    }
+
+    #[test]
+    fn darkness_weight_and_hinting_apply_and_are_saved() {
+        let mut ui = reading();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        rendered(&mut ui);
+        ui.act(Action::Step(Stepped::Darkness, 10));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
+        assert_eq!(ui.engine().render().darkness, 60, "the engine draws with it at once");
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::Darkness, -10));
+        }
+        assert_eq!(ui.render.darkness, 0);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).render, None, "not saved while stepping");
+        ui.act(Action::Back);
+        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        // The hinting group's first cell (Off) and +weight steps.
+        ui.act(Action::SetHinting(Hinting::Off));
+        ui.act(Action::Step(Stepped::Weight, 4));
+        ui.persist();
+        let saved = progress::load_state(&mut ui.storage).render.unwrap();
+        assert_eq!(saved, Render { darkness: 0, weight16: 4, hinting: Hinting::Off });
+        let storage = core::mem::take(&mut ui.storage);
+        let mut ui = Ui::new(storage);
+        assert_eq!(ui.engine().render(), saved, "restored at the next start");
     }
 
     #[test]
@@ -1064,8 +1410,8 @@ mod tests {
     #[test]
     fn home_from_the_size_screen_saves_the_size() {
         let mut ui = new();
-        ui.act(Action::Open(Screen::Size));
-        ui.act(Action::SizeStep(-1));
+        ui.act(Action::Open(Screen::Step(Stepped::Size)));
+        ui.act(Action::Step(Stepped::Size, -1));
         ui.handle(Event::Key(Key::Home));
         assert_eq!(progress::load_state(&mut ui.storage).size, Some(31));
     }
@@ -1280,8 +1626,16 @@ mod tests {
             Screen::Notice,
             Screen::Typography { page: 0 },
             Screen::Typography { page: 1 },
+            Screen::Typography { page: 2 },
             Screen::Fonts { page: 0 },
-            Screen::Size,
+            Screen::Step(Stepped::Size),
+            Screen::Step(Stepped::LineSpacing),
+            Screen::Step(Stepped::Margin(Side::Top)),
+            Screen::Step(Stepped::Margin(Side::Left)),
+            Screen::Step(Stepped::ParagraphSpacing),
+            Screen::Step(Stepped::Indent),
+            Screen::Step(Stepped::Darkness),
+            Screen::Step(Stepped::Weight),
         ];
         for screen in screens {
             let mut ui = new();
@@ -1299,7 +1653,13 @@ mod tests {
             Screen::Stub(Stub::About),
             Screen::Typography { page: 1 },
             Screen::Fonts { page: 0 },
-            Screen::Size,
+            Screen::Step(Stepped::Size),
+            Screen::Step(Stepped::LineSpacing),
+            Screen::Step(Stepped::Margin(Side::Bottom)),
+            Screen::Step(Stepped::ParagraphSpacing),
+            Screen::Step(Stepped::Indent),
+            Screen::Step(Stepped::Darkness),
+            Screen::Step(Stepped::Weight),
         ];
         for screen in with_header {
             let mut ui = new();

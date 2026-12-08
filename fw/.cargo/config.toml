@@ -2,7 +2,9 @@
 target = "riscv32imafc-unknown-none-elf"
 
 [target.riscv32imafc-unknown-none-elf]
-runner = "espflash flash --chip esp32s31 --monitor"
+# 80 MHz flash, as dpReader runs this board: code and the built-in fonts
+# run from flash through the cache, and 40 MHz made a page draw 40% slower.
+runner = "espflash flash --chip esp32s31 --flash-freq 80mhz --monitor"
 rustflags = ["-C", "link-arg=-Tlinkall.x", "-C", "force-frame-pointers"]
 
 [env]

@@ -6,7 +6,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use super::Position;
+use super::{Position, engine::Render};
 use crate::storage::{Storage, StorageError};
 
 const STATE: &str = "/.kinda/state.json";
@@ -38,8 +38,36 @@ pub struct State {
     #[serde(default, skip_serializing_if = "no_files")]
     pub font_files: [Option<String>; 4],
     /// The reader's body size in px; the design's default when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub size: Option<u32>,
+    /// Justified (true) or left-aligned text; the design's (justified) when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub justify: Option<bool>,
+    /// First-line indent in 1/16 em; the design's (1.4 em) when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub indent: Option<i16>,
+    /// Space between paragraphs in 1/16 line; the design's (none) when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub paragraph_space: Option<u16>,
+    /// Page margins in px: top, bottom, left, right; the design's when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub margins: Option<[u32; 4]>,
+    /// The line height in percent of the size; the design's when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub line_height: Option<u32>,
+    /// Text darkness, weight, hinting and edge grays; the defaults when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub render: Option<Render>,
+}
+
+/// Reads a typography field leniently: a value this firmware can't read
+/// (one a newer firmware wrote, or a hand edit) is unset, instead of failing
+/// the whole state, which the next save would then write back empty.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn no_files(files: &[Option<String>; 4]) -> bool {
@@ -139,6 +167,22 @@ mod tests {
         assert_eq!(load_state(&mut s), with_font);
         save_state(&mut s, &state).unwrap();
         assert!(!core::str::from_utf8(&s.files[STATE]).unwrap().contains("font"));
+    }
+
+    #[test]
+    fn render_settings_from_a_newer_firmware_keep_the_rest() {
+        let json = br#"{"recent":["/a.txt"],"render":{"darkness":70,"hinting":"Wobbly"}}"#;
+        let mut s = MemStorage::with(&[("/.kinda/state.json", json)]);
+        let state = load_state(&mut s);
+        assert_eq!((state.recent.as_slice(), state.render), (&[String::from("/a.txt")][..], None));
+        // Missing fields take their defaults; dropped ones (grays16) are ignored.
+        let mut s = MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"darkness":70,"grays16":false}}"#)]);
+        assert_eq!(load_state(&mut s).render, Some(Render { darkness: 70, ..Render::default() }));
+        // Any typography field of the wrong shape reads as unset, the rest stays.
+        let json = br#"{"recent":["/a.txt"],"margins":[1,2,3,4,5],"indent":1.5,"size":"big","line_height":160}"#;
+        let mut s = MemStorage::with(&[("/.kinda/state.json", json)]);
+        let state = load_state(&mut s);
+        assert_eq!((state.recent.len(), state.margins, state.indent, state.size, state.line_height), (1, None, None, None, Some(160)));
     }
 
     #[test]

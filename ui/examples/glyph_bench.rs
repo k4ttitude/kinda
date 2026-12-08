@@ -1,7 +1,7 @@
 //! The glyph cache benchmark (exercise 4), on the PC:
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--text FILE.txt] [--size PX] [--pages N]
+//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
 //! ```
 //!
 //! Lays out a book with the runtime font engine and draws its first pages
@@ -19,7 +19,7 @@ use kinda_ui::{
     fonts::{Family, Source},
     glyphcache,
     reader::{
-        engine::FontEngine,
+        engine::{FontEngine, Hinting, Render},
         layout::{self, Settings},
         txt::Txt,
     },
@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut text = None;
     let mut size = 32;
     let mut pages = 10;
+    let mut hinting = Hinting::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -66,6 +67,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--text" => text = Some(value()?),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,
+            "--hinting" => {
+                hinting = match value()?.as_str() {
+                    "off" => Hinting::Off,
+                    "light" => Hinting::Light,
+                    "full" => Hinting::Full,
+                    other => return Err(format!("unknown hinting {other}").into()),
+                }
+            }
             other => return Err(format!("unknown argument {other:?}").into()),
         }
     }
@@ -88,6 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let area = settings.area(SCREEN_SIZE);
 
     let engine = FontEngine::load(&mut NoCard, &family).map_err(|e| format!("{e:?}"))?;
+    engine.set_render(Render { hinting, ..engine.render() });
     let t = Instant::now();
     let laid = layout::layout(&doc, &engine, &settings, area.size);
     let layout_time = t.elapsed();
