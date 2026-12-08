@@ -9,7 +9,7 @@
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{reader, strip};
+use super::{Ctx, reader, strip};
 use crate::{
     SCREEN_SIZE,
     gfx::{
@@ -18,7 +18,6 @@ use crate::{
     },
     nav::{Action, GoMode, Screen, Stub, TOC_ROWS},
     reader::Reader,
-    ruled,
     strings as s,
     view::{Frame, RADIUS, Row},
 };
@@ -64,8 +63,8 @@ impl Tool {
 }
 
 /// The page with the menu's bars over it.
-pub fn menu<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ruled: &ruled::Settings) {
-    reader::page_under(frame, reader, ruled);
+pub fn menu<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
+    reader::page_under(frame, reader, ctx);
     bars(frame, reader, None);
     // Anywhere else closes the menu.
     frame.tappable(Rectangle::new(Point::zero(), SCREEN_SIZE), Action::Menu(false));
@@ -134,8 +133,8 @@ fn icon_in<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, icon: Icon, s
 }
 
 /// Go to: the page, the menu with Go to marked, and the dialog above it.
-pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ruled: &ruled::Settings, mode: GoMode, value: u16) {
-    reader::page_under(frame, reader, ruled);
+pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>, mode: GoMode, value: u16) {
+    reader::page_under(frame, reader, ctx);
     bars(frame, reader, Some(Tool::GoTo));
 
     let (h2, body, bold) = (&text::BOLD_38, &text::REGULAR_30, &text::BOLD_30);

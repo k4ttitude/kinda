@@ -66,6 +66,96 @@ impl DrawTarget for NullTarget {
     }
 }
 
+/// Words of `Rows`: one bit per screen row.
+const ROW_WORDS: usize = SCREEN_SIZE.height.div_ceil(64) as usize;
+
+/// A set of screen rows: what a frame's chrome covers, or what a redraw
+/// must restore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rows([u64; ROW_WORDS]);
+
+impl Rows {
+    /// Adds rows `range`, cut to the screen.
+    pub fn add(&mut self, range: core::ops::Range<i32>) {
+        let end = range.end.min(SCREEN_SIZE.height as i32);
+        // Non-negative and below the screen height: fits usize.
+        for y in range.start.max(0)..end {
+            if let Some(word) = self.0.get_mut(y as usize / 64) {
+                *word |= 1 << (y % 64);
+            }
+        }
+    }
+
+    pub fn contains(&self, y: i32) -> bool {
+        usize::try_from(y).ok().and_then(|y| self.0.get(y / 64)).is_some_and(|word| word >> (y % 64) & 1 == 1)
+    }
+
+    /// The rows in `self` or in `other`.
+    #[must_use]
+    pub fn or(mut self, other: &Self) -> Self {
+        self.0.iter_mut().zip(&other.0).for_each(|(a, b)| *a |= b);
+        self
+    }
+
+    /// The rows in `self` but not in `other`.
+    #[must_use]
+    pub fn and_not(mut self, other: &Self) -> Self {
+        self.0.iter_mut().zip(&other.0).for_each(|(a, b)| *a &= !b);
+        self
+    }
+
+    /// The runs of rows in the set, top to bottom.
+    pub fn runs(&self) -> impl Iterator<Item = core::ops::Range<i32>> + '_ {
+        let height = SCREEN_SIZE.height as i32;
+        let mut y = 0;
+        core::iter::from_fn(move || {
+            while y < height && !self.contains(y) {
+                y += 1;
+            }
+            let start = y;
+            while y < height && self.contains(y) {
+                y += 1;
+            }
+            (start < y).then_some(start..y)
+        })
+    }
+}
+
+/// A draw target that only notes the rows drawn on: a dry run that finds
+/// what a screen's chrome or an overlay covers.
+#[derive(Default)]
+pub struct Touched(pub Rows);
+
+impl OriginDimensions for Touched {
+    fn size(&self) -> Size {
+        SCREEN_SIZE
+    }
+}
+
+impl DrawTarget for Touched {
+    type Color = Gray4;
+    type Error = Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
+        let width = SCREEN_SIZE.width as i32;
+        for Pixel(p, _) in pixels {
+            if (0..width).contains(&p.x) {
+                self.0.add(p.y..p.y + 1);
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, _: Gray4) -> Result<(), Infallible> {
+        self.0.add(area.intersection(&self.bounding_box()).rows());
+        Ok(())
+    }
+
+    fn fill_contiguous<I: IntoIterator<Item = Gray4>>(&mut self, area: &Rectangle, _: I) -> Result<(), Infallible> {
+        self.fill_solid(area, PAPER)
+    }
+}
+
 /// One pass over a screen: drawing it, or finding the action under a tap.
 pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     target: Option<&'t mut D>,
@@ -531,6 +621,30 @@ pub enum Control<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_combine_and_list_their_runs() {
+        let mut a = Rows::default();
+        a.add(-5..3);
+        a.add(60..70);
+        a.add(1200..2000);
+        let mut b = Rows::default();
+        b.add(62..64);
+        let runs: alloc::vec::Vec<_> = a.and_not(&b).runs().collect();
+        assert_eq!(runs, [0..3, 60..62, 64..70, 1200..1216]);
+        assert_eq!(b.or(&a), a);
+        assert_eq!(Rows::default().runs().count(), 0);
+        assert!(a.contains(1215) && !a.contains(1216) && !a.contains(-1));
+    }
+
+    #[test]
+    fn touched_notes_the_rows_drawn_on() {
+        let mut t = Touched::default();
+        let Ok(()) = t.fill_solid(&Rectangle::new(Point::new(10, -4), Size::new(5, 10)), INK);
+        let Ok(()) = t.draw_iter([Pixel(Point::new(3, 100), INK), Pixel(Point::new(-1, 200), INK)]);
+        let runs: alloc::vec::Vec<_> = t.0.runs().collect();
+        assert_eq!(runs, [0..6, 100..101]);
+    }
 
     #[test]
     fn pager_and_rows_tap_their_actions() {

@@ -465,6 +465,9 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
 ) -> Result<(), D::Error> {
     let text = doc.text.as_bytes();
     let mut glyphs = Vec::new();
+    // A target clipped to some rows (a redraw under the menu) gets only the
+    // lines that can ink them.
+    let rows = target.bounding_box().rows();
     for line in layout.page(page) {
         let block = &doc.blocks[line.block as usize];
         let left = area.top_left.x + i32::from(line.left);
@@ -476,8 +479,14 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
             target.fill_solid(&rule, INK)?;
             continue;
         }
-        let mut pen16 = (left + i32::from(line.x)) * 16;
         let mut last_style = body_style(settings, Face::Regular, block.kind);
+        // The engine drops ink outside its band: twice the font size above
+        // the baseline to once below.
+        let px = engine.metrics(last_style).size as i32;
+        if y + px <= rows.start || y - 2 * px >= rows.end {
+            continue;
+        }
+        let mut pen16 = (left + i32::from(line.x)) * 16;
         for (range, face) in doc.block_runs(block) {
             let start = range.start.max(line.text.start);
             let end = range.end.min(line.text.end);

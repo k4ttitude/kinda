@@ -7,10 +7,11 @@
 
 use alloc::{rc::Rc, string::String, vec::Vec};
 
-use embedded_graphics::{pixelcolor::Gray4, prelude::*};
+use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use crate::{
-    Key, fonts,
+    Key, SCREEN_SIZE, fonts,
+    gfx::PAPER,
     input::{Event, Swipe},
     reader::{
         OpenError, Position, Reader,
@@ -23,10 +24,10 @@ use crate::{
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
-    screens::{self, Ctx, Recent},
+    screens::{self, Ctx, Page, Recent},
     storage::{self, Storage, StorageError},
     strings as s,
-    view::Frame,
+    view::{Frame, Rows, Touched},
 };
 
 /// Every screen Kinda can show.
@@ -342,6 +343,11 @@ pub struct Ui<S: Storage> {
     device_loaded: bool,
     /// What's dirty is only inside the overlay (see `mark_overlay`).
     overlay_only: bool,
+    /// What's dirty is only what goes over the reader's page: the page in
+    /// the last frame stays (see `mark_chrome`).
+    page_kept: bool,
+    /// The screen and overlay the last render drew.
+    drawn: Option<(Screen, Option<Overlay>)>,
     /// When the overlay goes by itself, on the `tick` clock.
     overlay_until: Option<u64>,
     /// Milliseconds since start, from the last `tick`.
@@ -379,6 +385,8 @@ impl<S: Storage> Ui<S> {
             device_unsaved: false,
             device_loaded: false,
             overlay_only: false,
+            page_kept: false,
+            drawn: None,
             overlay_until: None,
             clock_ms: 0,
         };
@@ -555,10 +563,13 @@ impl<S: Storage> Ui<S> {
             self.save_device();
         }
         if self.overlay != Some(overlay) {
-            self.overlay = Some(overlay);
             // Only the overlay's area changes: the firmware drives that
             // region, grays and all.
-            self.mark(Refresh::Partial);
+            if self.overlay.replace(overlay).is_none() {
+                self.mark_overlay();
+            } else {
+                self.mark_chrome();
+            }
         }
         self.overlay_until = until;
     }
@@ -567,7 +578,7 @@ impl<S: Storage> Ui<S> {
         if let Some(closed) = self.overlay.take() {
             self.overlay_until = None;
             // The page under it comes back in the same region.
-            self.mark(Refresh::Partial);
+            self.mark_chrome();
             if closed == Overlay::Frontlight {
                 self.save_device();
             }
@@ -646,6 +657,8 @@ impl<S: Storage> Ui<S> {
     /// Whether the reader draws anti-aliased text (16 grays) or black and
     /// white, for a panel without gray updates.
     pub fn set_gray_text(&mut self, gray: bool) {
+        // A kept page drawn in the other mode would mix with rows drawn now.
+        self.page_kept &= gray == self.gray_text;
         self.gray_text = gray;
         if let Some(engine) = &self.engine {
             engine.set_gray(gray);
@@ -703,6 +716,7 @@ impl<S: Storage> Ui<S> {
             engine: self.engine.as_deref(),
             settings: &self.settings,
             families: &self.families,
+            page: Page::Draw,
         }
     }
 
@@ -775,7 +789,11 @@ impl<S: Storage> Ui<S> {
                     let overlay = matches!(self.screen(), Screen::GoTo { .. });
                     self.stack.pop();
                     self.arrived();
-                    self.mark(if overlay { Refresh::Partial } else { Refresh::Screen });
+                    if overlay {
+                        self.mark_chrome();
+                    } else {
+                        self.mark(Refresh::Screen);
+                    }
                 }
             }
             Action::Nothing => {}
@@ -810,12 +828,12 @@ impl<S: Storage> Ui<S> {
             Action::Menu(true) => {
                 if self.screen() == Screen::Reader {
                     self.push(Screen::ReaderMenu);
-                    self.mark(Refresh::Partial);
+                    self.mark_chrome();
                 }
             }
             Action::Menu(false) => {
                 self.back_to_reader();
-                self.mark(Refresh::Partial);
+                self.mark_chrome();
             }
             Action::CloseBook => {
                 while matches!(self.screen(), Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }) {
@@ -830,7 +848,7 @@ impl<S: Storage> Ui<S> {
                 {
                     let value = self.go_to_start(mode);
                     *self.stack.last_mut().expect("never empty") = Screen::GoTo { mode, value };
-                    self.mark(Refresh::Partial);
+                    self.mark_chrome();
                 }
             }
             Action::GoStep(delta) => {
@@ -839,7 +857,7 @@ impl<S: Storage> Ui<S> {
                     let next = value.saturating_add_signed(delta).min(max);
                     if next != value {
                         *self.stack.last_mut().expect("never empty") = Screen::GoTo { mode, value: next };
-                        self.mark(Refresh::Partial);
+                        self.mark_chrome();
                     }
                 }
             }
@@ -849,7 +867,7 @@ impl<S: Storage> Ui<S> {
                 {
                     // Nothing changed: stay on this page, not the entry's start.
                     self.back_to_reader();
-                    self.mark(Refresh::Partial);
+                    self.mark_chrome();
                     return;
                 }
                 if let (Screen::GoTo { mode, value }, Some(reader)) = (self.screen(), &mut self.reader) {
@@ -893,15 +911,17 @@ impl<S: Storage> Ui<S> {
 
     /// Lays the open book out again after a font or size change, once a
     /// screen that shows or uses its pages is on top.
-    fn sync_style(&mut self) {
+    /// Says whether it did.
+    fn sync_style(&mut self) -> bool {
         let shows_book = matches!(self.screen(), Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. });
         if !self.restyle || !shows_book {
-            return;
+            return false;
         }
         self.restyle = false;
         if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
             reader.restyle(self.settings, engine.clone());
         }
+        true
     }
 
     /// Uses `family` for the reader. The old fonts go first, so two
@@ -1010,7 +1030,7 @@ impl<S: Storage> Ui<S> {
         let screen = match screen {
             Screen::GoTo { mode, .. } => {
                 self.push(Screen::GoTo { mode, value: self.go_to_start(mode) });
-                self.mark(Refresh::Partial);
+                self.mark_chrome();
                 return;
             }
             Screen::Toc { .. } => {
@@ -1158,7 +1178,7 @@ impl<S: Storage> Ui<S> {
             // Page keys over the menu close it and turn the page.
             Screen::ReaderMenu => {
                 self.back_to_reader();
-                self.mark(Refresh::Partial);
+                self.mark_chrome();
                 self.turn(delta);
                 return;
             }
@@ -1176,6 +1196,44 @@ impl<S: Storage> Ui<S> {
     fn mark(&mut self, refresh: Refresh) {
         self.dirty = Some(self.dirty.map_or(refresh, |d| d.max(refresh)));
         self.overlay_only = false;
+        self.page_kept = false;
+    }
+
+    /// Only what goes over the reader's page changed (the menu, go to, an
+    /// overlay): the next render keeps the page from the last frame and
+    /// draws it again only in the rows the last frame covered and this one
+    /// doesn't. Elsewhere it draws the whole screen, as `mark` does.
+    fn mark_chrome(&mut self) {
+        let kept = self.dirty.is_none() || self.page_kept;
+        self.mark(Refresh::Partial);
+        self.page_kept = kept;
+    }
+
+    /// The rows of `screen`'s chrome and of `overlay`, from dry runs. `None`
+    /// if `screen` doesn't show the reader's page.
+    fn covered(&self, screen: Screen, overlay: Option<Overlay>) -> Option<(Rows, Rows)> {
+        if !matches!(screen, Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. }) || self.reader.is_none() {
+            return None;
+        }
+        let mut chrome = Touched::default();
+        screens::build(screen, &Ctx { page: Page::Kept, ..self.ctx() }, &mut Frame::over(&mut chrome));
+        let mut over = Touched::default();
+        if let Some(overlay) = overlay {
+            screens::overlay::build(&mut Frame::over(&mut over), overlay, self.device.light);
+        }
+        Some((chrome.0, over.0))
+    }
+
+    /// The rows to draw the page in again when the page is kept: those the
+    /// last frame's chrome or overlay covered and this frame's chrome
+    /// doesn't. The chrome of these screens (the menu's bars, go to's
+    /// dialog) paints the same pixels in each row it shares with another,
+    /// so a row both cover needs nothing. `None`: draw the whole screen.
+    fn uncovered(&self) -> Option<Rows> {
+        let (last, last_overlay) = self.drawn?;
+        let (last_chrome, last_over) = self.covered(last, last_overlay)?;
+        let (chrome, _) = self.covered(self.screen(), None)?;
+        Some(last_chrome.and_not(&chrome).or(&last_over))
     }
 
     /// Only the overlay's own content changed: the next render draws the
@@ -1193,14 +1251,35 @@ impl<S: Storage> Ui<S> {
     /// overlay, which covers its whole area, over that frame.
     pub fn render<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<Option<Refresh>, D::Error> {
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
-        self.sync_style();
+        let restyled = self.sync_style();
         let battery = self.battery();
         let overlay_only = core::mem::take(&mut self.overlay_only) && self.overlay.is_some();
-        if !overlay_only {
-            let mut frame = Frame::draw(target).with_battery(battery);
-            screens::build(self.screen(), &self.ctx(), &mut frame);
-            frame.finish()?;
+        let kept = core::mem::take(&mut self.page_kept) && !restyled;
+        let uncovered = if kept { self.uncovered() } else { None };
+        let screen = self.screen();
+        match uncovered {
+            _ if overlay_only => {}
+            // The page again in the rows that show it now, then what goes over it.
+            Some(rows) => {
+                for run in rows.runs() {
+                    let strip = Rectangle::new(Point::new(0, run.start), Size::new(SCREEN_SIZE.width, run.len() as u32));
+                    let mut clipped = target.clipped(&strip);
+                    let mut frame = Frame::over(&mut clipped).with_battery(battery);
+                    frame.paint(|t| t.clear(PAPER));
+                    screens::build(screen, &self.ctx(), &mut frame);
+                    frame.finish()?;
+                }
+                let mut frame = Frame::over(target).with_battery(battery);
+                screens::build(screen, &Ctx { page: Page::Kept, ..self.ctx() }, &mut frame);
+                frame.finish()?;
+            }
+            None => {
+                let mut frame = Frame::draw(target).with_battery(battery);
+                screens::build(screen, &self.ctx(), &mut frame);
+                frame.finish()?;
+            }
         }
+        self.drawn = Some((screen, self.overlay));
         if let Some(overlay) = self.overlay {
             let mut frame = Frame::over(target).with_battery(battery);
             screens::overlay::build(&mut frame, overlay, self.device.light);
@@ -2086,5 +2165,130 @@ mod tests {
         let mut closed = Count::default();
         let _ = ui.render(&mut closed);
         assert!(closed.0 > step.0);
+    }
+
+    /// A change to the UI, in a list of them.
+    type Step = fn(&mut Ui);
+
+    /// Each pixel's luma, to compare frames.
+    struct Pixels(Vec<u8>);
+
+    impl Pixels {
+        fn new() -> Self {
+            Self(alloc::vec![0; (crate::SCREEN_SIZE.width * crate::SCREEN_SIZE.height) as usize])
+        }
+    }
+
+    impl OriginDimensions for Pixels {
+        fn size(&self) -> Size {
+            crate::SCREEN_SIZE
+        }
+    }
+
+    impl DrawTarget for Pixels {
+        type Color = Gray4;
+        type Error = core::convert::Infallible;
+
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+            let size = crate::SCREEN_SIZE;
+            for Pixel(p, c) in pixels {
+                if let (Ok(x), Ok(y)) = (u32::try_from(p.x), u32::try_from(p.y))
+                    && x < size.width
+                    && y < size.height
+                {
+                    self.0[(y * size.width + x) as usize] = c.luma();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// The whole screen drawn from white, as a render without a kept page.
+    fn full_frame(ui: &Ui) -> Pixels {
+        let mut pixels = Pixels::new();
+        let mut frame = Frame::draw(&mut pixels).with_battery(ui.battery());
+        screens::build(ui.screen(), &ui.ctx(), &mut frame);
+        if let Some(overlay) = ui.overlay {
+            screens::overlay::build(&mut Frame::over(&mut pixels), overlay, ui.device.light);
+        }
+        pixels
+    }
+
+    #[test]
+    fn the_menu_and_overlays_keep_the_page_and_match_a_full_draw() {
+        let mut ui = reading();
+        ui.set_battery(Some(Battery { percent: 50, charging: false }));
+        let mut kept = Pixels::new();
+        let _ = ui.render(&mut kept);
+        // What a step rasterizes: nothing, part of the page, or all of it.
+        #[derive(Clone, Copy)]
+        enum Glyphs {
+            None,
+            Fewer,
+            All,
+        }
+        let steps: [(&str, Step, Glyphs); 12] = [
+            ("menu opens", |ui| ui.act(Action::Menu(true)), Glyphs::None),
+            ("go to opens", |ui| ui.act(Action::Open(Screen::GoTo { mode: GoMode::Chapter, value: 0 })), Glyphs::None),
+            ("go to step", |ui| ui.act(Action::GoStep(1)), Glyphs::None),
+            ("go to mode", |ui| ui.act(Action::GoMode(GoMode::Percent)), Glyphs::None),
+            ("go to closes", |ui| ui.act(Action::Back), Glyphs::Fewer),
+            ("pull-down over the menu", |ui| ui.handle(Event::PullDown), Glyphs::None),
+            ("pull-down closes", |ui| ui.handle(Event::Swipe(Swipe::Up)), Glyphs::Fewer),
+            // A new battery reading redraws the status bar under the menu.
+            ("low battery", |ui| ui.set_battery(Some(Battery { percent: 5, charging: false })), Glyphs::All),
+            ("low battery closes", |ui| ui.handle(Event::Key(Key::Next)), Glyphs::Fewer),
+            ("menu closes", |ui| ui.act(Action::Menu(false)), Glyphs::Fewer),
+            ("pull-down over the page", |ui| ui.handle(Event::PullDown), Glyphs::None),
+            ("pull-down closes again", |ui| ui.handle(Event::Swipe(Swipe::Up)), Glyphs::Fewer),
+        ];
+        let page = ui.engine().rasterized();
+        let _ = full_frame(&ui);
+        let page = ui.engine().rasterized() - page;
+        for (name, step, glyphs) in steps {
+            step(&mut ui);
+            let before = ui.engine().rasterized();
+            assert_eq!(ui.render(&mut kept), Ok(Some(Refresh::Partial)), "{name}");
+            let drawn = ui.engine().rasterized() - before;
+            let expected = match glyphs {
+                Glyphs::None => drawn == 0,
+                Glyphs::Fewer => drawn > 0 && drawn < page,
+                Glyphs::All => drawn == page,
+            };
+            assert!(expected, "{name}: {drawn} glyphs, {page} on the page");
+            assert!(kept.0 == full_frame(&ui).0, "{name}: the frame differs from a full draw");
+        }
+    }
+
+    /// The draws around the reader's menu, go to and the pull-down: time on
+    /// this PC and glyphs rasterized (the device's cost: about 1 s for a
+    /// page of glyphs without the glyph cache). A measurement, not a check:
+    /// `cargo test -p kinda-ui --release -- --ignored --nocapture overlay_draws`.
+    #[test]
+    #[ignore = "a benchmark: prints, asserts nothing"]
+    fn overlay_draws() {
+        extern crate std;
+        let mut ui = reading();
+        let steps: [(&str, Step); 9] = [
+            ("page turn", |ui| ui.act(Action::NextPage)),
+            ("menu opens", |ui| ui.act(Action::Menu(true))),
+            ("go to opens", |ui| ui.act(Action::Open(Screen::GoTo { mode: GoMode::Chapter, value: 0 }))),
+            ("go to step", |ui| ui.act(Action::GoStep(1))),
+            ("go to closes", |ui| ui.act(Action::Back)),
+            ("menu closes", |ui| ui.act(Action::Menu(false))),
+            ("pull-down opens", |ui| ui.handle(Event::PullDown)),
+            ("pull-down closes", |ui| ui.handle(Event::Swipe(Swipe::Up))),
+            ("page turn", |ui| ui.act(Action::NextPage)),
+        ];
+        for (name, step) in steps {
+            step(&mut ui);
+            let engine = ui.engine();
+            let before = engine.rasterized();
+            let t = std::time::Instant::now();
+            let mut target = Count::default();
+            let refresh = ui.render(&mut target);
+            let us = t.elapsed().as_micros();
+            std::println!("{name:>16}: {refresh:?}, {us:>6} us, {:>4} glyphs, {:>7} pixels", engine.rasterized() - before, target.0);
+        }
     }
 }

@@ -38,6 +38,18 @@ pub struct Ctx<'a> {
     pub engine: Option<&'a FontEngine>,
     pub settings: &'a Settings,
     pub families: &'a [fonts::Family],
+    /// Whether the reader's page is drawn, or kept from the last frame.
+    pub page: Page,
+}
+
+/// How a screen over the reader's page treats the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Draw,
+    /// The target holds the page from the last frame: draw only what goes
+    /// over it (the menu, go to). Rasterizing a page is the slow part of a
+    /// draw (about 1 s on the device without the glyph cache).
+    Kept,
 }
 
 /// A recently opened book, for home.
@@ -61,10 +73,10 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
         Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
         Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
-            (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx.ruled),
-            (Screen::GoTo { mode, value }, Some(r)) => menu::go_to(frame, r, ctx.ruled, mode, value),
+            (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx),
+            (Screen::GoTo { mode, value }, Some(r)) => menu::go_to(frame, r, ctx, mode, value),
             (Screen::Toc { page }, Some(r)) => menu::toc(frame, r, page),
-            (_, Some(r)) => reader::page(frame, r, ctx.ruled),
+            (_, Some(r)) => reader::page(frame, r, ctx),
             (_, None) => notice(frame, s::READER, s::NO_BOOK_OPEN),
         },
         Screen::Library { page } => library(frame, ctx.library, page),

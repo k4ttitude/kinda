@@ -5,7 +5,7 @@
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::statusbar::draw_bar;
+use super::{Ctx, Page, statusbar::draw_bar};
 use crate::{
     SCREEN_SIZE,
     gfx::{
@@ -25,8 +25,8 @@ const TOP_BAR: i32 = 12;
 const BOTTOM_BAR: i32 = 14;
 const PROGRESS_BOTTOM: i32 = 4;
 
-pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ruled: &ruled::Settings) {
-    page_under(frame, reader, ruled);
+pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
+    page_under(frame, reader, ctx);
     let w = SCREEN_SIZE.width / 3;
     let h = SCREEN_SIZE.height;
     frame.tappable(Rectangle::new(Point::zero(), Size::new(w, h)), Action::PrevPage);
@@ -36,7 +36,13 @@ pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Rea
 
 /// The page as drawn, with no tap zones: under the menu and go to. Ruled
 /// Lines (exercise 2) go under the text, once they're written and on.
-pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ruled: &ruled::Settings) {
+/// Draws nothing when the page is kept from the last frame.
+pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
+    let ruled = ctx.ruled;
+    match ctx.page {
+        Page::Draw => {}
+        Page::Kept => return,
+    }
     if ruled::IMPLEMENTED && ruled.on {
         frame.paint(|t| ruled::draw(reader.line_boxes(), ruled, reader.area(), t));
     }
