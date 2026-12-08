@@ -35,7 +35,6 @@ pub const PROGRESS_PERCENT: u32 = 38;
 pub const PROGRESS_LINE: &str = "38% · 3 h 12 min left";
 
 pub const TIME: &str = "14:32";
-pub const BATTERY: &str = "82%";
 pub const WIFI: bool = true;
 
 /// Minutes read per day for the heatmap, 18 weeks of Monday to Sunday.

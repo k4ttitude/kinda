@@ -18,6 +18,9 @@ use crate::{
         layout::Settings,
         progress,
     },
+    device::Device,
+    light::{self, Light},
+    power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
     screens::{self, Ctx, Recent},
@@ -144,7 +147,34 @@ pub enum Action {
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
+    /// Close the overlay (the low battery dialog's OK, a tap below the
+    /// pull-down).
+    CloseOverlay,
+    /// Pull-down: the frontlight on or off.
+    LightToggle,
+    /// Pull-down: brightness (or warmth) up or down by `delta` percent.
+    LightStep { warmth: bool, delta: i8 },
+    /// Pull-down: brightness (or warmth) to this percent, from a tap on the track.
+    LightSet { warmth: bool, value: u8 },
 }
+
+/// What shows over the screen, whatever the screen is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    /// The low battery dialog, at this percent. Modal: it takes every
+    /// input until closed.
+    LowBattery(u8),
+    /// The charging toast, at this percent. It goes after `TOAST_MS` or
+    /// with the next input.
+    Charging(u8),
+    /// The frontlight pull-down (`18-frontlight.html`), from a swipe down
+    /// at the top edge or holding HOME. A tap below it, a swipe up or a key
+    /// other than volume closes it.
+    Frontlight,
+}
+
+/// How long a toast shows.
+pub const TOAST_MS: u64 = 3000;
 
 /// How the panel should show a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +255,22 @@ pub struct Ui<S: Storage> {
     now: Option<Timestamp>,
     /// A stats session is open: `Opened` was sent without `Closed`.
     session: bool,
+    /// The battery and whether its warning showed.
+    power: power::Monitor,
+    overlay: Option<Overlay>,
+    /// Frontlight (and later power) settings, `/.kinda/device.json`.
+    device: Device,
+    /// `device` changed since it was saved.
+    device_unsaved: bool,
+    /// `device` came from the card (or the card has none), so saving it
+    /// can't overwrite settings a failed read missed.
+    device_loaded: bool,
+    /// What's dirty is only inside the overlay (see `mark_overlay`).
+    overlay_only: bool,
+    /// When the overlay goes by itself, on the `tick` clock.
+    overlay_until: Option<u64>,
+    /// Milliseconds since start, from the last `tick`.
+    clock_ms: u64,
 }
 
 impl<S: Storage> Ui<S> {
@@ -251,6 +297,14 @@ impl<S: Storage> Ui<S> {
             stats: None,
             now: None,
             session: false,
+            power: power::Monitor::default(),
+            overlay: None,
+            device: Device::default(),
+            device_unsaved: false,
+            device_loaded: false,
+            overlay_only: false,
+            overlay_until: None,
+            clock_ms: 0,
         };
         let state = progress::load_state(&mut ui.storage);
         if let Some(size) = state.size {
@@ -258,6 +312,10 @@ impl<S: Storage> Ui<S> {
         }
         ui.load_stats();
         ui.recent_from(state);
+        if let Ok(device) = Device::load(&mut ui.storage) {
+            ui.device = device;
+            ui.device_loaded = true;
+        }
         ui
     }
 
@@ -299,6 +357,7 @@ impl<S: Storage> Ui<S> {
     pub fn flush(&mut self) {
         self.save(true);
         self.save_size();
+        self.save_device();
     }
 
     fn save_size(&mut self) {
@@ -326,6 +385,116 @@ impl<S: Storage> Ui<S> {
     /// Stats stamps events with it.
     pub fn set_time(&mut self, now: Option<Timestamp>) {
         self.now = now;
+    }
+
+    /// The time since start, in ms. Call it before `handle` and
+    /// `set_battery`, and again at `deadline`: a toast goes then.
+    pub fn tick(&mut self, ms: u64) {
+        self.clock_ms = ms;
+        if self.overlay_until.is_some_and(|until| ms >= until) {
+            self.close_overlay();
+        }
+    }
+
+    /// When `tick` must run next for something to change by itself.
+    pub fn deadline(&self) -> Option<u64> {
+        self.overlay_until
+    }
+
+    /// A new battery reading; `None` if the gauge didn't answer. Redraws
+    /// what shows it, and warns or says it's charging.
+    pub fn set_battery(&mut self, battery: Option<Battery>) {
+        let (changed, notice) = self.power.update(battery);
+        if changed {
+            // The firmware skips the update if no pixel changed (a screen
+            // without the battery on it).
+            self.mark(Refresh::Partial);
+        }
+        match notice {
+            Some(Notice::Low(percent)) => self.show(Overlay::LowBattery(percent), None),
+            Some(Notice::Charging(percent)) => self.show(Overlay::Charging(percent), Some(self.clock_ms + TOAST_MS)),
+            None => {}
+        }
+    }
+
+    pub fn battery(&self) -> Option<Battery> {
+        self.power.battery()
+    }
+
+    /// What shows over the screen, if anything.
+    pub fn overlay(&self) -> Option<Overlay> {
+        self.overlay
+    }
+
+    fn show(&mut self, overlay: Overlay, until: Option<u64>) {
+        // A toast doesn't take the pull-down from under a finger. The
+        // charging toast does replace the low battery dialog: plugged in,
+        // it's no longer true.
+        if matches!(overlay, Overlay::Charging(_)) && self.overlay == Some(Overlay::Frontlight) {
+            return;
+        }
+        if self.overlay == Some(Overlay::Frontlight) {
+            self.save_device();
+        }
+        if self.overlay != Some(overlay) {
+            self.overlay = Some(overlay);
+            // Over text or grays, DU leaves ghosts and doesn't reach full
+            // black, and driving only the changed pixels left halos round
+            // the old text on the panel: every pixel, like a page turn.
+            self.mark(Refresh::Screen);
+        }
+        self.overlay_until = until;
+    }
+
+    fn close_overlay(&mut self) {
+        if let Some(closed) = self.overlay.take() {
+            self.overlay_until = None;
+            // DU would leave the overlay's text as a ghost, as it does
+            // the screen's when one appears.
+            self.mark(Refresh::Screen);
+            if closed == Overlay::Frontlight {
+                self.save_device();
+            }
+        }
+    }
+
+    /// The frontlight as set; the firmware applies it when it changes.
+    pub fn light(&self) -> Light {
+        self.device.light
+    }
+
+    fn set_light(&mut self, light: Light) {
+        let light = light.clamped();
+        if light != self.device.light {
+            self.device.light = light;
+            self.device_unsaved = true;
+            if self.overlay == Some(Overlay::Frontlight) {
+                self.mark_overlay();
+            } else {
+                self.mark(Refresh::Partial);
+            }
+        }
+    }
+
+    /// Writes the device settings if they changed, unless they couldn't be
+    /// read at start and still can't: then the file on the card is kept.
+    fn save_device(&mut self) {
+        if !self.device_unsaved {
+            return;
+        }
+        if !self.device_loaded {
+            match Device::load(&mut self.storage) {
+                Ok(mut loaded) => {
+                    // Keep what the card holds; only the light was set since.
+                    loaded.light = self.device.light;
+                    self.device = loaded;
+                    self.device_loaded = true;
+                }
+                Err(_) => return,
+            }
+        }
+        // A failed write tries again at the next change.
+        self.device_unsaved = self.device.save(&mut self.storage).is_err();
     }
 
     /// Loads Reading Stats once the card can be read; until then events are
@@ -433,6 +602,29 @@ impl<S: Storage> Ui<S> {
 
     fn handle_event(&mut self, event: Event) {
         self.sync_style();
+        if let Some(overlay) = self.overlay {
+            match (overlay, event) {
+                (Overlay::LowBattery(_) | Overlay::Frontlight, Event::Tap(point)) => {
+                    let mut frame = Frame::hit_test(point);
+                    screens::overlay::build(&mut frame, overlay, self.device.light);
+                    if let Some(action) = frame.hit() {
+                        self.act(action);
+                    }
+                    return;
+                }
+                // Any key closes the dialog, as its OK does.
+                (Overlay::LowBattery(_), Event::Key(_)) => return self.close_overlay(),
+                (Overlay::LowBattery(_), _) => return,
+                // The volume keys step the brightness; a swipe up closes.
+                (Overlay::Frontlight, Event::Key(Key::VolumeUp)) => return self.act(Action::LightStep { warmth: false, delta: light::STEP as i8 }),
+                (Overlay::Frontlight, Event::Key(Key::VolumeDown)) => return self.act(Action::LightStep { warmth: false, delta: -(light::STEP as i8) }),
+                (Overlay::Frontlight, Event::Swipe(Swipe::Up)) => return self.close_overlay(),
+                (Overlay::Frontlight, Event::PullDown | Event::KeyHold(Key::Home) | Event::Swipe(_) | Event::LongPress(_)) => return,
+                // A toast, or the pull-down on any other key: it goes, and
+                // the input does what it does.
+                _ => self.close_overlay(),
+            }
+        }
         match event {
             Event::Key(Key::Home) => self.home(),
             // In go to, the keys step the value: up and next add.
@@ -442,7 +634,7 @@ impl<S: Storage> Ui<S> {
             Event::Key(Key::Prev | Key::VolumeUp) | Event::Swipe(Swipe::Right | Swipe::Down) => self.turn(-1),
             Event::Key(Key::Next | Key::VolumeDown) | Event::Swipe(Swipe::Left | Swipe::Up) => self.turn(1),
             Event::Tap(point) => {
-                let mut frame = Frame::hit_test(point);
+                let mut frame = Frame::hit_test(point).with_battery(self.battery());
                 screens::build(self.screen(), &self.ctx(), &mut frame);
                 if let Some(action) = frame.hit() {
                     self.act(action);
@@ -450,7 +642,8 @@ impl<S: Storage> Ui<S> {
             }
             // POWER is the firmware's (sleep, power-off). BOOT confirms go to,
             // above. Holds and long presses are kept for later shortcuts
-            // (hold HOME: frontlight pull-down).
+            // (hold HOME: the frontlight pull-down, above).
+            Event::PullDown | Event::KeyHold(Key::Home) => self.show(Overlay::Frontlight, None),
             Event::Key(Key::Power | Key::Boot) | Event::KeyHold(_) | Event::LongPress(_) => {}
         }
     }
@@ -468,6 +661,20 @@ impl<S: Storage> Ui<S> {
                 }
             }
             Action::Nothing => {}
+            Action::CloseOverlay => self.close_overlay(),
+            Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
+            // Changing a value turns the light on: that's what the user wants to see.
+            Action::LightStep { warmth, delta } => {
+                let mut light = Light { on: true, ..self.device.light };
+                let value = if warmth { &mut light.warmth } else { &mut light.brightness };
+                *value = light::step(*value, delta);
+                self.set_light(light);
+            }
+            Action::LightSet { warmth, value } => {
+                let mut light = Light { on: true, ..self.device.light };
+                *(if warmth { &mut light.warmth } else { &mut light.brightness }) = value;
+                self.set_light(light);
+            }
             Action::PrevPage => self.turn(-1),
             Action::NextPage => self.turn(1),
             Action::OpenBook(i) => {
@@ -846,16 +1053,37 @@ impl<S: Storage> Ui<S> {
 
     fn mark(&mut self, refresh: Refresh) {
         self.dirty = Some(self.dirty.map_or(refresh, |d| d.max(refresh)));
+        self.overlay_only = false;
+    }
+
+    /// Only the overlay's own content changed: the next render draws the
+    /// overlay over the last frame, not the screen under it again (on the
+    /// reader that's a page of rasterizing per slider tap).
+    fn mark_overlay(&mut self) {
+        let only = self.dirty.is_none() || self.overlay_only;
+        self.mark(Refresh::Partial);
+        self.overlay_only = only;
     }
 
     /// Draws the screen if anything changed since the last call, and says
-    /// how the panel should show it. `None`: nothing to show.
+    /// how the panel should show it. `None`: nothing to show. Call it with
+    /// the target it drew on last: a change inside an overlay draws only the
+    /// overlay, which covers its whole area, over that frame.
     pub fn render<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<Option<Refresh>, D::Error> {
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
         self.sync_style();
-        let mut frame = Frame::draw(target);
-        screens::build(self.screen(), &self.ctx(), &mut frame);
-        frame.finish()?;
+        let battery = self.battery();
+        let overlay_only = core::mem::take(&mut self.overlay_only) && self.overlay.is_some();
+        if !overlay_only {
+            let mut frame = Frame::draw(target).with_battery(battery);
+            screens::build(self.screen(), &self.ctx(), &mut frame);
+            frame.finish()?;
+        }
+        if let Some(overlay) = self.overlay {
+            let mut frame = Frame::over(target).with_battery(battery);
+            screens::overlay::build(&mut frame, overlay, self.device.light);
+            frame.finish()?;
+        }
         Ok(Some(refresh))
     }
 }
@@ -1307,5 +1535,197 @@ mod tests {
             tap(&mut ui, 40, 90);
             assert_eq!(ui.screen(), Screen::Home { page: 0 }, "{screen:?}");
         }
+    }
+
+    fn battery(percent: u8, charging: bool) -> Option<Battery> {
+        Some(Battery { percent, charging })
+    }
+
+    #[test]
+    fn low_battery_dialog_takes_every_input_until_closed() {
+        let mut ui = new();
+        rendered(&mut ui);
+        ui.set_battery(battery(5, false));
+        assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        // The library row on home is under the dialog's background.
+        tap(&mut ui, 300, 820);
+        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)));
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.overlay(), None, "a key closes it");
+        assert_eq!(ui.screen(), Screen::Home { page: 0 }, "and does nothing else");
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+    }
+
+    #[test]
+    fn the_dialogs_ok_closes_it() {
+        let mut ui = new();
+        ui.set_battery(battery(4, false));
+        // The OK button is the dialog's last row: find it by scanning down.
+        let ok = (380..1216).step_by(4).find(|&y| {
+            let mut frame = Frame::hit_test(Point::new(342, y));
+            screens::overlay::build(&mut frame, Overlay::LowBattery(4), Light::default());
+            frame.hit() == Some(Action::CloseOverlay)
+        });
+        let y = ok.expect("the dialog has an OK button");
+        tap(&mut ui, 342, y);
+        assert_eq!(ui.overlay(), None);
+    }
+
+    #[test]
+    fn charging_toast_goes_by_itself_or_with_the_next_input() {
+        let mut ui = new();
+        ui.tick(1000);
+        ui.set_battery(battery(60, false));
+        ui.set_battery(battery(60, true));
+        assert_eq!(ui.overlay(), Some(Overlay::Charging(60)));
+        assert_eq!(ui.deadline(), Some(1000 + TOAST_MS));
+        rendered(&mut ui);
+        ui.tick(1000 + TOAST_MS - 1);
+        assert_eq!(rendered(&mut ui), None);
+        ui.tick(1000 + TOAST_MS);
+        assert_eq!(ui.overlay(), None);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+
+        ui.set_battery(battery(60, false));
+        ui.set_battery(battery(61, true));
+        tap(&mut ui, 300, 820);
+        assert_eq!(ui.overlay(), None);
+        assert_eq!(ui.screen(), Screen::Library { page: 0 }, "the tap still opens the library");
+    }
+
+    #[test]
+    fn plugging_in_replaces_the_low_battery_dialog_with_the_toast() {
+        let mut ui = new();
+        ui.set_battery(battery(4, false));
+        assert_eq!(ui.overlay(), Some(Overlay::LowBattery(4)));
+        ui.set_battery(battery(4, true));
+        assert_eq!(ui.overlay(), Some(Overlay::Charging(4)));
+    }
+
+    #[test]
+    fn a_new_percent_redraws_and_a_failed_read_does_not() {
+        let mut ui = new();
+        ui.set_battery(battery(80, false));
+        rendered(&mut ui);
+        ui.set_battery(None);
+        assert_eq!(rendered(&mut ui), None);
+        ui.set_battery(battery(79, false));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert_eq!(ui.battery(), battery(79, false));
+    }
+
+    fn light_of(ui: &Ui) -> Light {
+        ui.light()
+    }
+
+    #[test]
+    fn pull_down_opens_sets_the_light_and_saves_on_close() {
+        let mut ui = new();
+        assert_eq!(light_of(&ui), Light::default());
+        ui.handle(Event::PullDown);
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        // The header row toggles the light.
+        tap(&mut ui, 342, 24 + 40);
+        assert!(light_of(&ui).on);
+        ui.handle(Event::Key(Key::VolumeUp));
+        assert_eq!(light_of(&ui).brightness, 45);
+        // Not saved while open: one card write per visit.
+        assert_eq!(Device::load(&mut ui.storage).unwrap(), Device::default());
+        // A tap below closes it and doesn't reach home.
+        tap(&mut ui, 300, 820);
+        assert_eq!(ui.overlay(), None);
+        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(Device::load(&mut ui.storage).unwrap().light, Light { on: true, brightness: 45, warmth: 30 });
+        // Restored at the next start.
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).light(), Light { on: true, brightness: 45, warmth: 30 });
+    }
+
+    #[test]
+    fn the_tracks_and_steps_set_values_and_turn_the_light_on() {
+        let mut ui = new();
+        rendered(&mut ui);
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "it appears with an update of every pixel");
+        // Find the warmth track's 100% stop and the brightness -.
+        let find = |want: Action| {
+            (0..screens::overlay::pull_down_height()).step_by(4).flat_map(|y| (0..684).step_by(4).map(move |x| (x, y))).find(|&(x, y)| {
+                let mut frame = Frame::hit_test(Point::new(x, y));
+                screens::overlay::build(&mut frame, Overlay::Frontlight, Light::default());
+                frame.hit() == Some(want)
+            })
+        };
+        let (x, y) = find(Action::LightSet { warmth: true, value: 100 }).expect("warmth 100% stop");
+        tap(&mut ui, x, y);
+        assert_eq!(light_of(&ui), Light { on: true, brightness: 40, warmth: 100 });
+        let (x, y) = find(Action::LightStep { warmth: false, delta: -5 }).expect("brightness -");
+        for _ in 0..20 {
+            tap(&mut ui, x, y);
+        }
+        assert_eq!(light_of(&ui).brightness, 1, "never below 1%");
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        // HOME closes it and goes home as usual.
+        ui.handle(Event::Key(Key::Home));
+        assert_eq!(ui.overlay(), None);
+    }
+
+    #[test]
+    fn the_charging_toast_skips_the_open_pull_down_but_the_warning_shows() {
+        let mut ui = new();
+        ui.set_battery(battery(50, false));
+        ui.handle(Event::PullDown);
+        ui.set_battery(battery(50, true));
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        ui.set_battery(battery(5, false));
+        assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)), "the warning still shows");
+    }
+
+    #[test]
+    fn a_swipe_down_lower_on_the_screen_still_turns_pages() {
+        let mut ui = new();
+        ui.handle(Event::Key(Key::Next));
+        ui.handle(Event::Swipe(Swipe::Down));
+        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.overlay(), None);
+    }
+
+    /// A target that counts the pixels drawn.
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl OriginDimensions for Count {
+        fn size(&self) -> Size {
+            crate::SCREEN_SIZE
+        }
+    }
+
+    impl DrawTarget for Count {
+        type Color = Gray4;
+        type Error = core::convert::Infallible;
+
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+            self.0 += pixels.into_iter().count();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slider_step_redraws_only_the_pull_down() {
+        let mut ui = new();
+        ui.handle(Event::PullDown);
+        let mut full = Count::default();
+        let _ = ui.render(&mut full);
+        ui.handle(Event::Key(Key::VolumeUp));
+        let mut step = Count::default();
+        assert_eq!(ui.render(&mut step), Ok(Some(Refresh::Partial)));
+        assert!(step.0 * 2 < full.0, "{} pixels for a step, {} for the screen", step.0, full.0);
+        // Closing it redraws the screen.
+        ui.handle(Event::Swipe(Swipe::Up));
+        let mut closed = Count::default();
+        let _ = ui.render(&mut closed);
+        assert!(closed.0 > step.0);
     }
 }

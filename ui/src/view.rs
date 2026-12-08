@@ -14,6 +14,7 @@ use crate::{
         text::{self, Align, Buf, Font},
     },
     nav::Action,
+    power::{self, Battery},
 };
 
 // Sizes from `design/tokens.css`.
@@ -75,6 +76,8 @@ pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     top: i32,
     /// First used row from the bottom.
     bottom: i32,
+    /// What the strip and the reader's status bar show.
+    battery: Option<Battery>,
 }
 
 impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
@@ -86,7 +89,22 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     fn blank(target: Option<&'t mut D>, tap: Option<Point>) -> Self {
-        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32 }
+        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32, battery: None }
+    }
+
+    /// A pass that draws on `target` over what it shows (an overlay).
+    pub fn over(target: &'t mut D) -> Self {
+        Self::blank(Some(target), None)
+    }
+
+    /// Sets the battery the strip and the status bar show.
+    pub fn with_battery(mut self, battery: Option<Battery>) -> Self {
+        self.battery = battery;
+        self
+    }
+
+    pub fn battery(&self) -> Option<Battery> {
+        self.battery
     }
 
     /// Ends a drawing pass with the first draw error, if any.
@@ -151,7 +169,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
 
     /// The system strip: time left; Wi-Fi and battery right (`strip`).
     /// `note` is centered, for "Sample data" on screens showing placeholders.
-    pub fn strip(&mut self, time: &str, wifi: bool, battery: &str, note: Option<&str>) {
+    pub fn strip(&mut self, time: &str, wifi: bool, note: Option<&str>) {
         let area = self.take(STRIP);
         let font = &text::REGULAR_22;
         let top = area.top_left.y + (STRIP as i32 - font.line_height()) / 2;
@@ -161,10 +179,17 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         if let Some(note) = note {
             self.text(&text::BOLD_22, note, Point::new(LEFT, top), CONTENT_WIDTH, Align::Center, INK);
         }
-        self.text(font, battery, Point::new(LEFT, top), CONTENT_WIDTH, Align::Right, INK);
+        // No number while the gauge hasn't answered: only the icon.
+        let mut percent = Buf::<8>::new();
+        if let Some(b) = self.battery {
+            // Fits: at most "100%".
+            let _ = write!(percent, "{}%", b.percent);
+        }
+        self.text(font, percent.as_str(), Point::new(LEFT, top), CONTENT_WIDTH, Align::Right, INK);
         let gap = 16;
-        let battery_x = right - font.width(battery) - gap - IconSize::S as i32;
-        self.icon(Icon::Battery, IconSize::S, Point::new(battery_x, icon_top), INK);
+        let text_gap = if percent.as_str().is_empty() { 0 } else { font.width(percent.as_str()) + gap };
+        let battery_x = right - text_gap - IconSize::S as i32;
+        self.icon(power::icon(self.battery), IconSize::S, Point::new(battery_x, icon_top), INK);
         let wifi_icon = if wifi { Icon::Wifi } else { Icon::WifiOff };
         self.icon(wifi_icon, IconSize::S, Point::new(battery_x - gap - IconSize::S as i32, icon_top), INK);
     }
@@ -338,7 +363,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     /// Toggle with its right edge at `right`, centered on `center_y` (`toggle`).
-    fn toggle(&mut self, on: bool, right: i32, center_y: i32) {
+    pub fn toggle(&mut self, on: bool, right: i32, center_y: i32) {
         let size = Size::new(72, 40);
         let area = Rectangle::new(Point::new(right - size.width as i32, center_y - size.height as i32 / 2), size);
         let knob_x = if on { area.top_left.x + 72 - 2 - 4 - 28 } else { area.top_left.x + 2 + 4 };

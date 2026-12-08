@@ -25,7 +25,7 @@ use std::{
 };
 
 use embedded_graphics::prelude::Point;
-use kinda_ui::{Event, Gestures, Inputs, Key, SCREEN_SIZE, Ui};
+use kinda_ui::{Event, Gestures, Inputs, Key, SCREEN_SIZE, Ui, power::Battery};
 use sdl2::{
     event::{Event as SdlEvent, WindowEvent},
     keyboard::Keycode,
@@ -103,8 +103,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut inputs = Inputs::default();
     let mut panel = false;
     let mut upload = false;
+    // A made-up battery: B steps it down, C plugs and unplugs USB.
+    let mut battery = Battery { percent: 82, charging: false };
+    ui.set_battery(Some(battery));
     loop {
         let now_ms = started.elapsed().as_millis() as u64;
+        ui.tick(now_ms);
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
             ui.set_time(local_time(utc_offset));
@@ -127,7 +131,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Sleep until something happens; while anything is held, wake every
         // POLL_MS so holds and long presses fire on time.
         let held = inputs != Inputs::default();
-        let first = if held { events.wait_event_timeout(POLL_MS) } else { Some(events.wait_event()) };
+        // Wake for the UI's deadline too (a toast going).
+        let until_deadline = ui.deadline().map(|d| d.saturating_sub(started.elapsed().as_millis() as u64).max(1) as u32);
+        let wait = if held { Some(POLL_MS) } else { None };
+        let first = match wait.into_iter().chain(until_deadline).min() {
+            Some(ms) => events.wait_event_timeout(ms),
+            None => Some(events.wait_event()),
+        };
         for event in first.into_iter().chain(events.poll_iter()) {
             let before = inputs;
             match event {
@@ -146,6 +156,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                     panel = !panel;
                     upload = true;
                     println!("panel preview: {}", if panel { "on" } else { "off" });
+                }
+                SdlEvent::KeyDown { keycode: Some(Keycode::B), repeat: false, .. } => {
+                    battery.percent = match battery.percent {
+                        p if p > 20 => 20,
+                        p if p > 5 => 5,
+                        p if p > 2 => 2,
+                        _ => 82,
+                    };
+                    println!("battery: {}%", battery.percent);
+                    ui.tick(started.elapsed().as_millis() as u64);
+                    ui.set_battery(Some(battery));
+                }
+                SdlEvent::KeyDown { keycode: Some(Keycode::C), repeat: false, .. } => {
+                    battery.charging = !battery.charging;
+                    println!("USB {}", if battery.charging { "in" } else { "out" });
+                    ui.tick(started.elapsed().as_millis() as u64);
+                    ui.set_battery(Some(battery));
                 }
                 SdlEvent::KeyDown { keycode: Some(code), repeat: false, .. } => set_key(&mut inputs, code, true),
                 SdlEvent::KeyUp { keycode: Some(code), .. } => set_key(&mut inputs, code, false),
@@ -247,9 +274,15 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("library-restyled", Some(tap(300, 820))),
         ("library-restyled-2", Some(Event::Key(Key::Next))),
         ("epub-tam-the-restyled", Some(tap(300, 2 + 48 + 96 + 60))),
+        ("frontlight", Some(Event::PullDown)),
+        ("frontlight-on", Some(tap(342, 64))),
+        ("frontlight-warm", Some(Event::Key(Key::VolumeUp))),
+        ("frontlight-closed", Some(tap(342, 900))),
     ];
     let mut ui = Ui::new(storage);
+    ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
+    let steps_len = steps.len();
     for (i, (name, event)) in steps.into_iter().enumerate() {
         if let Some(event) = event {
             ui.handle(event);
@@ -259,6 +292,18 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         let path = dir.join(format!("{i:02}-{name}.pgm"));
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
+    }
+    // The battery states over the last screen: low, then charging.
+    let n = steps_len;
+    for (i, (name, battery)) in [("low-battery", (5, false)), ("battery-ok", (5, false)), ("charging", (6, true))].into_iter().enumerate() {
+        match name {
+            "battery-ok" => ui.handle(Event::Key(Key::Boot)),
+            _ => ui.set_battery(Some(Battery { percent: battery.0, charging: battery.1 })),
+        }
+        let Ok(refresh) = ui.render(&mut fb);
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {refresh:?}", path.display(), ui.overlay());
     }
     Ok(())
 }

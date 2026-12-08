@@ -16,7 +16,7 @@ use crate::{
     nav::Action,
     reader::Reader,
     ruled,
-    statusbar::{self, ReaderState, TextSize},
+    statusbar::{self, Battery, ReaderState, TextSize},
     view::Frame,
 };
 
@@ -46,7 +46,7 @@ pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader
 }
 
 /// What the status bar engine gets about the page.
-pub fn state(reader: &Reader) -> ReaderState<'_> {
+pub fn state(reader: &Reader, battery: Option<Battery>) -> ReaderState<'_> {
     let (page, pages) = reader.page_in_chapter();
     ReaderState {
         book_title: &reader.book().title,
@@ -56,11 +56,11 @@ pub fn state(reader: &Reader) -> ReaderState<'_> {
         page: reader.book().stable_page(reader.position()),
         book_progress: reader.progress(),
         chapter_progress: (page + 1) as f32 / pages as f32,
-        // Estimates need reading history (exercise 3); the clock and the
-        // battery come with M4.
+        // Estimates need reading history (exercise 3); the clock comes
+        // with the RTC.
         minutes_left_in_chapter: None,
         minutes_left_in_book: None,
-        battery: None,
+        battery,
         time: None,
         date: None,
     }
@@ -72,6 +72,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &R
     let area = reader.area();
     let (left, width) = (area.top_left.x, area.size.width);
     let screen_h = SCREEN_SIZE.height as i32;
+    let battery = frame.battery();
     frame.paint(|t| {
         if !statusbar::IMPLEMENTED {
             let font = &text::REGULAR_22;
@@ -84,7 +85,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &R
         }
         // A config that doesn't parse shows no bar; the settings screen says why.
         let Ok(config) = statusbar::DEFAULT.parse::<statusbar::Config>() else { return Ok(()) };
-        let rendered = config.render(&state(reader));
+        let rendered = config.render(&state(reader, battery));
         let font = match rendered.text_size {
             TextSize::Small => &text::REGULAR_20,
             TextSize::Medium => &text::REGULAR_22,

@@ -8,6 +8,8 @@ extern crate alloc;
 mod board;
 mod disk;
 mod epd;
+mod gauge;
+mod light;
 mod sd;
 mod storage;
 mod tps;
@@ -36,13 +38,15 @@ use kinda_panel::{
     waveform,
 };
 use embassy_futures::{
-    join::join,
-    select::{Either, select},
+    join::join3,
+    select::{Either4, select4},
     yield_now,
 };
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex, signal::Signal};
 use kinda_ui::{
     Event, Gestures, Inputs, Key, Refresh, Ui,
+    light::Light,
+    power::Battery,
     storage::{NoCard, Storage, StorageError},
 };
 use static_cell::{ConstStaticCell, StaticCell};
@@ -62,6 +66,11 @@ const GC16_EVERY: u32 = 6;
 const FORCE_OFF: Duration = Duration::from_secs(6);
 /// How often the inputs are read.
 const POLL: Duration = Duration::from_millis(20);
+/// How often the charger is asked whether USB is in: a plug-in shows
+/// within this.
+const USB_POLL: Duration = Duration::from_secs(1);
+/// How often the gauge is read; also at once when USB comes or goes.
+const GAUGE_POLL: Duration = Duration::from_secs(30);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
@@ -150,14 +159,38 @@ async fn main(_spawner: Spawner) {
         .with_data3(peripherals.GPIO23);
     let storage = mount_card(slot);
 
+    // The frontlight: cool on GPIO6, warm on GPIO7, RMT channels 0 and 2
+    // (1 is the panel's CKV).
+    let light_config = TxConfig::default().with_idle_level(Level::Low);
+    let cool = rmt.tx_channel(peripherals.RMT_CH0, light_config).expect("cool light channel").with_pin(peripherals.GPIO6);
+    let warm = rmt.tx_channel(peripherals.RMT_CH2, light_config).expect("warm light channel").with_pin(peripherals.GPIO7);
+
+    // The battery before the first draw, so boot shows it in one update.
+    let first_reading = gauge::read(&mut bus);
+    log::info!("battery: {first_reading:?}");
     let board = Mutex::new(Board { bus, expander });
-    let events = Channel::new();
-    let power = Signal::new();
+    let links = Links { events: Channel::new(), power: Signal::new(), battery: Signal::new(), light: light::Wanted::new() };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
     let mut screen = Screen { shown: Gray::new(), next: Gray::new(), pairs: PAIRS.take() };
-    let ui = Ui::new(storage);
-    join(input_loop(&board, &boot_key, &events, &power), ui_loop(ui, &mut screen, &mut panel, &board, &events, &power)).await;
+    let mut ui = Ui::new(storage);
+    ui.set_battery(first_reading.ok().map(battery_of));
+    if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
+        // Too low to boot: save nothing new, sleep before the panel draws.
+        log::warn!("battery critical at boot: {first_reading:?}");
+        links.power.signal(());
+    }
+    // The saved light comes on before the first draw.
+    // Not when the battery is too low to boot: it powers off at once.
+    if !links.power.signaled() {
+        links.light.signal(ui.light());
+    }
+    join3(
+        input_loop(&board, &boot_key, &links),
+        ui_loop(ui, &mut screen, &mut panel, &board, &links),
+        light::run(cool, warm, &links.light),
+    )
+    .await;
 }
 
 /// The card's storage, or why there's none (the library then says so).
@@ -256,6 +289,20 @@ type Shared<T> = Mutex<NoopRawMutex, T>;
 type Events = Channel<NoopRawMutex, Event, 16>;
 /// Raised by the input loop when POWER is held: the UI loop saves, then cuts power.
 type PowerOff = Signal<NoopRawMutex, ()>;
+/// The latest battery reading, `None` if the gauge didn't answer.
+type BatterySignal = Signal<NoopRawMutex, Option<gauge::Reading>>;
+
+/// What the loops tell each other.
+struct Links {
+    /// Input loop to UI loop: gestures.
+    events: Events,
+    /// Input loop (POWER held) or a critical battery to UI loop.
+    power: PowerOff,
+    /// Input loop to UI loop: battery readings.
+    battery: BatterySignal,
+    /// UI loop to the frontlight task.
+    light: light::Wanted,
+}
 
 /// Logs every I²C address that answers, then the chip ids.
 fn i2c_scan(bus: &mut Bus, label: &str) {
@@ -267,6 +314,12 @@ fn i2c_scan(bus: &mut Bus, label: &str) {
         }
     }
     board::log_chip_ids(bus);
+}
+
+/// What the UI shows of a reading: the charging icon while USB is in,
+/// charging or full.
+fn battery_of(r: gauge::Reading) -> Battery {
+    Battery { percent: r.percent, charging: r.usb }
 }
 
 /// How an update drives the panel. Following CrossPoint on this panel: page
@@ -463,9 +516,16 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
 
 /// Polls every input each `POLL`, turns samples into gestures for the UI,
 /// and asks the UI loop to power off when POWER is held for 2 s.
-async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events, power: &PowerOff) -> ! {
+async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) -> ! {
+    let Links { events, power, battery, .. } = links;
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
+    // When the charger and the gauge were last read; `None`: read now.
+    let mut usb_read: Option<Instant> = None;
+    // Read once before the first draw.
+    let mut gauge_read = Some(Instant::now());
+    let mut usb = None;
+    let mut usb_failed = false;
     let mut power_down_since: Option<Instant> = None;
     // The UI loop was asked to power off during this hold.
     let mut requested = false;
@@ -493,6 +553,34 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, events: &Events
                 power_down_since = None;
                 requested = false;
             }
+            if usb_read.is_none_or(|at| at.elapsed() >= USB_POLL) {
+                usb_read = Some(Instant::now());
+                match gauge::usb(bus) {
+                    Ok(now) => {
+                        if usb.is_some_and(|was| was != now) {
+                            // Plugged or unplugged: read the gauge now, for the toast.
+                            gauge_read = None;
+                        }
+                        usb = Some(now);
+                        usb_failed = false;
+                    }
+                    // Once per run of failures: plug-ins then show only with the gauge poll.
+                    Err(e) if !usb_failed => {
+                        log::warn!("charger read failed: {e:?}");
+                        usb_failed = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+            if gauge_read.is_none_or(|at| at.elapsed() >= GAUGE_POLL) {
+                gauge_read = Some(Instant::now());
+                let reading = gauge::read(bus);
+                match &reading {
+                    Ok(r) => log::info!("battery: {r:?}"),
+                    Err(e) => log::warn!("battery read failed: {e:?}"),
+                }
+                battery.signal(reading.ok());
+            }
         }
         gestures.update(inputs, Instant::now().as_millis(), |event| {
             log::info!("{event:?}");
@@ -511,15 +599,24 @@ async fn ui_loop<S: Storage>(
     screen: &mut Screen,
     panel: &mut Epd<'_>,
     board: &Shared<Board>,
-    events: &Events,
-    power: &PowerOff,
+    links: &Links,
 ) -> ! {
+    let Links { events, power, battery, light: wanted_light } = links;
+    let mut light = ui.light();
     // The first update clears the panel; later ones follow the UI's refresh.
     let mut first = true;
     let mut screens = 0u32;
     loop {
+        // The light changes before the panel shows the new value.
+        if ui.light() != light {
+            light = ui.light();
+            wanted_light.signal(light);
+            // Let the frontlight task apply it before the draw.
+            yield_now().await;
+        }
         let drawn = Instant::now();
-        let Ok(refresh) = ui.render(&mut screen.next);
+        // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
+        let Ok(refresh) = if power.signaled() { Ok(None) } else { ui.render(&mut screen.next) };
         if let Some(refresh) = refresh {
             let heap = esp_alloc::HEAP.used() / 1024;
             log::info!("{:?}: {refresh:?}, drawn in {} ms, heap {heap} KB", ui.screen(), drawn.elapsed().as_millis());
@@ -547,10 +644,28 @@ async fn ui_loop<S: Storage>(
             }
             ui.persist();
         }
-        let shown = ui.screen();
+        // What the user sees: a tap aims at the screen and any overlay on it.
+        let shown = (ui.screen(), ui.overlay());
+        let deadline = async {
+            match ui.deadline() {
+                Some(ms) => Timer::at(Instant::from_millis(ms)).await,
+                None => core::future::pending().await,
+            }
+        };
         // Power-off first: it mustn't wait behind queued events.
-        match select(power.wait(), events.receive()).await {
-            Either::Second(event) => {
+        let woke = select4(power.wait(), events.receive(), battery.wait(), deadline).await;
+        ui.tick(Instant::now().as_millis());
+        match woke {
+            Either4::Third(reading) => {
+                ui.set_battery(reading.map(battery_of));
+                if reading.is_some_and(|r| r.critical()) {
+                    log::warn!("battery critical: {reading:?}");
+                    power.signal(());
+                }
+                continue;
+            }
+            Either4::Fourth(()) => continue,
+            Either4::Second(event) => {
                 let started = Instant::now();
                 ui.handle(event);
                 let ms = started.elapsed().as_millis();
@@ -559,9 +674,13 @@ async fn ui_loop<S: Storage>(
                     log::info!("{event:?} took {ms} ms");
                 }
             }
-            Either::First(()) => {
-                // Save the place and the stats, then cut power.
+            Either4::First(()) => {
+                // Save the place and the stats, put the light out, then cut
+                // power: the switch takes up to 3 s of pulses.
                 ui.sleep();
+                light = Light { on: false, ..light };
+                wanted_light.signal(light);
+                yield_now().await;
                 log::info!("power off");
                 Timer::after(Duration::from_millis(50)).await;
                 let mut b = board.lock().await;
@@ -578,8 +697,8 @@ async fn ui_loop<S: Storage>(
             && let Ok(event) = events.try_receive()
         {
             let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
-            if is_tap && ui.screen() != shown {
-                log::info!("dropped {event:?}: the screen changed");
+            if is_tap && (ui.screen(), ui.overlay()) != shown {
+                log::info!("dropped {event:?}: the screen or overlay changed");
                 continue;
             }
             ui.handle(event);

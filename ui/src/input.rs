@@ -12,6 +12,8 @@ pub const HOLD_MS: u64 = 600;
 const TAP_SLOP: i32 = 24;
 /// A touch must travel this far to be a swipe.
 const SWIPE_MIN: i32 = 80;
+/// A swipe down that starts this close to the top is a pull-down.
+pub const PULL_EDGE: i32 = 96;
 
 /// Swipe directions, by the way the finger moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,8 @@ pub enum Event {
     Tap(Point),
     LongPress(Point),
     Swipe(Swipe),
+    /// A swipe down from the top edge: opens the frontlight pull-down.
+    PullDown,
 }
 
 /// Whether a key has a hold action. Those report a press on release, so a
@@ -107,12 +111,13 @@ impl Gestures {
                 if t.held {
                     // The long press was the gesture.
                 } else if d.x.abs().max(d.y.abs()) >= SWIPE_MIN {
-                    emit(Event::Swipe(match (d.x.abs() >= d.y.abs(), d.x > 0, d.y > 0) {
+                    let swipe = match (d.x.abs() >= d.y.abs(), d.x > 0, d.y > 0) {
                         (true, true, _) => Swipe::Right,
                         (true, false, _) => Swipe::Left,
                         (false, _, true) => Swipe::Down,
                         (false, _, false) => Swipe::Up,
-                    }));
+                    };
+                    emit(if swipe == Swipe::Down && t.start.y < PULL_EDGE { Event::PullDown } else { Event::Swipe(swipe) });
                 } else if !t.moved {
                     emit(Event::Tap(t.start));
                 }
@@ -171,6 +176,14 @@ mod tests {
         assert_eq!(events, [Event::Swipe(Swipe::Up)]);
         let events = run(&[(0, touch(500, 600)), (40, touch(300, 620)), (60, NONE)]);
         assert_eq!(events, [Event::Swipe(Swipe::Left)]);
+    }
+
+    #[test]
+    fn a_swipe_down_from_the_top_edge_is_a_pull_down() {
+        let events = run(&[(0, touch(300, 30)), (40, touch(300, 200)), (60, NONE)]);
+        assert_eq!(events, [Event::PullDown]);
+        let events = run(&[(0, touch(300, 300)), (40, touch(300, 500)), (60, NONE)]);
+        assert_eq!(events, [Event::Swipe(Swipe::Down)], "lower down it's a plain swipe");
     }
 
     #[test]

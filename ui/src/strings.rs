@@ -109,3 +109,15 @@ pub const STUB_ABOUT: &str = "About comes with M4, with the battery reading.";
 pub const STUB_STATUS_BAR_OPTION: &str = "Changing the status bar comes with M2.";
 pub const RULED_LINES: &str = "Ruled Lines";
 pub const STUB_RULED_LINES: &str = "Ruled Lines are exercise 2. Their settings screen comes when the drawing works.";
+
+// Battery (M4).
+pub const OK: &str = "OK";
+pub const CHARGING: &str = "Charging";
+/// Followed by the percent: "Battery at 5%".
+pub const BATTERY_AT: &str = "Battery at";
+pub const LOW_BATTERY_BODY: &str = "Charge Kinda soon. At 2% it saves your place and goes to sleep.";
+
+// Frontlight (M4).
+pub const FRONTLIGHT: &str = "Frontlight";
+pub const BRIGHTNESS: &str = "Brightness";
+pub const WARMTH: &str = "Warmth";

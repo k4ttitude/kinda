@@ -3,6 +3,7 @@
 
 mod home;
 mod menu;
+pub mod overlay;
 mod reader;
 mod statusbar;
 mod typography;
@@ -105,7 +106,7 @@ fn notice<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, b
 
 /// The system strip. `sample`: the screen shows placeholder data.
 fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, sample: bool) {
-    frame.strip(sample::TIME, sample::WIFI, sample::BATTERY, sample.then_some(s::SAMPLE_DATA));
+    frame.strip(sample::TIME, sample::WIFI, sample.then_some(s::SAMPLE_DATA));
 }
 
 fn open(screen: Screen) -> Action {
