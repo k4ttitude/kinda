@@ -176,14 +176,18 @@ fn changes_and_grays() {
     assert_eq!(white.changed_rows(&white), None);
     // Portrait x 5..14 is gate rows 670..679.
     assert_eq!(white.changed_rows(&black), Some(670..679));
-    assert_eq!(white.changed_region(&white), None);
+    assert_eq!(white.changed_chunks(&white, 0..GATE_ROWS), 0..0);
     // Portrait y 5..14 is pixels 5..14 of a gate row: chunk 0.
-    assert_eq!(white.changed_region(&black), Some((670..679, 0..1)));
+    assert_eq!(white.changed_chunks(&black, 670..679), 0..1);
     let mut far = Gray::new();
     far.fill_solid(&Rectangle::new(Point::new(5, 30), Size::new(1, 40)), Gray4::BLACK).unwrap();
     far.fill_solid(&Rectangle::new(Point::new(9, 1200), Size::new(1, 1)), Gray4::BLACK).unwrap();
     // Pixels 30..70 and 1200 of gate rows 678 and 674: chunks 1..76.
-    assert_eq!(white.changed_region(&far), Some((674..679, 1..CHUNKS)));
+    assert_eq!(white.changed_chunks(&far, 674..679), 1..CHUNKS);
+    // A tap's margin, clamped at the panel's edges.
+    assert_eq!(tap_region(100..120, 10..12), (84..136, 9..13));
+    assert_eq!(tap_region(0..5, 0..1), (0..21, 0..2));
+    assert_eq!(tap_region(670..GATE_ROWS, 75..CHUNKS), (654..GATE_ROWS, 74..CHUNKS));
 
     let fast = &waveform::GC16_FAST[..];
     let all = || (0..GATE_ROWS, 0..CHUNKS);

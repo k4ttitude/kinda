@@ -104,13 +104,13 @@ impl Gray {
         Some(first..last + 1)
     }
 
-    /// The gate rows and the 16-pixel chunks along them where `self` and
-    /// `next` differ: the smallest box that holds every change. `None` when
-    /// they are the same.
-    pub fn changed_region(&self, next: &Gray) -> Option<(Range<usize>, Range<usize>)> {
-        let rows = self.changed_rows(next)?;
+    /// The 16-pixel chunks, first to last, where `self` and `next` differ
+    /// in gate rows `rows` (from `changed_rows`); empty when they don't. With
+    /// the rows it is one box, so two distant changes give a large one.
+    #[must_use]
+    pub fn changed_chunks(&self, next: &Gray, rows: Range<usize>) -> Range<usize> {
         let (mut first, mut end) = (CHUNKS, 0);
-        for (old, new) in self.word_rows()[rows.clone()].iter().zip(&next.word_rows()[rows.clone()]) {
+        for (old, new) in self.word_rows()[rows.clone()].iter().zip(&next.word_rows()[rows]) {
             if old == new {
                 continue;
             }
@@ -121,7 +121,7 @@ impl Gray {
                 }
             }
         }
-        Some((rows, first..end))
+        first.min(end)..end
     }
 
     /// Copies `rows` of `other` into this image.
@@ -233,6 +233,19 @@ const _: () = assert!(CHUNKS * 4 == ROW_BYTES);
 /// `u32` mask words per gate row, one bit per chunk.
 const MASK_WORDS: usize = CHUNKS.div_ceil(32);
 
+/// Gate rows a tap's region reaches past the change on either side.
+const TAP_MARGIN_ROWS: usize = 16;
+
+/// A tap's region: the changed gate rows and chunks with a margin of
+/// unchanged paper round them (`TAP_MARGIN_ROWS`, one chunk), so the edge
+/// between driven and untouched paper sits away from what changed.
+#[must_use]
+pub fn tap_region(rows: Range<usize>, chunks: Range<usize>) -> (Range<usize>, Range<usize>) {
+    let rows = rows.start.saturating_sub(TAP_MARGIN_ROWS)..(rows.end + TAP_MARGIN_ROWS).min(GATE_ROWS);
+    let chunks = chunks.start.saturating_sub(1)..(chunks.end + 1).min(CHUNKS);
+    (rows, chunks)
+}
+
 /// The first phase of `waveform` that drives any pixel of the box `rows` ×
 /// `chunks` from its gray in `old` to its gray in `new`. An update of that
 /// box can start there: the phases before it are no-ops for every pixel in
@@ -240,6 +253,7 @@ const MASK_WORDS: usize = CHUNKS.div_ceil(32);
 ///
 /// For the trimmed GC16, black to white starts at phase 16 and white to
 /// black at 21; a pixel going to or from a gray may need earlier phases.
+#[must_use]
 pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>) -> usize {
     // The first phase that drives each (from, to), `from << 4 | to`.
     let first: [usize; 256] = core::array::from_fn(|i| {
