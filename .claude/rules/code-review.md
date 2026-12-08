@@ -17,7 +17,7 @@ The reviewer reads these in full when a change touches them, not only the diff, 
 
 - `Epd::scan_rewriting` and the row closure it runs (`fw/src/epd.rs`)
 - The frame builder in `panel/`
-- `SdCard::read` (`fw/src/sd.rs`)
+- `Card::read` (`fw/src/sd.rs`)
 - The UI loop in `fw/src/main.rs`
 - Layout, shaping and the rasterizer in `ui/src/reader/` and `ui/src/fonts/`
 
@@ -111,7 +111,7 @@ The reviewer reads these in full when a change touches them, not only the diff, 
 
 The build enforces these, in `[workspace.lints.clippy]` in the root `Cargo.toml` and `[lints.clippy]` in `fw/Cargo.toml` (keep the two the same):
 
-- deny: `undocumented_unsafe_blocks`, `let_underscore_must_use`, `unwrap_used`
+- deny: `undocumented_unsafe_blocks`, `let_underscore_must_use`, `unwrap_used`, `allow_attributes_without_reason`
 - warn: `wildcard_enum_match_arm`, `large_stack_arrays`, `too_many_lines`, `redundant_clone`, `needless_pass_by_value`
 
 Clippy must finish with no warnings. Allow a lint only with `#[expect(lint, reason = "...")]` on the smallest item that holds it, never a bare `#[allow]`.
