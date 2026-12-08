@@ -8,7 +8,7 @@ use std::{boxed::Box, vec, vec::Vec};
 use embedded_graphics::{pixelcolor::Gray4, primitives::Rectangle};
 
 use super::*;
-use crate::{NOOP, waveform};
+use crate::{FRAME_BYTES, NOOP, ROW_WORDS, frame_rows, waveform};
 
 /// A portrait image as one gray per pixel, the model the tests compare with.
 struct Model(Vec<u8>);
@@ -60,6 +60,11 @@ fn paint(image: &mut Gray, model: &mut Model, rng: &mut Rng) {
     }
 }
 
+/// A frame of no-ops, as the word rows `phase_frame` writes.
+fn noop_frame() -> Vec<FrameRow> {
+    vec![[u32::from_ne_bytes([NOOP; 4]); ROW_WORDS]; GATE_ROWS]
+}
+
 fn code(phase: &waveform::Phase, from: u8, to: u8) -> u8 {
     (phase[usize::from(to)][usize::from(from) / 4] >> (6 - 2 * (from % 4))) & 3
 }
@@ -109,9 +114,10 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
     for (wf, skip) in cases {
         let active = old.active(&new, rows.clone(), skip);
         for (i, phase) in wf.iter().enumerate() {
-            let mut frame = vec![NOOP; FRAME_BYTES];
+            let mut frame_rows = noop_frame();
             pairs.build(phase, skip);
-            old.phase_frame(&new, &pairs, &active, &mut frame, rows.clone());
+            old.phase_frame(&new, &pairs, &active, &mut frame_rows, rows.clone());
+            let frame: &[u8] = bytemuck::cast_slice(&frame_rows);
             for g in rows.clone() {
                 for p in 0..ROW_PIXELS {
                     let got = (frame[g * ROW_BYTES + p / 4] >> (6 - 2 * (p % 4))) & 3;
@@ -183,4 +189,126 @@ fn the_phase_period_lets_rewrites_follow_the_scan() {
     let late: Vec<u32> = (1..=84).map(|r| r * 40).collect();
     let p = phase_period(&late, 600, row, 0, 0);
     assert!(p > 600 * 17 + 84 * 40, "{p}");
+}
+
+/// The byte-wise `Gray::active` that the word version replaced, as `u128`
+/// masks per gate row.
+fn active_bytewise(old: &Gray, new: &Gray, rows: Range<usize>, skip: Skip) -> (Vec<u128>, Vec<u128>) {
+    const CHUNK_BYTES: usize = CHUNK_PIXELS / 2;
+    let white = [WHITE; CHUNK_BYTES];
+    let (mut drives, mut whites) = (Vec::new(), Vec::new());
+    for (old, new) in old.rows()[rows.clone()].iter().zip(&new.rows()[rows]) {
+        let (mut drive, mut both_white) = (0u128, 0u128);
+        for (c, (o, n)) in old.as_chunks::<CHUNK_BYTES>().0.iter().zip(new.as_chunks::<CHUNK_BYTES>().0).enumerate() {
+            let white_stays = o == &white && n == &white;
+            let bit = 1u128 << c;
+            match skip {
+                Skip::Nothing if white_stays => both_white |= bit,
+                Skip::Nothing => drive |= bit,
+                Skip::White if !white_stays => drive |= bit,
+                Skip::Unchanged if o != n => drive |= bit,
+                Skip::White | Skip::Unchanged => {}
+            }
+        }
+        drives.push(drive);
+        whites.push(both_white);
+    }
+    (drives, whites)
+}
+
+/// The byte-wise `Gray::phase_row` that the word version replaced, writing
+/// gate row `row` of a byte frame.
+fn phase_row_bytewise(old: &Gray, new: &Gray, pairs: &PairTable, drive: u128, white: u128, row: usize, frame: &mut [u8]) {
+    const CHUNK_BYTES: usize = CHUNK_PIXELS / 2;
+    let table = &pairs.0;
+    let (old, new) = (&old.rows()[row], &new.rows()[row]);
+    let dst = &mut frame[row * ROW_BYTES..][..ROW_BYTES];
+    let (mut mask, mut white) = (drive, white);
+    let white2 = table[0xFFFF];
+    let white4 = white2 << 4 | white2;
+    while white != 0 {
+        let c = white.trailing_zeros() as usize;
+        white &= white - 1;
+        dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2].fill(white4);
+    }
+    while mask != 0 {
+        let c = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let old = &old[c * CHUNK_BYTES..][..CHUNK_BYTES];
+        let new = &new[c * CHUNK_BYTES..][..CHUNK_BYTES];
+        let dst = &mut dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2];
+        for ((o, n), d) in old.as_chunks::<2>().0.iter().zip(new.as_chunks::<2>().0).zip(dst.iter_mut()) {
+            *d = table[usize::from(o[0]) << 8 | usize::from(n[0])] << 4 | table[usize::from(o[1]) << 8 | usize::from(n[1])];
+        }
+    }
+}
+
+/// Lines of "text" as a book page has them: 24 px bands of every gray each
+/// 40 px, the old page shifted by 20 px, and glyph-sized gaps in the bands.
+fn text_pages() -> (Gray, Gray) {
+    let (mut old, mut new) = (Gray::new(), Gray::new());
+    for (image, shift) in [(&mut new, 0), (&mut old, 20)] {
+        for (i, y) in (60 + shift..1150).step_by(40).enumerate() {
+            image.fill_solid(&Rectangle::new(Point::new(40, y), Size::new(600, 24)), Gray4::new((i % 16) as u8)).unwrap();
+            for x in (50..640).step_by(37) {
+                image.fill_solid(&Rectangle::new(Point::new(x, y + 3), Size::new(5, 17)), Gray4::WHITE).unwrap();
+            }
+        }
+    }
+    (old, new)
+}
+
+#[test]
+fn word_frames_match_the_bytewise_frames() {
+    let mut rng = Rng(3);
+    let (mut old, mut new) = (Gray::new(), Gray::new());
+    let (mut mo, mut mn) = (Model::new(), Model::new());
+    paint(&mut old, &mut mo, &mut rng);
+    paint(&mut new, &mut mn, &mut rng);
+    // White staying white over a band of rows, so Skip::White has work.
+    for image in [&mut old, &mut new] {
+        image.fill_solid(&Rectangle::new(Point::new(0, 0), Size::new(WIDTH, 300)), Gray4::WHITE).unwrap();
+    }
+    let (text_old, text_new) = text_pages();
+    #[expect(clippy::large_stack_arrays, reason = "host test: the thread stack holds the table before it moves to the heap")]
+    let mut pairs = Box::new(PairTable([0; 65536]));
+    let images = [("random", &old, &new), ("text", &text_old, &text_new), ("same", &text_new, &text_new)];
+    let ranges = [0..GATE_ROWS, 43..643, 300..380, 683..684, 1..2];
+    let cases = [
+        (&waveform::DU[..], Skip::Unchanged),
+        (&waveform::GC16[..], Skip::Nothing),
+        (&waveform::GC16[..], Skip::White),
+        (&waveform::GC16_FAST[..], Skip::Unchanged),
+    ];
+    for (name, old, new) in images {
+        for rows in ranges.clone() {
+            for (wf, skip) in cases {
+                let active = old.active(new, rows.clone(), skip);
+                let (drives, whites) = active_bytewise(old, new, rows.clone(), skip);
+                let join = |m: &[u32; MASK_WORDS]| m.iter().rev().fold(0u128, |all, &w| all << 32 | u128::from(w));
+                assert_eq!(active.drive.iter().map(join).collect::<Vec<_>>(), drives, "{name} {rows:?} {skip:?} drive");
+                assert_eq!(active.white.iter().map(join).collect::<Vec<_>>(), whites, "{name} {rows:?} {skip:?} white");
+                // A few phases each, on a frame of junk so untouched bytes show.
+                for phase in wf.iter().step_by(5) {
+                    pairs.build(phase, skip);
+                    let mut words = vec![[0xA5A5_A5A5u32; ROW_WORDS]; GATE_ROWS];
+                    old.phase_frame(new, &pairs, &active, &mut words, rows.clone());
+                    let mut bytes = vec![0xA5u8; FRAME_BYTES];
+                    for (i, row) in rows.clone().enumerate() {
+                        phase_row_bytewise(old, new, &pairs, drives[i], whites[i], row, &mut bytes);
+                    }
+                    assert!(bytemuck::cast_slice::<FrameRow, u8>(&words) == &bytes[..], "{name} {rows:?} {skip:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frame_rows_needs_a_whole_aligned_frame() {
+    let mut words = vec![0u32; FRAME_BYTES / 4 + 1];
+    let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+    assert_eq!(frame_rows(&mut bytes[..FRAME_BYTES]).map(|rows| rows.len()), Some(GATE_ROWS));
+    assert!(frame_rows(&mut bytes[1..=FRAME_BYTES]).is_none(), "misaligned");
+    assert!(frame_rows(&mut bytes[..FRAME_BYTES - 4]).is_none(), "short");
 }

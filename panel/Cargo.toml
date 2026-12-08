@@ -7,6 +7,9 @@ publish.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
+# Safe casts between the image and frame bytes and the u32 words the frame
+# builder reads and writes. `min_const_generics` covers arrays of any length.
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
 
 [lints]
 workspace = true

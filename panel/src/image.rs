@@ -7,7 +7,7 @@
 //! waveforms count them: 0 is black, 15 white.
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::ops::Range;
+use core::ops::{Deref, DerefMut, Range};
 
 use embedded_graphics::{
     pixelcolor::{Gray4, GrayColor},
@@ -15,7 +15,7 @@ use embedded_graphics::{
     primitives::Rectangle,
 };
 
-use crate::{FRAME_BYTES, GATE_ROWS, ROW_BYTES, ROW_PIXELS, waveform::Phase};
+use crate::{FrameRow, GATE_ROWS, ROW_BYTES, ROW_PIXELS, waveform::Phase};
 
 /// Portrait width: one pixel per gate row.
 pub const WIDTH: u32 = GATE_ROWS as u32;
@@ -25,6 +25,10 @@ pub const HEIGHT: u32 = ROW_PIXELS as u32;
 const GRAY_ROW_BYTES: usize = ROW_PIXELS / 2;
 /// Size of the image buffer.
 const BYTES: usize = GATE_ROWS * GRAY_ROW_BYTES;
+/// The same in 32-bit words.
+const GRAY_ROW_WORDS: usize = GRAY_ROW_BYTES / 4;
+const WORDS: usize = BYTES / 4;
+const _: () = assert!(GRAY_ROW_BYTES.is_multiple_of(4));
 // A frame byte holds 4 pixels: two image bytes.
 const _: () = assert!(ROW_PIXELS.is_multiple_of(4) && ROW_BYTES * 2 == GRAY_ROW_BYTES);
 
@@ -39,7 +43,28 @@ pub const LEVEL: [u8; 16] = [0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10, 13, 15];
 
 /// Four bits per pixel in panel order (gate row, then pixel).
 pub struct Gray {
-    pixels: Box<[u8; BYTES]>,
+    pixels: Pixels,
+}
+
+/// The image bytes, stored as `u32` words so that `active` and `phase_row`
+/// read whole words at aligned addresses (one `lw`, where an unaligned
+/// `[u8; 4]` read is four byte loads on this RISC-V). It derefs to the bytes
+/// in memory order. Word `i` covers bytes `4i..4i + 4`: read with
+/// `u32::from_le`, byte `4i + k` is bits `8k..8k + 8`.
+struct Pixels(Box<[u32; WORDS]>);
+
+impl Deref for Pixels {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.0[..])
+    }
+}
+
+impl DerefMut for Pixels {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        bytemuck::cast_slice_mut(&mut self.0[..])
+    }
 }
 
 impl Default for Gray {
@@ -51,8 +76,8 @@ impl Default for Gray {
 impl Gray {
     /// A white image, on the heap (416 KB).
     pub fn new() -> Self {
-        let pixels = vec![WHITE; BYTES].into_boxed_slice().try_into().expect("length is BYTES");
-        Self { pixels }
+        let words = vec![u32::from_ne_bytes([WHITE; 4]); WORDS].into_boxed_slice();
+        Self { pixels: Pixels(words.try_into().expect("length is WORDS")) }
     }
 
     /// Makes every pixel white.
@@ -62,6 +87,11 @@ impl Gray {
 
     fn rows(&self) -> &[[u8; GRAY_ROW_BYTES]] {
         self.pixels.as_chunks::<GRAY_ROW_BYTES>().0
+    }
+
+    /// The gate rows as the stored words, each `[u32; 2]` one 16-pixel chunk.
+    fn word_rows(&self) -> &[[[u32; CHUNK_WORDS]; CHUNKS]] {
+        self.pixels.0.as_chunks::<CHUNK_WORDS>().0.as_chunks::<CHUNKS>().0
     }
 
     /// The gate rows where `self` and `other` differ, first to last; `None`
@@ -96,27 +126,30 @@ impl Gray {
     /// GC16, chunks that are white before and after get a frame byte that
     /// doesn't depend on the image, so they aren't read either.
     pub fn active(&self, next: &Gray, rows: Range<usize>, skip: Skip) -> Active {
-        let old_rows = &self.rows()[rows.clone()];
-        let new_rows = &next.rows()[rows];
-        let white = [WHITE; CHUNK_BYTES];
+        let old_rows = &self.word_rows()[rows.clone()];
+        let new_rows = &next.word_rows()[rows];
         let mut active = Active { drive: Vec::with_capacity(old_rows.len()), white: Vec::with_capacity(old_rows.len()) };
         for (old, new) in old_rows.iter().zip(new_rows) {
-            let (old, _) = old.as_chunks::<CHUNK_BYTES>();
-            let (new, _) = new.as_chunks::<CHUNK_BYTES>();
-            let (mut drive, mut both_white) = (0u128, 0u128);
-            for (c, (o, n)) in old.iter().zip(new).enumerate() {
-                let white_stays = o == &white && n == &white;
-                let bit = 1u128 << c;
-                match skip {
-                    Skip::Nothing if white_stays => both_white |= bit,
-                    Skip::Nothing => drive |= bit,
-                    Skip::White if !white_stays => drive |= bit,
-                    Skip::Unchanged if o != n => drive |= bit,
-                    Skip::White | Skip::Unchanged => {}
+            let (mut drive, mut white) = ([0u32; MASK_WORDS], [0u32; MASK_WORDS]);
+            // One mask word per 32 chunks. Both kinds of chunk are found
+            // without branches; `skip` then picks per word.
+            let groups = old.chunks(32).zip(new.chunks(32));
+            for ((old, new), (drive_bits, white_bits)) in groups.zip(drive.iter_mut().zip(&mut white)) {
+                let (mut stays_white, mut changed) = (0u32, 0u32);
+                for (bit, (o, n)) in old.iter().zip(new).enumerate() {
+                    stays_white |= u32::from(o[0] & o[1] & n[0] & n[1] == u32::MAX) << bit;
+                    changed |= u32::from((o[0] ^ n[0]) | (o[1] ^ n[1]) != 0) << bit;
                 }
+                // The chunks this word covers (12 in the last).
+                let present = u32::MAX >> (32 - old.len());
+                (*drive_bits, *white_bits) = match skip {
+                    Skip::Nothing => (present & !stays_white, stays_white),
+                    Skip::White => (present & !stays_white, 0),
+                    Skip::Unchanged => (changed, 0),
+                };
             }
             active.drive.push(drive);
-            active.white.push(both_white);
+            active.white.push(white);
         }
         active
     }
@@ -124,57 +157,80 @@ impl Gray {
     /// Writes the active chunks of frame rows `rows` for one waveform phase
     /// going from `self` to `next`, through `pairs` built for that phase.
     /// `active` comes from `Gray::active` for these rows. Everything else in
-    /// the frame is left as it is.
-    pub fn phase_frame(&self, next: &Gray, pairs: &PairTable, active: &Active, out: &mut [u8], rows: Range<usize>) {
-        assert_eq!(out.len(), FRAME_BYTES);
-        let dst_rows = &mut out.as_chunks_mut::<ROW_BYTES>().0[rows.clone()];
-        for (i, dst) in rows.clone().zip(dst_rows) {
+    /// the frame (all `GATE_ROWS` rows) is left as it is.
+    pub fn phase_frame(&self, next: &Gray, pairs: &PairTable, active: &Active, frame: &mut [FrameRow], rows: Range<usize>) {
+        assert_eq!(frame.len(), GATE_ROWS);
+        for (i, dst) in rows.clone().zip(&mut frame[rows.clone()]) {
             self.phase_row(next, pairs, active, rows.start, i, dst);
         }
     }
 
     /// One gate row of `phase_frame`: row `row` (in the range `active` was
     /// made for, starting at `first`) into `dst`.
-    pub fn phase_row(&self, next: &Gray, pairs: &PairTable, active: &Active, first: usize, row: usize, dst: &mut [u8; ROW_BYTES]) {
+    ///
+    /// Each 16-pixel chunk is two image words in, one frame word out. The
+    /// masks are walked a `u32` at a time: on this 32-bit core a `u128`
+    /// shift and `trailing_zeros` cost as much as the table lookups.
+    pub fn phase_row(&self, next: &Gray, pairs: &PairTable, active: &Active, first: usize, row: usize, dst: &mut FrameRow) {
         let table = &pairs.0;
-        let (old, new) = (&self.rows()[row], &next.rows()[row]);
-        let (mut mask, mut white) = (active.drive[row - first], active.white[row - first]);
-        if white != 0 {
-            // Two white pixels staying white, then four.
-            let white2 = table[0xFFFF];
-            let white4 = white2 << 4 | white2;
-            while white != 0 {
-                let c = white.trailing_zeros() as usize;
-                white &= white - 1;
-                dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2].fill(white4);
+        let (old, new) = (&self.word_rows()[row], &next.word_rows()[row]);
+        let (drive, white) = (&active.drive[row - first], &active.white[row - first]);
+        // Two white pixels staying white, then four, then a frame word of them.
+        let white2 = u32::from(table[0xFFFF]);
+        let white_word = (white2 << 4 | white2) * 0x0101_0101;
+        for (w, (&drive_bits, &white_bits)) in drive.iter().zip(white).enumerate() {
+            let mut bits = white_bits;
+            while bits != 0 {
+                let c = 32 * w + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(d) = dst.get_mut(c) {
+                    *d = white_word;
+                }
             }
-        }
-        while mask != 0 {
-            let c = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            let old = &old[c * CHUNK_BYTES..][..CHUNK_BYTES];
-            let new = &new[c * CHUNK_BYTES..][..CHUNK_BYTES];
-            let dst = &mut dst[c * CHUNK_BYTES / 2..][..CHUNK_BYTES / 2];
-            for ((o, n), d) in old.as_chunks::<2>().0.iter().zip(new.as_chunks::<2>().0).zip(dst.iter_mut()) {
-                let hi = table[usize::from(o[0]) << 8 | usize::from(n[0])];
-                let lo = table[usize::from(o[1]) << 8 | usize::from(n[1])];
-                *d = hi << 4 | lo;
+            let mut bits = drive_bits;
+            while bits != 0 {
+                let c = 32 * w + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                // `Active` only sets bits below `CHUNKS`.
+                let (Some(d), Some(o), Some(n)) = (dst.get_mut(c), old.get(c), new.get(c)) else { continue };
+                *d = (chunk_codes(table, o[0], n[0]) | chunk_codes(table, o[1], n[1]) << 16).to_le();
             }
         }
     }
 }
 
-/// Pixels per chunk of `Gray::active`, and the image bytes they take.
-const CHUNK_PIXELS: usize = 16;
-const CHUNK_BYTES: usize = CHUNK_PIXELS / 2;
-const _: () = assert!(ROW_PIXELS.is_multiple_of(CHUNK_PIXELS) && ROW_PIXELS / CHUNK_PIXELS <= 128);
+/// The two frame bytes (low byte first) for 8 pixels: the old and new image
+/// words that hold them, as stored. Frame byte `k` is image byte `2k`'s two
+/// codes over image byte `2k + 1`'s.
+// Always inlined, so the 8 table loads stay in `phase_row`'s chunk loop
+// (checked with llvm-objdump).
+#[inline(always)]
+fn chunk_codes(table: &[u8; 65536], old: u32, new: u32) -> u32 {
+    let (o, n) = (u32::from_le(old), u32::from_le(new));
+    // The table indices, `old << 8 | new`, two to a word: image bytes 0 and
+    // 2 in `even` (low half, high half), bytes 1 and 3 in `odd`.
+    let even = (o & 0x00FF_00FF) << 8 | (n & 0x00FF_00FF);
+    let odd = (o & 0xFF00_FF00) | (n >> 8 & 0x00FF_00FF);
+    let code = |i: u32| u32::from(table[i as usize]);
+    (code(even & 0xFFFF) << 4 | code(odd & 0xFFFF)) | (code(even >> 16) << 4 | code(odd >> 16)) << 8
+}
 
-/// The chunks an update drives, per gate row (bit `c` for pixels
-/// `16c..16c + 16`): `drive` from the images, `white` (GC16 only) white
-/// before and after, the same frame byte everywhere.
+/// Pixels per chunk of `Gray::active`, the image words they take, and the
+/// chunks in a gate row. A chunk is one frame word.
+const CHUNK_PIXELS: usize = 16;
+const CHUNK_WORDS: usize = CHUNK_PIXELS / 8;
+const CHUNKS: usize = ROW_PIXELS / CHUNK_PIXELS;
+const _: () = assert!(ROW_PIXELS.is_multiple_of(CHUNK_PIXELS) && CHUNKS * CHUNK_WORDS == GRAY_ROW_WORDS);
+const _: () = assert!(CHUNKS * 4 == ROW_BYTES);
+/// `u32` mask words per gate row, one bit per chunk.
+const MASK_WORDS: usize = CHUNKS.div_ceil(32);
+
+/// The chunks an update drives, per gate row (bit `c % 32` of word `c / 32`
+/// for pixels `16c..16c + 16`): `drive` from the images, `white` (GC16 only)
+/// white before and after, the same frame word everywhere.
 pub struct Active {
-    drive: Vec<u128>,
-    white: Vec<u128>,
+    drive: Vec<[u32; MASK_WORDS]>,
+    white: Vec<[u32; MASK_WORDS]>,
 }
 
 /// Which pixels an update leaves alone, so it needn't compute them.

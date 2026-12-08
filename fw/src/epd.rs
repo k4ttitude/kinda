@@ -20,7 +20,10 @@ use esp_hal::{
     time::{Duration, Instant, Rate},
 };
 
-pub use kinda_panel::{DARKEN, FRAME_BYTES, GATE_ROWS, LIGHTEN, NOOP, ROW_BYTES};
+pub use kinda_panel::{DARKEN, FRAME_BYTES, FrameRow, GATE_ROWS, LIGHTEN, NOOP, ROW_BYTES};
+
+/// Why the frame buffer always casts to word rows.
+const ALIGNED: &str = "esp-hal aligns DMA buffers to 4 bytes and the frame is FRAME_BYTES";
 
 // One gate row is 338 XCL clocks at 20 MHz = 16.9 µs: XLE 9, back porch 4,
 // 304 data, 21 tail.
@@ -104,6 +107,11 @@ impl<'d> Epd<'d> {
         self.frame.as_mut().expect("frame is back after every scan").as_mut_slice()
     }
 
+    /// The next frame as gate rows of words, for the frame builder.
+    pub fn frame_rows_mut(&mut self) -> &mut [FrameRow] {
+        kinda_panel::frame_rows(self.frame_mut()).expect(ALIGNED)
+    }
+
     /// EPDiy's clear: 3 cycles of 10 darken, 10 lighten and 3 no-op frames.
     /// Leaves the screen white and the frame all no-ops. Needs the gate
     /// driver on. Yields between frames so other tasks (input polling) run.
@@ -138,9 +146,11 @@ impl<'d> Epd<'d> {
     /// `rewrite(row, bytes)`, each row once the LCD has sent it, for the next
     /// scan. Returns when the scan is done and every row is rewritten; a
     /// rewrite slower than the scan finishes after it.
-    pub fn scan_rewriting(&mut self, rows: Range<usize>, mut rewrite: impl FnMut(usize, &mut [u8; ROW_BYTES])) {
+    pub fn scan_rewriting(&mut self, rows: Range<usize>, mut rewrite: impl FnMut(usize, &mut FrameRow)) {
         let mut frame = self.frame.take().expect("frame is back after every scan");
-        let base = frame.as_mut_slice().as_mut_ptr();
+        // The slice index checks once that `rows` lies inside the frame.
+        let base = kinda_panel::frame_rows(frame.as_mut_slice()).expect(ALIGNED)[rows.clone()].as_mut_ptr();
+        let first = rows.start;
         let frame = self.send(frame, |started| {
             for row in rows {
                 // The LCD sends gate row r during about (r + 1..r + 2) × 16.9 µs
@@ -158,9 +168,11 @@ impl<'d> Epd<'d> {
                 // a pointer while the transfer owns the buffer is outside
                 // Rust's aliasing model (esp-hal has no API for it); the
                 // compiler never sees the DMA's reads, so this holds in
-                // practice.
-                let bytes = unsafe { &mut *base.add(row * ROW_BYTES).cast::<[u8; ROW_BYTES]>() };
-                rewrite(row, bytes);
+                // practice. `base` points at row `first` of the word rows
+                // `frame_rows` made (it checked the length and alignment),
+                // sliced to `rows`, so `row - first` is inside that slice.
+                let words = unsafe { &mut *base.add(row - first) };
+                rewrite(row, words);
             }
         });
         self.frame = Some(frame);

@@ -430,8 +430,8 @@ impl Screen {
                 let built = Instant::now();
                 pairs.build(&waveform[0], skip);
                 let mut row_done = Vec::with_capacity(rows.len());
-                for (row, bytes) in rows.clone().zip(&mut panel.frame_mut().as_chunks_mut::<{ epd::ROW_BYTES }>().0[rows.clone()]) {
-                    old.phase_row(new, pairs, &active, rows.start, row, bytes);
+                for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
+                    old.phase_row(new, pairs, &active, rows.start, row, words);
                     row_done.push(built.elapsed().as_micros() as u32);
                 }
                 let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
@@ -443,11 +443,11 @@ impl Screen {
                     late = late.max(Instant::now() - start);
                     start += period;
                     match waveform.get(i + 1) {
-                        Some(next) if next != phase => panel.scan_rewriting(rows.clone(), |row, bytes| {
+                        Some(next) if next != phase => panel.scan_rewriting(rows.clone(), |row, words| {
                             if row == rows.start {
                                 pairs.build(next, skip);
                             }
-                            old.phase_row(new, pairs, &active, rows.start, row, bytes);
+                            old.phase_row(new, pairs, &active, rows.start, row, words);
                         }),
                         _ => panel.scan(),
                     }
