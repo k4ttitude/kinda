@@ -25,7 +25,7 @@ const CACHE: usize = 128;
 
 #[derive(Debug, Clone, Copy)]
 pub enum DiskError {
-    Card(#[allow(dead_code, reason = "shown in logs through Debug")] SdError),
+    Card(SdError),
     /// A read or write past the volume's end.
     OutOfRange,
     UnexpectedEof,

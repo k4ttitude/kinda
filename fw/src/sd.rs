@@ -37,7 +37,7 @@ pub enum SdError {
     /// The card stayed busy past `INIT_TIMEOUT`.
     InitTimeout,
     /// A command or transfer failed.
-    Bus(#[allow(dead_code, reason = "shown in logs through Debug")] Error),
+    Bus(#[expect(dead_code, reason = "shown in logs through Debug")] Error),
     /// The engine was held elsewhere (shouldn't happen: one slot, blocking).
     Busy,
 }

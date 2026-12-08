@@ -11,8 +11,7 @@
 //! reader's body text uses runtime fonts (`src/fonts/`), not these.
 //! Output: `$OUT_DIR/assets.rs` plus the `.bin` bitmaps it includes.
 
-// A panic here only stops the build, with the message on screen.
-#![allow(clippy::unwrap_used, reason = "build script: a panic stops the build with its message")]
+#![expect(clippy::unwrap_used, reason = "build script: a panic stops the build with its message")]
 
 use std::{
     env,

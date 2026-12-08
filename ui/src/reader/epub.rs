@@ -556,7 +556,7 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                                 m.write_cut(format_args!("{n}. "))
                             }
                             _ => m.write_cut(format_args!("• ")),
-                        };
+                        }
                         marker = Some(m);
                     }
                 }

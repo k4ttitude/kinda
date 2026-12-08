@@ -86,13 +86,13 @@ fn sixteenths(buf: &mut Buf<16>, v: i32, signed: bool) {
         buf.write_cut(format_args!("{sign}{whole}.{}", part / 10))
     } else {
         buf.write_cut(format_args!("{sign}{whole}.{part:02}"))
-    };
+    }
 }
 
 /// Writes `tenths` as a decimal: "1.5", or "2" when whole.
 fn decimal(buf: &mut Buf<16>, tenths: u32) {
     // At most a few digits: fits.
-    if tenths.is_multiple_of(10) { buf.write_cut(format_args!("{}", tenths / 10)) } else { buf.write_cut(format_args!("{}.{}", tenths / 10, tenths % 10)) };
+    if tenths.is_multiple_of(10) { buf.write_cut(format_args!("{}", tenths / 10)) } else { buf.write_cut(format_args!("{}.{}", tenths / 10, tenths % 10)) }
 }
 
 /// The font families, the current one checked, `FONT_ROWS` a page.
@@ -113,7 +113,7 @@ pub fn font_list<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, familie
             sub.write_cut(format_args!("{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES))
         } else {
             sub.write_cut(format_args!("{} {}", family.styles(), s::STYLES))
-        };
+        }
         let row = Row::choice(&family.name, Action::PickFont((first + i) as u16), family.name == current).sub(sub.as_str());
         frame.row(&row, i + 1 < shown.len());
     }

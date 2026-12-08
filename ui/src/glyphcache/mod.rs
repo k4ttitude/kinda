@@ -46,7 +46,7 @@ impl GlyphCache {
     /// The glyph for `key`. On a miss, calls `rasterize(key)` once and keeps
     /// the result if it fits the budget, evicting the least recently used
     /// glyphs to make room. A hit counts as a use.
-    #[allow(unreachable_code, clippy::diverging_sub_expression)]
+    #[allow(unreachable_code, clippy::diverging_sub_expression, reason = "the todo!() stub; remove this line with the stub")]
     pub fn get(&mut self, key: GlyphKey, rasterize: impl FnOnce(GlyphKey) -> Bitmap) -> impl Deref<Target = Bitmap> + '_ {
         let _ = (key, rasterize);
         let bitmap: &Bitmap = todo!("exercise 4: look up or rasterize");

@@ -374,7 +374,7 @@ fn class(text: &[u8], cluster: u32) -> Class {
 /// Greedy line breaking of one block's glyphs. Calls `line` with each line's
 /// byte range, natural width (1/16 px), justification gap, whether it ends in
 /// an added hyphen, and whether it's the block's first line.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one pass over the glyphs; the inputs are its line-breaking state")]
 fn break_lines(
     glyphs: &[Glyph],
     text: &[u8],

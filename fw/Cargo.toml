@@ -45,6 +45,7 @@ codegen-units = 1
 undocumented_unsafe_blocks = "deny"
 let_underscore_must_use = "deny"
 unwrap_used = "deny"
+allow_attributes_without_reason = "deny"
 wildcard_enum_match_arm = "warn"
 large_stack_arrays = "warn"
 too_many_lines = "warn"

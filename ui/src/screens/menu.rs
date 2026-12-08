@@ -178,7 +178,7 @@ pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Re
             match mode {
                 GoMode::Chapter => field.write_cut(format_args!("{}", u32::from(value) + 1)),
                 GoMode::Percent => field.write_cut(format_args!("{value}%")),
-            };
+            }
             frame.text(body, field.as_str(), Point::new(x, y + (CONTROL - body.line_height()) / 2), w as u32, Align::Center, INK);
             let underline = Rectangle::new(Point::new(x, y + CONTROL - LINE as i32), Size::new(w as u32, LINE));
             frame.paint(|t| t.fill_solid(&underline, INK));
@@ -205,7 +205,7 @@ pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Re
         (GoMode::Chapter, None) => note.write_cut(format_args!("{} {} {} {}", s::CHAPTER, u32::from(value) + 1, s::OF, book.chapter_count())),
         (GoMode::Percent, Some(t)) => note.write_cut(format_args!("{value}% {} {t}", s::IS_IN)),
         (GoMode::Percent, None) => note.write_cut(format_args!("{value}%")),
-    };
+    }
     let mut ny = y;
     for line in body.wrap(note.as_str(), width as i32, 2) {
         frame.text(body, line, Point::new(left, ny), width, Align::Left, INK);
@@ -257,7 +257,7 @@ pub fn toc<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Read
         let mut value = Buf::<32>::new();
         let percent = (reader.toc_progress(i) * 100.0) as u32;
         // Fits: "Reading · 100%".
-        if current == Some(i) { value.write_cut(format_args!("{} · {percent}%", s::READING)) } else { value.write_cut(format_args!("{percent}%")) };
+        if current == Some(i) { value.write_cut(format_args!("{} · {percent}%", s::READING)) } else { value.write_cut(format_args!("{percent}%")) }
         let level = toc[i].level.min(3);
         // A part heading (a top entry with entries under it) is bold with no
         // percent, as in the mockup's "Volume I".

@@ -194,7 +194,7 @@ async fn main(_spawner: Spawner) {
 }
 
 /// The card's storage, or why there's none (the library then says so).
-#[allow(clippy::large_enum_variant, reason = "one value for the whole run")]
+#[expect(clippy::large_enum_variant, reason = "one value for the whole run")]
 enum Card<'d> {
     Mounted(storage::SdStorage<'d>),
     Missing,
@@ -364,7 +364,7 @@ fn custom_halt() -> ! {
     // SAFETY: nothing else runs after a panic; writing the clear-bits
     // register only drives the two pins low.
     let gpio = unsafe { &*esp32s31::GPIO::ptr() };
-    // SAFETY: any value is valid for the clear-bits register; bits 18 and 19 are the rail pins.
+    // SAFETY: any value is valid for the clear-bits register; bits 18 and 19 are XOE and MODE.
     gpio.out_w1tc().write(|w| unsafe { w.bits((1 << 18) | (1 << 19)) });
     esp_hal::system::software_reset()
 }

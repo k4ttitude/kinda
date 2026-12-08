@@ -189,12 +189,12 @@ impl Storage for SdStorage<'_> {
 
         if let Err(e) = Self::write_tmp(&root, path, &tmp, data) {
             // Don't leave a partial copy for a read to find.
-            if let Err(e) = root.remove(&tmp) {
-                log::warn!("sd: removing {tmp} after a failed write: {e:?}");
+            match root.remove(&tmp) {
+                Ok(()) | Err(fatfs::Error::NotFound) => {}
+                Err(rm) => log::warn!("sd: removing {tmp} after a failed write: {rm:?}"),
             }
-            if let Err(e) = flush() {
-                log::warn!("sd: flush after a failed write: {e:?}");
-            }
+            #[expect(clippy::let_underscore_must_use, reason = "error() logs it; the write's error is returned")]
+            let _ = flush();
             return Err(e);
         }
         flush()?;

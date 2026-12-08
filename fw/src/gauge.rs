@@ -62,7 +62,7 @@ pub fn usb(bus: &mut Bus) -> Result<bool, I2cError> {
 
 /// Why there's no reading.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code, reason = "the fields are for the log, through Debug")]
+#[expect(dead_code, reason = "the fields are for the log, through Debug")]
 pub enum Error {
     Bus(I2cError),
     /// The gauge answered this many mV.
