@@ -68,6 +68,9 @@ impl DrawTarget for NullTarget {
 
 /// Words of `Rows`: one bit per screen row.
 const ROW_WORDS: usize = SCREEN_SIZE.height.div_ceil(64) as usize;
+/// The screen's size as coordinates (both fit an `i32`).
+const SCREEN_W_PX: i32 = SCREEN_SIZE.width as i32;
+const SCREEN_H_PX: i32 = SCREEN_SIZE.height as i32;
 
 /// A set of screen rows: what a frame's chrome covers, or what a redraw
 /// must restore.
@@ -77,7 +80,7 @@ pub struct Rows([u64; ROW_WORDS]);
 impl Rows {
     /// Adds rows `range`, cut to the screen.
     pub fn add(&mut self, range: core::ops::Range<i32>) {
-        let end = range.end.min(SCREEN_SIZE.height as i32);
+        let end = range.end.min(SCREEN_H_PX);
         // Non-negative and below the screen height: fits usize.
         for y in range.start.max(0)..end {
             if let Some(word) = self.0.get_mut(y as usize / 64) {
@@ -86,6 +89,7 @@ impl Rows {
         }
     }
 
+    #[must_use]
     pub fn contains(&self, y: i32) -> bool {
         usize::try_from(y).ok().and_then(|y| self.0.get(y / 64)).is_some_and(|word| word >> (y % 64) & 1 == 1)
     }
@@ -106,7 +110,7 @@ impl Rows {
 
     /// The runs of rows in the set, top to bottom.
     pub fn runs(&self) -> impl Iterator<Item = core::ops::Range<i32>> + '_ {
-        let height = SCREEN_SIZE.height as i32;
+        let height = SCREEN_H_PX;
         let mut y = 0;
         core::iter::from_fn(move || {
             while y < height && !self.contains(y) {
@@ -137,10 +141,9 @@ impl DrawTarget for Touched {
     type Error = Infallible;
 
     fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
-        let width = SCREEN_SIZE.width as i32;
         for Pixel(p, _) in pixels {
-            if (0..width).contains(&p.x) {
-                self.0.add(p.y..p.y + 1);
+            if (0..SCREEN_W_PX).contains(&p.x) {
+                self.0.add(p.y..p.y.saturating_add(1));
             }
         }
         Ok(())

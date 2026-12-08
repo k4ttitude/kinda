@@ -482,6 +482,7 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
         let mut last_style = body_style(settings, Face::Regular, block.kind);
         // The engine drops ink outside its band: twice the font size above
         // the baseline to once below.
+        // Fits: the engine draws at most 80 px.
         let px = engine.metrics(last_style).size as i32;
         if y + px <= rows.start || y - 2 * px >= rows.end {
             continue;

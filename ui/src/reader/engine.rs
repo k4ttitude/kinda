@@ -83,7 +83,9 @@ pub trait TextEngine {
     fn hyphen(&self, style: Style) -> Glyph;
 
     /// Draws `glyph` with the pen at `x16` (1/16 px) on baseline `y`. An
-    /// engine may hold a line's glyphs back until `flush`.
+    /// engine may hold a line's glyphs back until `flush`. Ink stays within
+    /// twice `metrics(style).size` above the baseline and once below:
+    /// `layout::draw_page` skips lines that can't reach a clipped target.
     fn draw<D: DrawTarget<Color = Gray4>>(&self, style: Style, glyph: &Glyph, x16: i32, y: i32, target: &mut D) -> Result<(), D::Error>;
 
     /// Draws whatever `draw` held back. Call it after each line.
