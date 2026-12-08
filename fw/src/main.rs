@@ -15,7 +15,7 @@ mod storage;
 mod tps;
 
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::{cell::Cell, ops::Range};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -42,7 +42,12 @@ use embassy_futures::{
     select::{Either4, select4},
     yield_now,
 };
-use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel, mutex::Mutex, signal::Signal};
+use embassy_sync::{
+    blocking_mutex::{self, raw::NoopRawMutex},
+    channel::Channel,
+    mutex::Mutex,
+    signal::Signal,
+};
 use kinda_ui::{
     Event, Gestures, Inputs, Key, Refresh, Ui,
     light::Light,
@@ -67,9 +72,10 @@ const FORCE_OFF: Duration = Duration::from_secs(6);
 /// How often the inputs are read.
 const POLL: Duration = Duration::from_millis(20);
 /// How often the charger is asked whether USB is in: a plug-in shows
-/// within this.
+/// within this, or right after the panel update running then.
 const USB_POLL: Duration = Duration::from_secs(1);
 /// How often the gauge is read; also at once when USB comes or goes.
+/// Neither read runs during a panel update (see `Updating`).
 const GAUGE_POLL: Duration = Duration::from_secs(30);
 
 #[esp_hal::main]
@@ -169,7 +175,13 @@ async fn main(_spawner: Spawner) {
     let first_reading = gauge::read(&mut bus);
     log::info!("battery: {first_reading:?}");
     let board = Mutex::new(Board { bus, expander });
-    let links = Links { events: Channel::new(), power: Signal::new(), battery: Signal::new(), light: light::Wanted::new() };
+    let links = Links {
+        events: Channel::new(),
+        power: Signal::new(),
+        battery: Signal::new(),
+        light: light::Wanted::new(),
+        updating: Updating::new(),
+    };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
     let mut screen = Screen { shown: Gray::new(), next: Gray::new(), pairs: PAIRS.take() };
@@ -303,6 +315,44 @@ struct Links {
     battery: BatterySignal,
     /// UI loop to the frontlight task.
     light: light::Wanted,
+    /// UI loop to input loop: a panel update is running.
+    updating: Updating,
+}
+
+/// Whether a panel update is running. While it is, the input loop leaves the
+/// gauge and the charger alone: a gauge read takes 3.3 ms on the bus
+/// (measured), more than the `POLL_SPARE_US` a phase leaves the poller, so
+/// one that lands in an update starts a phase late and drives it longer.
+///
+/// A `Cell` behind a `NoopRawMutex` blocking mutex: both loops run on one
+/// executor (joined in `main`), so the lock is never contended. A `Signal`
+/// wouldn't do: reading it takes the value.
+struct Updating(blocking_mutex::Mutex<NoopRawMutex, Cell<bool>>);
+
+impl Updating {
+    const fn new() -> Self {
+        Self(blocking_mutex::Mutex::new(Cell::new(false)))
+    }
+
+    fn running(&self) -> bool {
+        self.0.lock(Cell::get)
+    }
+
+    /// Marks an update as running until the returned guard drops, so the
+    /// mark clears on every way out of the update, even a dropped future.
+    fn start(&self) -> UpdateRunning<'_> {
+        self.0.lock(|c| c.set(true));
+        UpdateRunning(self)
+    }
+}
+
+/// Clears `Updating` when dropped.
+struct UpdateRunning<'a>(&'a Updating);
+
+impl Drop for UpdateRunning<'_> {
+    fn drop(&mut self) {
+        self.0.0.lock(|c| c.set(false));
+    }
 }
 
 /// Logs every I²C address that answers, then the chip ids.
@@ -374,7 +424,9 @@ const ROW_US: f32 = 16.9;
 /// A scan from its start to the next one's: the frame (686 rows) and the
 /// start and CKV overhead.
 const SCAN_US: u32 = 11_800;
-/// Time each phase leaves the input poller (an I²C read of touch and keys).
+/// Time each phase leaves the input poller: an I²C read of the keys and one
+/// of touch, at most 0.23 ms each (measured). The gauge and the charger wait
+/// for the update to end (see `Updating`).
 const POLL_SPARE_US: u32 = 1_500;
 
 /// Waits until `at`: yields to the input poller while there's room for a
@@ -406,7 +458,16 @@ impl Screen {
     /// starts a fixed period after the last: a scan, or the time a frame
     /// takes to build if that's longer. The next phase's frame is built row
     /// by row behind the scan, and the input poller runs in the waits.
-    async fn update(&mut self, panel: &mut Epd<'_>, board: &Shared<Board>, drive: Drive, rows: Range<usize>) -> bool {
+    async fn update(
+        &mut self,
+        panel: &mut Epd<'_>,
+        board: &Shared<Board>,
+        updating: &Updating,
+        drive: Drive,
+        rows: Range<usize>,
+    ) -> bool {
+        // Named, not `_`: a `_` pattern drops the guard at once.
+        let _running = updating.start();
         let (waveform, skip) = drive.waveform();
         let started = Instant::now();
         let powered = {
@@ -519,7 +580,7 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
 /// Polls every input each `POLL`, turns samples into gestures for the UI,
 /// and asks the UI loop to power off when POWER is held for 2 s.
 async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) -> ! {
-    let Links { events, power, battery, .. } = links;
+    let Links { events, power, battery, updating, .. } = links;
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     // When the charger and the gauge were last read; `None`: read now.
@@ -555,7 +616,14 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
                 power_down_since = None;
                 requested = false;
             }
-            if usb_read.is_none_or(|at| at.elapsed() >= USB_POLL) {
+            // A read that falls due during a panel update runs in the first
+            // poll with no update running. The UI loop acts on a reading (the
+            // plug-in toast, a critical battery) only between updates anyway.
+            // Updates back to back (taps queued faster than the panel
+            // updates) hold the reads off until they stop: reading during a
+            // phase would start it late again.
+            let busy = updating.running();
+            if !busy && usb_read.is_none_or(|at| at.elapsed() >= USB_POLL) {
                 usb_read = Some(Instant::now());
                 match gauge::usb(bus) {
                     Ok(now) => {
@@ -574,7 +642,7 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
                     Err(_) => {}
                 }
             }
-            if gauge_read.is_none_or(|at| at.elapsed() >= GAUGE_POLL) {
+            if !busy && gauge_read.is_none_or(|at| at.elapsed() >= GAUGE_POLL) {
                 gauge_read = Some(Instant::now());
                 let reading = gauge::read(bus);
                 match &reading {
@@ -603,7 +671,7 @@ async fn ui_loop<S: Storage>(
     board: &Shared<Board>,
     links: &Links,
 ) -> ! {
-    let Links { events, power, battery, light: wanted_light } = links;
+    let Links { events, power, battery, light: wanted_light, updating } = links;
     let mut light = ui.light();
     // The first update clears the panel; later ones follow the UI's refresh.
     let mut first = true;
@@ -637,7 +705,7 @@ async fn ui_loop<S: Storage>(
             }
             .map(|drive| (drive, if drive.all_rows() { 0..epd::GATE_ROWS } else { changed.clone().unwrap_or(0..0) }));
             if let Some((drive, rows)) = update
-                && screen.update(panel, board, drive, rows).await
+                && screen.update(panel, board, updating, drive, rows).await
             {
                 first = false;
                 if refresh == Refresh::Screen {
