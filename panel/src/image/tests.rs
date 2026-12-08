@@ -105,14 +105,15 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
     // Gate rows 300..380 hold all three kinds of chunk.
     let rows = 300..380;
     let cases = [
-        (&waveform::DU[..], Skip::Unchanged),
-        (&waveform::GC16[..], Skip::Nothing),
-        (&waveform::GC16[..], Skip::White),
-        (&waveform::GC16_FAST[..], Skip::Nothing),
-        (&waveform::GC16_FAST[..], Skip::Unchanged),
+        (&waveform::DU[..], Skip::Nothing, 0..CHUNKS),
+        (&waveform::GC16[..], Skip::Nothing, 0..CHUNKS),
+        (&waveform::GC16[..], Skip::White, 0..CHUNKS),
+        (&waveform::GC16_FAST[..], Skip::Nothing, 0..CHUNKS),
+        // A tap's region: chunks outside it stay no-ops.
+        (&waveform::GC16_FAST[..], Skip::Nothing, 10..30),
     ];
-    for (wf, skip) in cases {
-        let active = old.active(&new, rows.clone(), skip);
+    for (wf, skip, chunks) in cases {
+        let active = old.active(&new, rows.clone(), chunks.clone(), skip);
         for (i, phase) in wf.iter().enumerate() {
             let mut frame_rows = noop_frame();
             pairs.build(phase, skip);
@@ -122,14 +123,14 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
                 for p in 0..ROW_PIXELS {
                     let got = (frame[g * ROW_BYTES + p / 4] >> (6 - 2 * (p % 4))) & 3;
                     let (from, to) = (mo.at(g, p), mn.at(g, p));
-                    let skipped = match skip {
-                        Skip::Nothing => false,
-                        Skip::White => from == 15 && to == 15,
-                        Skip::Unchanged => from == to,
-                    };
+                    let skipped = !chunks.contains(&(p / CHUNK_PIXELS))
+                        || match skip {
+                            Skip::Nothing => false,
+                            Skip::White => from == 15 && to == 15,
+                        };
                     // A skipped pixel is never driven, in a driven chunk or not.
                     let want = if skipped { 0 } else { code(phase, from, to) };
-                    assert_eq!(got, want, "{skip:?} phase {i}, gate row {g}, pixel {p}");
+                    assert_eq!(got, want, "{skip:?} {chunks:?} phase {i}, gate row {g}, pixel {p}");
                 }
             }
             // Rows outside the range stay as they were.
@@ -140,8 +141,7 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
 
 #[test]
 fn the_tables_have_the_shapes_the_driver_expects() {
-    // DU draws every target as black or white (an unchanged gray too, which
-    // is why taps skip unchanged pixels).
+    // DU draws every target as black or white, an unchanged gray too.
     let du_final = |from: u8, to: u8| {
         waveform::DU.iter().fold(0i32, |level, phase| match code(phase, from, to) {
             1 => level - 1,
@@ -150,6 +150,13 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         })
     };
     assert!(du_final(15, 3) < 0 && du_final(0, 12) > 0);
+    // The trimmed GC16 drives every change, so a tap's region always has a
+    // first phase.
+    for from in 0..16 {
+        for to in (0..16).filter(|&to| to != from) {
+            assert!(waveform::GC16_FAST.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+        }
+    }
     // No table uses the undefined code 11.
     for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST) {
         for to in 0..16 {
@@ -169,9 +176,33 @@ fn changes_and_grays() {
     assert_eq!(white.changed_rows(&white), None);
     // Portrait x 5..14 is gate rows 670..679.
     assert_eq!(white.changed_rows(&black), Some(670..679));
-    assert!(!white.makes_grays(&black, 0..GATE_ROWS));
-    assert!(white.makes_grays(&gray, 0..GATE_ROWS));
-    assert!(!gray.makes_grays(&white, 0..GATE_ROWS), "gray to white is DU's job");
+    assert_eq!(white.changed_region(&white), None);
+    // Portrait y 5..14 is pixels 5..14 of a gate row: chunk 0.
+    assert_eq!(white.changed_region(&black), Some((670..679, 0..1)));
+    let mut far = Gray::new();
+    far.fill_solid(&Rectangle::new(Point::new(5, 30), Size::new(1, 40)), Gray4::BLACK).unwrap();
+    far.fill_solid(&Rectangle::new(Point::new(9, 1200), Size::new(1, 1)), Gray4::BLACK).unwrap();
+    // Pixels 30..70 and 1200 of gate rows 678 and 674: chunks 1..76.
+    assert_eq!(white.changed_region(&far), Some((674..679, 1..CHUNKS)));
+
+    let fast = &waveform::GC16_FAST[..];
+    let all = || (0..GATE_ROWS, 0..CHUNKS);
+    // Black and white only: the trimmed GC16's last 20 phases, from
+    // black to white's first; white to black alone starts later.
+    let mut moved = Gray::new();
+    moved.fill_solid(&Rectangle::new(Point::new(8, 8), Size::new(9, 9)), Gray4::BLACK).unwrap();
+    let (rows, chunks) = all();
+    assert_eq!(first_phase(fast, &black, &moved, rows, chunks), 16);
+    assert_eq!(first_phase(fast, &black, &white, 670..679, 0..1), 16);
+    let (rows, chunks) = all();
+    assert_eq!(first_phase(fast, &white, &black, rows, chunks), 21);
+    // From a gray to white starts earlier.
+    let (rows, chunks) = all();
+    assert!(first_phase(fast, &gray, &white, rows, chunks) < 16);
+    // Only the region counts: outside the gray square, white stays white
+    // and gets only the 2 reinforcement phases.
+    assert_eq!(first_phase(fast, &gray, &white, 670..679, 1..CHUNKS), 33);
+    assert_eq!(first_phase(fast, &gray, &white, 0..600, 0..CHUNKS), 33);
 }
 
 #[test]
@@ -184,7 +215,7 @@ fn the_phase_period_lets_rewrites_follow_the_scan() {
     let slow: Vec<u32> = (1..=684).map(|r| r * 40).collect();
     let p = phase_period(&slow, 0, row, 11_600, 1_500);
     assert!((27_360..30_000).contains(&p), "{p}");
-    // Late rows only (a short page, or DU near the bottom): their due time
+    // Late rows only (a short page, or a tap near the bottom): their due time
     // comes first, so the period is longer than the build.
     let late: Vec<u32> = (1..=84).map(|r| r * 40).collect();
     let p = phase_period(&late, 600, row, 0, 0);
@@ -192,22 +223,24 @@ fn the_phase_period_lets_rewrites_follow_the_scan() {
 }
 
 /// The byte-wise `Gray::active` that the word version replaced, as `u128`
-/// masks per gate row.
-fn active_bytewise(old: &Gray, new: &Gray, rows: Range<usize>, skip: Skip) -> (Vec<u128>, Vec<u128>) {
+/// masks per gate row, limited to `chunks`.
+fn active_bytewise(old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>, skip: Skip) -> (Vec<u128>, Vec<u128>) {
     const CHUNK_BYTES: usize = CHUNK_PIXELS / 2;
     let white = [WHITE; CHUNK_BYTES];
     let (mut drives, mut whites) = (Vec::new(), Vec::new());
     for (old, new) in old.rows()[rows.clone()].iter().zip(&new.rows()[rows]) {
         let (mut drive, mut both_white) = (0u128, 0u128);
         for (c, (o, n)) in old.as_chunks::<CHUNK_BYTES>().0.iter().zip(new.as_chunks::<CHUNK_BYTES>().0).enumerate() {
+            if !chunks.contains(&c) {
+                continue;
+            }
             let white_stays = o == &white && n == &white;
             let bit = 1u128 << c;
             match skip {
                 Skip::Nothing if white_stays => both_white |= bit,
                 Skip::Nothing => drive |= bit,
                 Skip::White if !white_stays => drive |= bit,
-                Skip::Unchanged if o != n => drive |= bit,
-                Skip::White | Skip::Unchanged => {}
+                Skip::White => {}
             }
         }
         drives.push(drive);
@@ -275,16 +308,17 @@ fn word_frames_match_the_bytewise_frames() {
     let images = [("random", &old, &new), ("text", &text_old, &text_new), ("same", &text_new, &text_new)];
     let ranges = [0..GATE_ROWS, 43..643, 300..380, 683..684, 1..2];
     let cases = [
-        (&waveform::DU[..], Skip::Unchanged),
-        (&waveform::GC16[..], Skip::Nothing),
-        (&waveform::GC16[..], Skip::White),
-        (&waveform::GC16_FAST[..], Skip::Unchanged),
+        (&waveform::GC16[..], Skip::Nothing, 0..CHUNKS),
+        (&waveform::GC16[..], Skip::White, 0..CHUNKS),
+        (&waveform::GC16_FAST[..], Skip::Nothing, 0..CHUNKS),
+        // A tap's region, across a mask word boundary.
+        (&waveform::GC16_FAST[..], Skip::Nothing, 20..40),
     ];
     for (name, old, new) in images {
         for rows in ranges.clone() {
-            for (wf, skip) in cases {
-                let active = old.active(new, rows.clone(), skip);
-                let (drives, whites) = active_bytewise(old, new, rows.clone(), skip);
+            for (wf, skip, chunks) in cases.clone() {
+                let active = old.active(new, rows.clone(), chunks.clone(), skip);
+                let (drives, whites) = active_bytewise(old, new, rows.clone(), chunks, skip);
                 let join = |m: &[u32; MASK_WORDS]| m.iter().rev().fold(0u128, |all, &w| all << 32 | u128::from(w));
                 assert_eq!(active.drive.iter().map(join).collect::<Vec<_>>(), drives, "{name} {rows:?} {skip:?} drive");
                 assert_eq!(active.white.iter().map(join).collect::<Vec<_>>(), whites, "{name} {rows:?} {skip:?} white");

@@ -204,10 +204,10 @@ pub const TOAST_MS: u64 = 3000;
 /// How the panel should show a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
-    /// Black-and-white changes: a fast update of the changed pixels (DU on
-    /// the device). The reader menu and go to appear and go this way. When
-    /// closing one uncovers the page's gray text, the firmware redraws the
-    /// whole page with the trimmed GC16 instead.
+    /// A change in part of the screen: taps, and overlays opening and
+    /// closing (the reader menu, go to, the pull-down). On the device, the
+    /// trimmed GC16 on every pixel of the changed region, so it draws the
+    /// grays an overlay uncovers too.
     Partial,
     /// A different screen, which may bring grays: the trimmed GC16 on every
     /// pixel, and every few screens the full GC16, which clears ghosts.
@@ -556,10 +556,9 @@ impl<S: Storage> Ui<S> {
         }
         if self.overlay != Some(overlay) {
             self.overlay = Some(overlay);
-            // Over text or grays, DU leaves ghosts and doesn't reach full
-            // black, and driving only the changed pixels left halos round
-            // the old text on the panel: every pixel, like a page turn.
-            self.mark(Refresh::Screen);
+            // Only the overlay's area changes: the firmware drives that
+            // region, grays and all.
+            self.mark(Refresh::Partial);
         }
         self.overlay_until = until;
     }
@@ -567,9 +566,8 @@ impl<S: Storage> Ui<S> {
     fn close_overlay(&mut self) {
         if let Some(closed) = self.overlay.take() {
             self.overlay_until = None;
-            // DU would leave the overlay's text as a ghost, as it does
-            // the screen's when one appears.
-            self.mark(Refresh::Screen);
+            // The page under it comes back in the same region.
+            self.mark(Refresh::Partial);
             if closed == Overlay::Frontlight {
                 self.save_device();
             }
@@ -1908,7 +1906,7 @@ mod tests {
         rendered(&mut ui);
         ui.set_battery(battery(5, false));
         assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
         // The library row on home is under the dialog's background.
         tap(&mut ui, 300, 820);
         assert_eq!(ui.screen(), Screen::Home { page: 0 });
@@ -1916,7 +1914,7 @@ mod tests {
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.overlay(), None, "a key closes it");
         assert_eq!(ui.screen(), Screen::Home { page: 0 }, "and does nothing else");
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
     }
 
     #[test]
@@ -1947,7 +1945,7 @@ mod tests {
         assert_eq!(rendered(&mut ui), None);
         ui.tick(1000 + TOAST_MS);
         assert_eq!(ui.overlay(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
 
         ui.set_battery(battery(60, false));
         ui.set_battery(battery(61, true));
@@ -2010,7 +2008,7 @@ mod tests {
         rendered(&mut ui);
         ui.handle(Event::KeyHold(Key::Home));
         assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "it appears with an update of every pixel");
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial), "it appears with an update of its region");
         // Find the warmth track's 100% stop and the brightness -.
         let find = |want: Action| {
             (0..screens::overlay::pull_down_height()).step_by(4).flat_map(|y| (0..684).step_by(4).map(move |x| (x, y))).find(|&(x, y)| {

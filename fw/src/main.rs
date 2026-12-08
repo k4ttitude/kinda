@@ -374,8 +374,9 @@ fn battery_of(r: gauge::Reading) -> Battery {
 }
 
 /// How an update drives the panel. Following CrossPoint on this panel: page
-/// turns drive every pixel with the trimmed GC16, since driving only the
-/// changed ones leaves traces of earlier pages.
+/// turns and taps drive every pixel with the trimmed GC16, since driving only
+/// the changed ones leaves traces of earlier pages (DU and the trimmed GC16
+/// on changed pixels left ghosts, a gradient of blacks and halos).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Drive {
     /// Clear to white, then GC16 from white: the first update after boot.
@@ -384,8 +385,10 @@ enum Drive {
     Gc16,
     /// Trimmed GC16 on every pixel: a new screen or page.
     Fast,
-    /// DU on the changed pixels: black and white only, fast.
-    Du,
+    /// Trimmed GC16 on every pixel of the changed region, from the first
+    /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
+    /// change from black to white, 21 to 35 for white to black only.
+    Tap,
 }
 
 impl Drive {
@@ -395,14 +398,21 @@ impl Drive {
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
-            Drive::Du => (&waveform::DU, Skip::Unchanged),
+            Drive::Tap => (&waveform::GC16_FAST, Skip::Nothing),
         }
     }
+}
 
-    /// Whether it drives every gate row, changed or not.
-    fn all_rows(self) -> bool {
-        matches!(self, Drive::Full | Drive::Gc16 | Drive::Fast)
-    }
+/// Gate rows a tap's region reaches past the change on either side.
+const TAP_MARGIN_ROWS: usize = 16;
+
+/// A tap's region: the changed gate rows and chunks with a margin of
+/// unchanged paper round them (`TAP_MARGIN_ROWS`, one chunk), so the edge
+/// between driven and untouched paper sits away from what changed.
+fn tap_region(rows: Range<usize>, chunks: Range<usize>) -> (Range<usize>, Range<usize>) {
+    let rows = rows.start.saturating_sub(TAP_MARGIN_ROWS)..(rows.end + TAP_MARGIN_ROWS).min(epd::GATE_ROWS);
+    let chunks = chunks.start.saturating_sub(1)..(chunks.end + 1).min(image::CHUNKS);
+    (rows, chunks)
 }
 
 /// After a panic (esp-backtrace calls this once it has logged it): turn the
@@ -449,9 +459,10 @@ struct Screen {
 }
 
 impl Screen {
-    /// Powers the panel, turns `shown` into `next` in gate rows `rows` with
-    /// `drive`, and powers it off again. Returns whether the panel shows
-    /// `next` now.
+    /// Powers the panel, turns `shown` into `next` in gate rows `rows` and
+    /// chunks `chunks` with `drive`, and powers it off again. A tap starts at
+    /// the first phase a pixel in its region needs. Returns whether the panel shows `next` now. Pixels outside
+    /// `chunks` must be the same in both images.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -465,11 +476,20 @@ impl Screen {
         updating: &Updating,
         drive: Drive,
         rows: Range<usize>,
+        chunks: Range<usize>,
     ) -> bool {
         // Named, not `_`: a `_` pattern drops the guard at once.
         let _running = updating.start();
-        let (waveform, skip) = drive.waveform();
         let started = Instant::now();
+        let (all_phases, skip) = drive.waveform();
+        // Every phase before `from_phase` leaves each pixel of the region alone.
+        let from_phase = match drive {
+            Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone()),
+            Drive::Full | Drive::Gc16 | Drive::Fast => 0,
+        };
+        let waveform = &all_phases[from_phase..];
+        // The region holds a change, and the trimmed GC16 drives every change.
+        debug_assert!(!waveform.is_empty());
         let powered = {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;
@@ -484,7 +504,7 @@ impl Screen {
                     panel.clear().await;
                     self.shown.clear_white();
                 }
-                let active = self.shown.active(&self.next, rows.clone(), skip);
+                let active = self.shown.active(&self.next, rows.clone(), chunks.clone(), skip);
                 let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
                 // The first frame, timing each row: the period between phases
                 // follows from how the rewrite behind a scan will go.
@@ -513,7 +533,7 @@ impl Screen {
                         _ => panel.scan(),
                     }
                 }
-                // End the last phase's drive if it drives (DU reinforces black).
+                // End the last phase's drive if it drives.
                 if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
                     wait_until(start).await;
                     panel.scan_noop();
@@ -535,7 +555,7 @@ impl Screen {
             log::error!("tps: power off failed: {e:?}");
         }
         log::info!(
-            "{drive:?} update of gate rows {rows:?} in {} ms ({} phases of {} us)",
+            "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us)",
             started.elapsed().as_millis(),
             waveform.len(),
             period.as_micros()
@@ -690,22 +710,19 @@ async fn ui_loop<S: Storage>(
         if let Some(refresh) = refresh {
             let heap = esp_alloc::HEAP.used() / 1024;
             log::info!("{:?}: {refresh:?}, drawn in {} ms, heap {heap} KB", ui.screen(), drawn.elapsed().as_millis());
-            let changed = screen.shown.changed_rows(&screen.next);
-            let update = match (refresh, changed.clone()) {
-                _ if first => Some(Drive::Full),
+            let changed = screen.shown.changed_region(&screen.next);
+            let all = (0..epd::GATE_ROWS, 0..image::CHUNKS);
+            // Taps (and overlays opening or closing) drive only their region,
+            // which may hold gray text: the trimmed GC16 draws it.
+            let update = match (refresh, changed) {
+                _ if first => Some((Drive::Full, all)),
                 (_, None) => None,
-                (Refresh::Screen, Some(_)) if (screens + 1).is_multiple_of(GC16_EVERY) => Some(Drive::Gc16),
-                (Refresh::Screen, Some(_)) => Some(Drive::Fast),
-                // A tap changes black and white pixels (design rule 1), but
-                // closing an overlay uncovers the page's gray text, which DU
-                // can't draw. Redrawing only the uncovered pixels left the
-                // overlay's outline as a ghost, so the whole page is redrawn.
-                (Refresh::Partial, Some(rows)) if screen.shown.makes_grays(&screen.next, rows.clone()) => Some(Drive::Fast),
-                (Refresh::Partial, Some(_)) => Some(Drive::Du),
-            }
-            .map(|drive| (drive, if drive.all_rows() { 0..epd::GATE_ROWS } else { changed.clone().unwrap_or(0..0) }));
-            if let Some((drive, rows)) = update
-                && screen.update(panel, board, updating, drive, rows).await
+                (Refresh::Screen, Some(_)) if (screens + 1).is_multiple_of(GC16_EVERY) => Some((Drive::Gc16, all)),
+                (Refresh::Screen, Some(_)) => Some((Drive::Fast, all)),
+                (Refresh::Partial, Some((rows, chunks))) => Some((Drive::Tap, tap_region(rows, chunks))),
+            };
+            if let Some((drive, (rows, chunks))) = update
+                && screen.update(panel, board, updating, drive, rows, chunks).await
             {
                 first = false;
                 if refresh == Refresh::Screen {

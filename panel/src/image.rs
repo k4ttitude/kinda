@@ -104,14 +104,24 @@ impl Gray {
         Some(first..last + 1)
     }
 
-    /// Whether going from `self` to `next` in `rows` turns any pixel into a
-    /// gray (neither black nor white), which DU can't draw.
-    pub fn makes_grays(&self, next: &Gray, rows: Range<usize>) -> bool {
-        // A pixel that changes to a gray level.
-        let to_gray = |o: u8, n: u8| o != n && n != 0 && n != 15;
-        let old = self.pixels[rows.start * GRAY_ROW_BYTES..rows.end * GRAY_ROW_BYTES].iter();
-        let new = next.pixels[rows.start * GRAY_ROW_BYTES..rows.end * GRAY_ROW_BYTES].iter();
-        old.zip(new).any(|(&o, &n)| o != n && (to_gray(o >> 4, n >> 4) || to_gray(o & 15, n & 15)))
+    /// The gate rows and the 16-pixel chunks along them where `self` and
+    /// `next` differ: the smallest box that holds every change. `None` when
+    /// they are the same.
+    pub fn changed_region(&self, next: &Gray) -> Option<(Range<usize>, Range<usize>)> {
+        let rows = self.changed_rows(next)?;
+        let (mut first, mut end) = (CHUNKS, 0);
+        for (old, new) in self.word_rows()[rows.clone()].iter().zip(&next.word_rows()[rows.clone()]) {
+            if old == new {
+                continue;
+            }
+            for (c, (o, n)) in old.iter().zip(new).enumerate() {
+                if o != n {
+                    first = first.min(c);
+                    end = end.max(c + 1);
+                }
+            }
+        }
+        Some((rows, first..end))
     }
 
     /// Copies `rows` of `other` into this image.
@@ -121,33 +131,31 @@ impl Gray {
     }
 
     /// Which 16-pixel chunks of each gate row in `rows` an update from
-    /// `self` to `next` must drive. Chunks it may skip (`skip`) stay no-ops in
-    /// every frame, which saves reading them from PSRAM once per phase. For
-    /// GC16, chunks that are white before and after get a frame byte that
-    /// doesn't depend on the image, so they aren't read either.
-    pub fn active(&self, next: &Gray, rows: Range<usize>, skip: Skip) -> Active {
+    /// `self` to `next` must drive, out of `chunks` (`0..CHUNKS` for the
+    /// whole row). Chunks outside `chunks` and chunks it may skip (`skip`)
+    /// stay no-ops in every frame, which saves reading them from PSRAM once
+    /// per phase. For GC16, chunks that are white before and after get a
+    /// frame byte that doesn't depend on the image, so they aren't read
+    /// either.
+    pub fn active(&self, next: &Gray, rows: Range<usize>, chunks: Range<usize>, skip: Skip) -> Active {
         let old_rows = &self.word_rows()[rows.clone()];
         let new_rows = &next.word_rows()[rows];
+        let mut region = [0u32; MASK_WORDS];
+        for c in chunks.clone() {
+            region[c / 32] |= 1 << (c % 32);
+        }
         let mut active = Active { drive: Vec::with_capacity(old_rows.len()), white: Vec::with_capacity(old_rows.len()) };
         for (old, new) in old_rows.iter().zip(new_rows) {
-            let (mut drive, mut white) = ([0u32; MASK_WORDS], [0u32; MASK_WORDS]);
-            // One mask word per 32 chunks. Both kinds of chunk are found
-            // without branches; `skip` then picks per word.
-            let groups = old.chunks(32).zip(new.chunks(32));
-            for ((old, new), (drive_bits, white_bits)) in groups.zip(drive.iter_mut().zip(&mut white)) {
-                let (mut stays_white, mut changed) = (0u32, 0u32);
-                for (bit, (o, n)) in old.iter().zip(new).enumerate() {
-                    stays_white |= u32::from(o[0] & o[1] & n[0] & n[1] == u32::MAX) << bit;
-                    changed |= u32::from((o[0] ^ n[0]) | (o[1] ^ n[1]) != 0) << bit;
-                }
-                // The chunks this word covers (12 in the last).
-                let present = u32::MAX >> (32 - old.len());
-                (*drive_bits, *white_bits) = match skip {
-                    Skip::Nothing => (present & !stays_white, stays_white),
-                    Skip::White => (present & !stays_white, 0),
-                    Skip::Unchanged => (changed, 0),
-                };
+            // Only the region's chunks: a narrow tap reads a few words a row.
+            let mut stays_white = [0u32; MASK_WORDS];
+            for (c, (o, n)) in chunks.clone().zip(old[chunks.clone()].iter().zip(&new[chunks.clone()])) {
+                stays_white[c / 32] |= u32::from(o[0] & o[1] & n[0] & n[1] == u32::MAX) << (c % 32);
             }
+            let drive = core::array::from_fn(|w| region[w] & !stays_white[w]);
+            let white = match skip {
+                Skip::Nothing => stays_white,
+                Skip::White => [0; MASK_WORDS],
+            };
             active.drive.push(drive);
             active.white.push(white);
         }
@@ -217,13 +225,46 @@ fn chunk_codes(table: &[u8; 65536], old: u32, new: u32) -> u32 {
 
 /// Pixels per chunk of `Gray::active`, the image words they take, and the
 /// chunks in a gate row. A chunk is one frame word.
-const CHUNK_PIXELS: usize = 16;
+pub const CHUNK_PIXELS: usize = 16;
 const CHUNK_WORDS: usize = CHUNK_PIXELS / 8;
-const CHUNKS: usize = ROW_PIXELS / CHUNK_PIXELS;
+pub const CHUNKS: usize = ROW_PIXELS / CHUNK_PIXELS;
 const _: () = assert!(ROW_PIXELS.is_multiple_of(CHUNK_PIXELS) && CHUNKS * CHUNK_WORDS == GRAY_ROW_WORDS);
 const _: () = assert!(CHUNKS * 4 == ROW_BYTES);
 /// `u32` mask words per gate row, one bit per chunk.
 const MASK_WORDS: usize = CHUNKS.div_ceil(32);
+
+/// The first phase of `waveform` that drives any pixel of the box `rows` ×
+/// `chunks` from its gray in `old` to its gray in `new`. An update of that
+/// box can start there: the phases before it are no-ops for every pixel in
+/// it. `waveform.len()` when no phase drives any of them.
+///
+/// For the trimmed GC16, black to white starts at phase 16 and white to
+/// black at 21; a pixel going to or from a gray may need earlier phases.
+pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>) -> usize {
+    // The first phase that drives each (from, to), `from << 4 | to`.
+    let first: [usize; 256] = core::array::from_fn(|i| {
+        let (from, to) = (i >> 4, i & 15);
+        waveform.iter().position(|p| (p[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11 != 0).unwrap_or(waveform.len())
+    });
+    let mut best = waveform.len();
+    for (o, n) in old.word_rows()[rows.clone()].iter().zip(&new.word_rows()[rows]) {
+        for (o, n) in o[chunks.clone()].iter().zip(&n[chunks.clone()]) {
+            // Paper that stays white, most of a page: one lookup for the chunk.
+            if o[0] & o[1] & n[0] & n[1] == u32::MAX {
+                best = best.min(first[0xFF]);
+                continue;
+            }
+            // Byte order doesn't matter for the minimum.
+            for (o, n) in o.iter().zip(n) {
+                for (o, n) in o.to_ne_bytes().into_iter().zip(n.to_ne_bytes()) {
+                    let (o, n) = (usize::from(o), usize::from(n));
+                    best = best.min(first[(o & 0xF0) | n >> 4]).min(first[(o & 0x0F) << 4 | (n & 0x0F)]);
+                }
+            }
+        }
+    }
+    best
+}
 
 /// The chunks an update drives, per gate row (bit `c % 32` of word `c / 32`
 /// for pixels `16c..16c + 16`): `drive` from the images, `white` (GC16 only)
@@ -240,10 +281,6 @@ pub enum Skip {
     Nothing,
     /// Leave pixels that stay white alone: right after a clear to white.
     White,
-    /// Drive only the pixels that change. DU and the trimmed GC16 reinforce
-    /// pixels that stay black or white, and DU pushes an unchanged gray to
-    /// black or white; skipping leaves all of those as they are.
-    Unchanged,
 }
 
 /// For one phase: two pixels' old grays (one image byte) and new grays (the
@@ -256,7 +293,7 @@ impl PairTable {
     /// Fills the table for `phase`, with no drive for the pixels `skip`
     /// leaves alone. `active` skips whole chunks; this skips them inside the
     /// chunks it drives, so a skipped pixel next to a changed one stays put
-    /// (DU would otherwise turn an unchanged gray black or white).
+    /// (a white pixel next to a changed one in the first update).
     pub fn build(&mut self, phase: &Phase, skip: Skip) {
         // The code for each (from, to), `from << 4 | to`.
         let mut code = [0u8; 256];
@@ -265,7 +302,6 @@ impl PairTable {
             let skipped = match skip {
                 Skip::Nothing => false,
                 Skip::White => from == 15 && to == 15,
-                Skip::Unchanged => from == to,
             };
             *c = if skipped { 0 } else { (phase[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11 };
         }
