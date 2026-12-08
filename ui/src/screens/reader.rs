@@ -2,7 +2,6 @@
 //! area, the status bar above and below it, and tap zones: the left third
 //! turns back, the right third forward, the middle opens the menu.
 
-use core::fmt::Write as _;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -79,7 +78,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &R
             let (page, pages) = reader.page_in_chapter();
             let mut label = Buf::<24>::new();
             // Fits: two numbers of at most 6 digits.
-            let _ = write!(label, "{} / {}", page + 1, pages);
+            label.write_cut(format_args!("{} / {}", page + 1, pages));
             let baseline = screen_h - BOTTOM_BAR - font.line_height() + font.baseline();
             return font.draw_line(t, label.as_str(), Point::new(left, baseline), width, Align::Center, INK);
         }

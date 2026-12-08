@@ -6,7 +6,6 @@
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use core::fmt::Write as _;
 
 use super::{Recent, open, strip};
 use crate::{
@@ -73,11 +72,11 @@ fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, curr
         Some(r) => {
             let p = (r.progress * 100.0) as u32;
             // Fits: at most "100%".
-            let _ = write!(line, "{p}%");
+            line.write_cut(format_args!("{p}%"));
             p
         }
         None => {
-            let _ = line.write_str(sample::PROGRESS_LINE);
+            line.write_cut(format_args!("{}", sample::PROGRESS_LINE));
             sample::PROGRESS_PERCENT
         }
     };

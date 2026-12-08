@@ -27,3 +27,6 @@ zeno = { version = "0.3", default-features = false, features = ["eval", "libm"] 
 fontdue = "0.9"
 resvg = { version = "0.50", default-features = false, features = ["text"] }
 unicode-normalization = "0.1"
+
+[lints]
+workspace = true

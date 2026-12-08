@@ -8,7 +8,6 @@
 //! alt text. Tables flatten into paragraphs.
 
 use alloc::{string::String, vec::Vec};
-use core::fmt::Write as _;
 
 use super::{
     OpenError, TocEntry, nfc,
@@ -135,7 +134,7 @@ impl Epub {
         let opf_path = Tokenizer::new(&container)
             .find_map(|t| match t {
                 Token::Start { name, attrs, .. } if local(name) == "rootfile" => attrs.get("full-path").map(xml::decoded),
-                _ => None,
+                Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => None,
             })
             .ok_or(OpenError::Format("This EPUB has no package file."))?;
         let opf = utf8(zip.read(storage, &opf_path)?);
@@ -305,7 +304,7 @@ fn nav_links(html: &str, dir: &str) -> Vec<Link> {
                     current.push((title, depth.saturating_sub(1), path, fragment));
                 }
             }
-            _ => {}
+            Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => {}
         }
     }
     first.unwrap_or_default()
@@ -335,7 +334,7 @@ fn ncx_links(ncx: &str, dir: &str) -> Vec<Link> {
                     out.push((core::mem::take(&mut label), depth - 1, path, fragment));
                 }
             }
-            _ => {}
+            Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => {}
         }
     }
     out
@@ -419,6 +418,7 @@ fn em16_to_line16(v: u16) -> u16 {
 
 /// Parses XHTML into a `Doc`. `wanted` lists the element ids whose text
 /// offsets the contents need; they land in `Doc::anchors`.
+#[expect(clippy::too_many_lines, reason = "one pass over the tokens with shared state; splitting it is a change of its own")]
 pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
     let mut b = DocBuilder::new();
     let mut stack: Vec<Open> = Vec::with_capacity(32);
@@ -550,12 +550,12 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                         let list = stack.iter_mut().rev().find_map(|o| o.list.as_mut());
                         let mut m = text::Buf::<8>::new();
                         // Fits: "65535. " is 7 bytes.
-                        let _ = match list {
+                        match list {
                             Some((n, true)) => {
                                 *n = n.saturating_add(1);
-                                write!(m, "{n}. ")
+                                m.write_cut(format_args!("{n}. "))
                             }
-                            _ => m.write_str("• "),
+                            _ => m.write_cut(format_args!("• ")),
                         };
                         marker = Some(m);
                     }

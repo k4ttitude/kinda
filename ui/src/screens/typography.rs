@@ -80,19 +80,19 @@ fn sixteenths(buf: &mut Buf<16>, v: i32, signed: bool) {
     let hundredths = v.unsigned_abs() * 100 / 16;
     let (whole, part) = (hundredths / 100, hundredths % 100);
     // Short numbers: fits.
-    let _ = if part == 0 {
-        write!(buf, "{sign}{whole}")
+    if part == 0 {
+        buf.write_cut(format_args!("{sign}{whole}"))
     } else if part % 10 == 0 {
-        write!(buf, "{sign}{whole}.{}", part / 10)
+        buf.write_cut(format_args!("{sign}{whole}.{}", part / 10))
     } else {
-        write!(buf, "{sign}{whole}.{part:02}")
+        buf.write_cut(format_args!("{sign}{whole}.{part:02}"))
     };
 }
 
 /// Writes `tenths` as a decimal: "1.5", or "2" when whole.
 fn decimal(buf: &mut Buf<16>, tenths: u32) {
     // At most a few digits: fits.
-    let _ = if tenths.is_multiple_of(10) { write!(buf, "{}", tenths / 10) } else { write!(buf, "{}.{}", tenths / 10, tenths % 10) };
+    if tenths.is_multiple_of(10) { buf.write_cut(format_args!("{}", tenths / 10)) } else { buf.write_cut(format_args!("{}.{}", tenths / 10, tenths % 10)) };
 }
 
 /// The font families, the current one checked, `FONT_ROWS` a page.
@@ -109,10 +109,10 @@ pub fn font_list<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, familie
     for (i, family) in shown.iter().enumerate() {
         let mut sub = Buf::<32>::new();
         let builtin = matches!(family.faces[0], Some(fonts::Source::Builtin(_)));
-        let _ = if builtin {
-            write!(sub, "{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES)
+        if builtin {
+            sub.write_cut(format_args!("{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES))
         } else {
-            write!(sub, "{} {}", family.styles(), s::STYLES)
+            sub.write_cut(format_args!("{} {}", family.styles(), s::STYLES))
         };
         let row = Row::choice(&family.name, Action::PickFont((first + i) as u16), family.name == current).sub(sub.as_str());
         frame.row(&row, i + 1 < shown.len());
@@ -184,7 +184,7 @@ fn value_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, which: Step
     let sp = spec(which);
     let mut value = number(which, settings, render);
     // Short: fits.
-    let _ = write!(value, "{}{}", unit_gap(sp.unit), sp.unit);
+    value.write_cut(format_args!("{}{}", unit_gap(sp.unit), sp.unit));
     frame.row(&Row::link(sp.title, open(Screen::Step(which))).value(value.as_str()), divider);
 }
 

@@ -3,7 +3,7 @@
 //! column. The same code draws a screen and finds what a tap hits, so the two
 //! can't disagree.
 
-use core::{convert::Infallible, fmt::Write as _};
+use core::convert::Infallible;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -183,7 +183,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let mut percent = Buf::<8>::new();
         if let Some(b) = self.battery {
             // Fits: at most "100%".
-            let _ = write!(percent, "{}%", b.percent);
+            percent.write_cut(format_args!("{}%", b.percent));
         }
         self.text(font, percent.as_str(), Point::new(LEFT, top), CONTENT_WIDTH, Align::Right, INK);
         let gap = 16;
@@ -234,7 +234,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let font = &text::REGULAR_26;
         let mut label = Buf::<32>::new();
         // Fits: the strings are short and the numbers at most 5 digits.
-        let _ = write!(label, "{} {} {} {}", crate::strings::PAGE, page + 1, crate::strings::OF, pages);
+        label.write_cut(format_args!("{} {} {} {}", crate::strings::PAGE, page + 1, crate::strings::OF, pages));
         let top = area.top_left.y + (FOOTER as i32 - font.line_height()) / 2;
         self.text(font, label.as_str(), Point::new(area.top_left.x, top), area.size.width, Align::Center, INK);
         let button = Size::new(ICON_BUTTON, FOOTER);

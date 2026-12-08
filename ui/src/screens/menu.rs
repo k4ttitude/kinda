@@ -6,7 +6,6 @@
 //! (design rule 3). Go to opens on Chapter, the mode people use most, and
 //! its Chapter tab comes first.
 
-use core::fmt::Write as _;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -176,9 +175,9 @@ pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Re
         if step == 0 {
             let mut field = Buf::<16>::new();
             // Fits: at most "65536" or "100%".
-            let _ = match mode {
-                GoMode::Chapter => write!(field, "{}", u32::from(value) + 1),
-                GoMode::Percent => write!(field, "{value}%"),
+            match mode {
+                GoMode::Chapter => field.write_cut(format_args!("{}", u32::from(value) + 1)),
+                GoMode::Percent => field.write_cut(format_args!("{value}%")),
             };
             frame.text(body, field.as_str(), Point::new(x, y + (CONTROL - body.line_height()) / 2), w as u32, Align::Center, INK);
             let underline = Rectangle::new(Point::new(x, y + CONTROL - LINE as i32), Size::new(w as u32, LINE));
@@ -201,11 +200,11 @@ pub fn go_to<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Re
     let title = entry.and_then(|i| book.toc().get(i)).map(|e| e.title.as_str());
     let count = book.toc().len();
     // Cut-off notes still read; the buffer only limits very long titles.
-    let _ = match (mode, title) {
-        (GoMode::Chapter, Some(t)) => write!(note, "{t} · {} {} {count}", u32::from(value) + 1, s::OF),
-        (GoMode::Chapter, None) => write!(note, "{} {} {} {}", s::CHAPTER, u32::from(value) + 1, s::OF, book.chapter_count()),
-        (GoMode::Percent, Some(t)) => write!(note, "{value}% {} {t}", s::IS_IN),
-        (GoMode::Percent, None) => write!(note, "{value}%"),
+    match (mode, title) {
+        (GoMode::Chapter, Some(t)) => note.write_cut(format_args!("{t} · {} {} {count}", u32::from(value) + 1, s::OF)),
+        (GoMode::Chapter, None) => note.write_cut(format_args!("{} {} {} {}", s::CHAPTER, u32::from(value) + 1, s::OF, book.chapter_count())),
+        (GoMode::Percent, Some(t)) => note.write_cut(format_args!("{value}% {} {t}", s::IS_IN)),
+        (GoMode::Percent, None) => note.write_cut(format_args!("{value}%")),
     };
     let mut ny = y;
     for line in body.wrap(note.as_str(), width as i32, 2) {
@@ -258,7 +257,7 @@ pub fn toc<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Read
         let mut value = Buf::<32>::new();
         let percent = (reader.toc_progress(i) * 100.0) as u32;
         // Fits: "Reading · 100%".
-        let _ = if current == Some(i) { write!(value, "{} · {percent}%", s::READING) } else { write!(value, "{percent}%") };
+        if current == Some(i) { value.write_cut(format_args!("{} · {percent}%", s::READING)) } else { value.write_cut(format_args!("{percent}%")) };
         let level = toc[i].level.min(3);
         // A part heading (a top entry with entries under it) is bold with no
         // percent, as in the mockup's "Volume I".

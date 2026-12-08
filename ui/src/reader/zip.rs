@@ -169,6 +169,7 @@ impl Zip {
 
 /// Raw deflate into a buffer of the known size. The decompressor's state
 /// (about 11 KB) lives on the heap, not the task's stack.
+#[expect(clippy::wildcard_enum_match_arm, reason = "miniz_oxide's enum: anything but a full Done is corrupt")]
 fn inflate(data: &[u8], size: usize) -> Result<Vec<u8>, ZipError> {
     let mut out = vec![0; size];
     let mut state = Box::<DecompressorOxide>::default();

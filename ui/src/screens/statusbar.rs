@@ -58,7 +58,7 @@ fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectang
             Err(e) => {
                 let mut msg = text::Buf::<160>::new();
                 // A cut-off message still helps.
-                let _ = core::fmt::write(&mut msg, format_args!("{e}"));
+                msg.write_cut(format_args!("{e}"));
                 body.draw_line(t, s::ENGINE_ERROR, Point::new(left, area.top_left.y + body.baseline()), width, Align::Left, INK)?;
                 let y = area.top_left.y + body.line_height() + body.baseline();
                 return body.draw_line(t, msg.as_str(), Point::new(left, y), width, Align::Left, INK);

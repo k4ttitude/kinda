@@ -39,3 +39,14 @@ codegen-units = 1
 
 # Its own workspace, also when the repo sits inside another checkout (a git worktree).
 [workspace]
+
+# Same table as `[workspace.lints.clippy]` in the root Cargo.toml: keep them the same.
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+let_underscore_must_use = "deny"
+unwrap_used = "deny"
+wildcard_enum_match_arm = "warn"
+large_stack_arrays = "warn"
+too_many_lines = "warn"
+redundant_clone = "warn"
+needless_pass_by_value = "warn"

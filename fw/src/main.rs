@@ -49,7 +49,7 @@ use kinda_ui::{
     power::Battery,
     storage::{NoCard, Storage, StorageError},
 };
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::ConstStaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -245,8 +245,9 @@ impl Storage for Card<'_> {
 
 /// Identifies the card, finds its FAT volume and mounts it.
 fn mount_card(slot: esp_hal::sdmmc::Slot<'_, 0, esp_hal::Blocking>) -> Card<'_> {
-    static BOUNCE: StaticCell<sd::Bounce> = StaticCell::new();
-    let bounce = BOUNCE.init(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
+    // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
+    static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
+    let bounce = BOUNCE.take();
     let started = Instant::now();
     let mut card = match sd::Card::init(slot, bounce) {
         Ok(card) => card,
@@ -363,6 +364,7 @@ fn custom_halt() -> ! {
     // SAFETY: nothing else runs after a panic; writing the clear-bits
     // register only drives the two pins low.
     let gpio = unsafe { &*esp32s31::GPIO::ptr() };
+    // SAFETY: any value is valid for the clear-bits register; bits 18 and 19 are the rail pins.
     gpio.out_w1tc().write(|w| unsafe { w.bits((1 << 18) | (1 << 19)) });
     esp_hal::system::software_reset()
 }

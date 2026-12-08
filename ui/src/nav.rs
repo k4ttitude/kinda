@@ -116,14 +116,14 @@ impl Screen {
         match self {
             Screen::Home { .. } | Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            _ => 1,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::Home { page } | Screen::StatusBar { page } | Screen::Typography { page } => page,
-            _ => 0,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_) => 0,
         }
     }
 
@@ -132,7 +132,7 @@ impl Screen {
             Screen::Home { .. } => Screen::Home { page },
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other => other,
+            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
         }
     }
 
@@ -640,7 +640,7 @@ impl<S: Storage> Ui<S> {
 
     fn save(&mut self, force: bool) {
         if let Some(reader) = &mut self.reader {
-            // A failed save keeps the position marked unsaved for the next try.
+            #[expect(clippy::let_underscore_must_use, reason = "A failed save keeps the position marked unsaved for the next try.")]
             let _ = reader.save(&mut self.storage, force);
         }
     }
@@ -674,7 +674,7 @@ impl<S: Storage> Ui<S> {
         let state = progress::load_state(&mut self.storage);
         let name = state.font.clone()?;
         if state.font_files.iter().any(Option::is_some) {
-            let faces = state.font_files.clone().map(|f| f.map(fonts::Source::Card));
+            let faces = state.font_files.map(|f| f.map(fonts::Source::Card));
             if let Ok(engine) = FontEngine::load(&mut self.storage, &fonts::Family { name: name.clone(), faces }) {
                 return Some(engine);
             }
@@ -684,7 +684,7 @@ impl<S: Storage> Ui<S> {
         let family = fonts::families(&mut self.storage).into_iter().find(|f| f.name == name)?;
         let engine = FontEngine::load(&mut self.storage, &family).ok()?;
         let files = card_files(&family);
-        // Not fatal: the next start lists the card again.
+        #[expect(clippy::let_underscore_must_use, reason = "Not fatal: the next start lists the card again.")]
         let _ = progress::update_state(&mut self.storage, |state| state.font_files = files);
         Some(engine)
     }
@@ -767,6 +767,7 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per Action; splitting it is a change of its own")]
     fn act(&mut self, action: Action) {
         match action {
             Action::Open(screen) => self.open(screen),
@@ -927,7 +928,7 @@ impl<S: Storage> Ui<S> {
                 self.engine = Some(Rc::new(engine));
                 self.restyle = true;
                 let (name, files) = (family.name.clone(), card_files(family));
-                // Not fatal: the font stays until power-off.
+                #[expect(clippy::let_underscore_must_use, reason = "Not fatal: the font stays until power-off.")]
                 let _ = progress::update_state(&mut self.storage, |state| {
                     state.font = Some(name);
                     state.font_files = files;
@@ -1018,7 +1019,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
         };
         if let Screen::Library { .. } = screen
             && !matches!(self.library, Some(Ok(_)))
@@ -1038,7 +1039,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
         };
         self.push(screen);
         self.mark(Refresh::Screen);
@@ -1163,7 +1164,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            _ => {}
+            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::Notice | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {

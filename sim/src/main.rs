@@ -47,6 +47,7 @@ const MAX_HEIGHT_SHARE: f32 = 0.9;
 /// firmware polls its hardware.
 const POLL_MS: u32 = 20;
 
+#[expect(clippy::too_many_lines, reason = "the SDL event loop; splitting it is a change of its own")]
 fn main() -> Result<(), Box<dyn Error>> {
     let mut sd = default_sd();
     let mut shots_dir = None;
@@ -147,6 +148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         for event in first.into_iter().chain(events.poll_iter()) {
             let before = inputs;
+            #[expect(clippy::wildcard_enum_match_arm, reason = "SDL's event enum: every other event is ignored")]
             match event {
                 SdlEvent::Quit { .. } | SdlEvent::KeyDown { keycode: Some(Keycode::ESCAPE), .. } => {
                     // Quitting the sim is the device going to sleep.
@@ -237,6 +239,7 @@ fn copy_card(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[expect(clippy::too_many_lines, reason = "a flat script of screenshots, one after another")]
 fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
     let tap = |x, y| Event::Tap(Point::new(x, y));

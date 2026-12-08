@@ -12,3 +12,16 @@ publish = false
 
 [workspace.dependencies]
 embedded-graphics = "0.8"
+
+# Lints the code review rules enforce (Obsidian: "Kinda code review rules").
+# `fw/` is its own workspace and repeats this table in its Cargo.toml: keep them the same.
+# Noisier lints (indexing, casts, `expect_used`, pedantic) are run by the reviewer on changed lines only.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+let_underscore_must_use = "deny"
+unwrap_used = "deny"
+wildcard_enum_match_arm = "warn"
+large_stack_arrays = "warn"
+too_many_lines = "warn"
+redundant_clone = "warn"
+needless_pass_by_value = "warn"

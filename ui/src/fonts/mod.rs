@@ -320,7 +320,7 @@ pub fn fallback(have: [bool; 4], face: Face) -> (Face, Synthetic) {
         Face::Bold => (Face::Regular, bold),
         Face::BoldItalic if has(Face::Bold) => (Face::Bold, oblique),
         Face::BoldItalic if has(Face::Italic) => (Face::Italic, bold),
-        _ => (Face::Regular, Synthetic { oblique: true, bold: true }),
+        Face::Regular | Face::BoldItalic => (Face::Regular, Synthetic { oblique: true, bold: true }),
     }
 }
 

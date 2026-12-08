@@ -159,6 +159,7 @@ impl<'d> Card<'d> {
     /// reset by a glitch), identify it again.
     fn recover(&mut self) {
         let stop = CommandFlags { stop_abort: true, busy: true, ..NO_FLAGS };
+        #[expect(clippy::let_underscore_must_use, reason = "CMD12 fails when no transfer is open; wait_ready below decides")]
         let _ = self.slot.command_blocking(12, 0, ResponseLen::Short, false, stop);
         if self.wait_ready().is_ok() {
             return;

@@ -30,6 +30,8 @@ impl DirStorage {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "std's ErrorKind: every other kind is Io")]
+#[expect(clippy::needless_pass_by_value, reason = "by value so `.map_err(io_error)` reads plainly; io::Error is small")]
 fn io_error(e: std::io::Error) -> StorageError {
     match e.kind() {
         std::io::ErrorKind::NotFound => StorageError::NotFound,

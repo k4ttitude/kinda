@@ -96,7 +96,7 @@ impl<'a> Tokenizer<'a> {
                         break;
                     }
                 }
-                _ => {}
+                Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => {}
             }
         }
         &self.s[start..end]

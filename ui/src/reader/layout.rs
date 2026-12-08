@@ -224,7 +224,7 @@ fn body_style(settings: &Settings, face: Face, kind: BlockKind) -> Style {
     let step = match kind {
         BlockKind::Heading(1) => 2,
         BlockKind::Heading(2 | 3) => 1,
-        _ => 0,
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::ListItem | BlockKind::Rule => 0,
     };
     Style { face, size: settings.size, step }
 }
@@ -265,8 +265,8 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
         let align = block.align.unwrap_or(match block.kind {
             BlockKind::Rule => TextAlign::Center,
             BlockKind::Heading(_) => TextAlign::Center,
-            _ if settings.justify => TextAlign::Justify,
-            _ => TextAlign::Left,
+            BlockKind::Paragraph | BlockKind::ListItem if settings.justify => TextAlign::Justify,
+            BlockKind::Paragraph | BlockKind::ListItem => TextAlign::Left,
         });
         prev_kind = Some(block.kind);
 
@@ -298,7 +298,7 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
                 let x = match align {
                     TextAlign::Center => x + (room - natural).max(0) / 2,
                     TextAlign::Right => x + (room - natural).max(0),
-                    _ => x,
+                    TextAlign::Left | TextAlign::Justify => x,
                 };
                 out.lines.push(Line {
                     block: bi as u32,
@@ -412,7 +412,7 @@ fn break_lines(
                     j += 1;
                     continue;
                 }
-                _ => {}
+                Class::BreakAfter | Class::SoftHyphen | Class::ZeroWidthBreak | Class::Other => {}
             }
             if w16 + g.advance16 > avail16 && j > start {
                 match best {
@@ -425,7 +425,7 @@ fn break_lines(
             match class(text, g.cluster) {
                 Class::BreakAfter | Class::ZeroWidthBreak => best = Some((j + 1, j + 1, w16, false)),
                 Class::SoftHyphen if w16 + hyphen16 <= avail16 => best = Some((j + 1, j + 1, w16 + hyphen16, true)),
-                _ => {}
+                Class::Space | Class::SoftHyphen | Class::NewLine | Class::Other => {}
             }
             j += 1;
         };

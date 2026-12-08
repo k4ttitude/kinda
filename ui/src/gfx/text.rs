@@ -252,6 +252,13 @@ impl<const N: usize> Buf<N> {
         // Only whole `str`s and whole characters go in.
         core::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
     }
+
+    /// Formats into the buffer and keeps what fits, for labels where a cut-off
+    /// text is still right. Use `write!` where a cut must be noticed.
+    pub fn write_cut(&mut self, args: core::fmt::Arguments<'_>) {
+        #[expect(clippy::let_underscore_must_use, reason = "the error only says the text was cut, which callers accept")]
+        let _ = core::fmt::Write::write_fmt(self, args);
+    }
 }
 
 impl<const N: usize> Default for Buf<N> {
@@ -286,6 +293,9 @@ mod tests {
         assert_eq!(b.as_str(), "Page 1 of 2");
         let mut b = Buf::<4>::new();
         assert!(write!(b, "aếb").is_err());
+        assert_eq!(b.as_str(), "aế");
+        let mut b = Buf::<4>::new();
+        b.write_cut(format_args!("a{}b", 'ế'));
         assert_eq!(b.as_str(), "aế");
     }
 

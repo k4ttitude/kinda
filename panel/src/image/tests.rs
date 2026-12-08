@@ -95,6 +95,7 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
             }
         }
     }
+    #[expect(clippy::large_stack_arrays, reason = "host test: the thread stack holds the table before it moves to the heap")]
     let mut pairs = Box::new(PairTable([0; 65536]));
     // Gate rows 300..380 hold all three kinds of chunk.
     let rows = 300..380;

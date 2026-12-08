@@ -40,6 +40,7 @@ pub struct SdStorage<'d> {
     fs: Option<Fs<'d>>,
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "fatfs's enum: every other error is Io")]
 fn error(e: fatfs::Error<DiskError>) -> StorageError {
     match e {
         fatfs::Error::NotFound => StorageError::NotFound,
@@ -188,8 +189,12 @@ impl Storage for SdStorage<'_> {
 
         if let Err(e) = Self::write_tmp(&root, path, &tmp, data) {
             // Don't leave a partial copy for a read to find.
-            let _ = root.remove(&tmp);
-            let _ = flush();
+            if let Err(e) = root.remove(&tmp) {
+                log::warn!("sd: removing {tmp} after a failed write: {e:?}");
+            }
+            if let Err(e) = flush() {
+                log::warn!("sd: flush after a failed write: {e:?}");
+            }
             return Err(e);
         }
         flush()?;

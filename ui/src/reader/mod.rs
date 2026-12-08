@@ -251,7 +251,7 @@ impl Reader {
         // Opening isn't a jump: nothing to save yet.
         reader.unsaved = false;
         reader.turns = 0;
-        // Not fatal: the book still reads without a recent list.
+        #[expect(clippy::let_underscore_must_use, reason = "Not fatal: the book still reads without a recent list.")]
         let _ = progress::opened(storage, path);
         Ok(reader)
     }

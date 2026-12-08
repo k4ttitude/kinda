@@ -5,7 +5,6 @@
 //! Overlays appear with a fast update, so they're black and white only, with
 //! a 2 px black frame on dialogs (design rule 3).
 
-use core::fmt::Write as _;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -40,7 +39,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, overlay: Ov
         Overlay::Charging(percent) => {
             let mut line = Buf::<32>::new();
             // Fits: "Charging, 100%".
-            let _ = write!(line, "{}, {percent}%", s::CHARGING);
+            line.write_cut(format_args!("{}, {percent}%", s::CHARGING));
             toast(frame, Icon::Bolt, line.as_str());
         }
     }
@@ -49,7 +48,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, overlay: Ov
 fn low_battery<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, percent: u8) {
     let mut title = Buf::<24>::new();
     // Fits: "Battery at 100%".
-    let _ = write!(title, "{} {percent}%", s::BATTERY_AT);
+    title.write_cut(format_args!("{} {percent}%", s::BATTERY_AT));
     let (h2, p) = (&text::BOLD_38, &text::REGULAR_30);
     let width = SCREEN_SIZE.width as i32 - 2 * SIDE;
     let inner = width - 2 * DIALOG_PAD;
@@ -148,7 +147,7 @@ fn pull_down<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, light: Ligh
         y += LABEL_PAD;
         let mut percent = Buf::<8>::new();
         // Fits: at most "100%".
-        let _ = write!(percent, "{value}%");
+        percent.write_cut(format_args!("{value}%"));
         let label_width = (right - 8 - PULL_LEFT) as u32;
         frame.text(small, label, Point::new(PULL_LEFT, y), label_width, Align::Left, INK);
         frame.text(small, percent.as_str(), Point::new(PULL_LEFT, y), label_width, Align::Right, INK);

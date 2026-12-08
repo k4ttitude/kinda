@@ -1,0 +1,5 @@
+# Read by clippy for the root workspace and `fw/` (clippy looks in parent folders).
+# Tests may panic on purpose: a failed unwrap is a failed test.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true

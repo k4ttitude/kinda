@@ -157,7 +157,8 @@ impl<'d> Disk<'d> {
             dirty: [false; CACHE],
             used: [0; CACHE],
             clock: 0,
-            data: Box::new([[0; BLOCK]; CACHE]),
+            // Straight onto the heap: `Box::new([..])` built the 64 KB array on the stack first.
+            data: alloc::vec![[0; BLOCK]; CACHE].into_boxed_slice().try_into().expect("vec! made CACHE sectors"),
         };
         Self { card, start, sectors, pos: 0, cache }
     }

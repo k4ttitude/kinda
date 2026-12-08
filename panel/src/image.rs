@@ -112,7 +112,7 @@ impl Gray {
                     Skip::Nothing => drive |= bit,
                     Skip::White if !white_stays => drive |= bit,
                     Skip::Unchanged if o != n => drive |= bit,
-                    _ => {}
+                    Skip::White | Skip::Unchanged => {}
                 }
             }
             active.drive.push(drive);
