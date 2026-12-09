@@ -122,10 +122,13 @@ pub struct Library {
     shown: Vec<usize>,
     /// Top folders, sorted; `folder` picks one.
     folders: Vec<String>,
-    pub sort: Sort,
+    /// Set through `set_sort`, which sorts `shown` again. `pub(crate)` only
+    /// because a nav test reads it; code outside this file uses `sort()`.
+    pub(crate) sort: Sort,
     /// The folder filter, an index into `folders`; `None` for all folders.
-    pub folder: Option<usize>,
-    pub view: View,
+    /// Set through `set_folder`, which filters `shown` again.
+    folder: Option<usize>,
+    view: View,
     /// Paths most recently opened first, for `Sort::Recent`.
     recent: Vec<String>,
     /// Index steps since the last save.
@@ -219,8 +222,44 @@ impl Library {
         }
     }
 
+    /// How the list is sorted.
+    pub const fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Sorts the list by `sort`.
+    pub fn set_sort(&mut self, sort: Sort) {
+        self.sort = sort;
+        self.resort();
+    }
+
+    /// The folder filter, an index into `folders`; `None` for all folders.
+    pub const fn folder(&self) -> Option<usize> {
+        self.folder
+    }
+
+    /// Shows only the books in folder `folder` (an index into `folders`),
+    /// or all of them for `None`.
+    pub fn set_folder(&mut self, folder: Option<usize>) {
+        self.folder = folder;
+        self.resort();
+    }
+
+    /// How the list shows: rows or a grid of covers.
+    pub const fn view(&self) -> View {
+        self.view
+    }
+
+    /// Shows the list as `view`. Sorts again too, as every library change
+    /// did before the setters: mid-index, the order catches up with the
+    /// titles read so far.
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+        self.resort();
+    }
+
     /// Sorts and filters again, after a change of sort, folder or books.
-    pub fn resort(&mut self) {
+    fn resort(&mut self) {
         let recent = &self.recent;
         let folder = self.folder.and_then(|i| self.folders.get(i)).map(String::as_str);
         let mut shown: Vec<usize> = (0..self.books.len()).filter(|&i| folder.is_none_or(|f| self.books.get(i).is_some_and(|b| b.folder() == f))).collect();

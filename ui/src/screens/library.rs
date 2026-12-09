@@ -51,14 +51,14 @@ pub fn library<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Op
             return frame.empty(Icon::Book, s::NO_BOOKS, s::NO_BOOKS_HINT);
         }
     };
-    let (toggle, view) = match books.view {
+    let (toggle, view) = match books.view() {
         View::List => (Icon::Grid, View::Grid),
         View::Grid => (Icon::List, View::List),
     };
     frame.header_action(s::LIBRARY, toggle, Action::SetView(view));
     filters(frame, books, pick);
     frame.pager(page.page, u16::try_from(books.pages()).unwrap_or(u16::MAX));
-    match books.view {
+    match books.view() {
         View::List => {
             for (i, shown) in page.books.iter().enumerate() {
                 book_row(frame, books, shown, i + 1 < page.books.len());
@@ -74,9 +74,9 @@ pub fn library<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Op
 /// The folder and sort pickers, and the book count (`.filters`).
 fn filters<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &Library, open: Option<Pick>) {
     let area = frame.take(FILTERS);
-    let folder = books.folder.and_then(|i| books.folders().get(i)).map_or(s::ALL_FOLDERS, String::as_str);
+    let folder = books.folder().and_then(|i| books.folders().get(i)).map_or(s::ALL_FOLDERS, String::as_str);
     let mut x = LEFT;
-    for (label, pick) in [(folder, Pick::Folder), (sort_label(books.sort), Pick::Sort)] {
+    for (label, pick) in [(folder, Pick::Folder), (sort_label(books.sort()), Pick::Sort)] {
         x = select(frame, label, pick, open == Some(pick), x, area.top_left.y) + GAP;
     }
     let mut count = Buf::<24>::new();
@@ -266,16 +266,16 @@ pub fn pick<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Optio
     let n = match pick {
         Pick::Sort => {
             for (slot, sort) in options.iter_mut().zip(Sort::ALL) {
-                *slot = (sort_label(sort), Action::SetSort(sort), books.sort == sort);
+                *slot = (sort_label(sort), Action::SetSort(sort), books.sort() == sort);
             }
             Sort::ALL.len()
         }
         Pick::Folder => {
             if let Some(first) = options.first_mut() {
-                *first = (s::ALL_FOLDERS, Action::SetFolder(None), books.folder.is_none());
+                *first = (s::ALL_FOLDERS, Action::SetFolder(None), books.folder().is_none());
             }
             for ((slot, folder), i) in options.iter_mut().skip(1).zip(books.folders()).zip(0u8..) {
-                *slot = (folder.as_str(), Action::SetFolder(Some(i)), books.folder == Some(usize::from(i)));
+                *slot = (folder.as_str(), Action::SetFolder(Some(i)), books.folder() == Some(usize::from(i)));
             }
             books.folders().len() + 1
         }
