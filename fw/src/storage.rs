@@ -70,8 +70,11 @@ impl<'d> SdStorage<'d> {
 
     /// Collects the paths under `dir` that `keep` accepts, skipping
     /// dot-folders and going at most `depth` folders down.
-    fn walk(dir: &FsDir<'_, 'd>, prefix: &str, depth: usize, keep: fn(&str) -> bool, out: &mut Vec<String>) -> Result<(), fatfs::Error<DiskError>> {
+    fn walk(dir: &FsDir<'_, 'd>, prefix: &str, depth: usize, keep: fn(&str) -> bool, max: usize, out: &mut Vec<String>) -> Result<(), fatfs::Error<DiskError>> {
         for entry in dir.iter() {
+            if out.len() >= max {
+                break;
+            }
             let entry = entry?;
             let name = entry.file_name();
             if name.starts_with('.') {
@@ -80,7 +83,7 @@ impl<'d> SdStorage<'d> {
             let path = format!("{prefix}/{name}");
             if entry.is_dir() {
                 if depth > 0 {
-                    Self::walk(&entry.to_dir(), &path, depth - 1, keep, out)?;
+                    Self::walk(&entry.to_dir(), &path, depth - 1, keep, max, out)?;
                 }
             } else if keep(&path) {
                 out.push(path);
@@ -133,7 +136,7 @@ impl<'d> SdStorage<'d> {
 impl Storage for SdStorage<'_> {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
         let mut books = Vec::new();
-        Self::walk(&self.fs()?.root_dir(), "", MAX_DEPTH, is_book, &mut books).map_err(error)?;
+        Self::walk(&self.fs()?.root_dir(), "", MAX_DEPTH, is_book, kinda_ui::library::MAX_BOOKS, &mut books).map_err(error)?;
         books.sort();
         Ok(books)
     }
@@ -141,12 +144,23 @@ impl Storage for SdStorage<'_> {
     fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
         let mut fonts = Vec::new();
         match self.fs()?.root_dir().open_dir(rel(FONT_DIR)) {
-            Ok(dir) => Self::walk(&dir, FONT_DIR, 1, is_font, &mut fonts).map_err(error)?,
+            Ok(dir) => Self::walk(&dir, FONT_DIR, 1, is_font, usize::MAX, &mut fonts).map_err(error)?,
             Err(fatfs::Error::NotFound) => {}
             Err(e) => return Err(error(e)),
         }
         fonts.sort();
         Ok(fonts)
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        let mut files = Vec::new();
+        match self.fs()?.root_dir().open_dir(rel(dir)) {
+            Ok(d) => Self::walk(&d, dir, 0, keep, max, &mut files).map_err(error)?,
+            Err(fatfs::Error::NotFound) => {}
+            Err(e) => return Err(error(e)),
+        }
+        files.sort();
+        Ok(files)
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
@@ -205,6 +219,15 @@ impl Storage for SdStorage<'_> {
         flush()?;
         root.rename(&tmp, &root, path).map_err(error)?;
         flush()
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        let fs = self.fs()?;
+        match fs.root_dir().remove(rel(path)) {
+            Ok(()) | Err(fatfs::Error::NotFound) => {}
+            Err(e) => return Err(error(e)),
+        }
+        fs.flush().map_err(error)
     }
 
     fn close(&mut self) {

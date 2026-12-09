@@ -7,7 +7,10 @@ use alloc::{format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 
 use super::{Position, engine::Render};
-use crate::storage::{Storage, StorageError};
+use crate::{
+    stats::Timestamp,
+    storage::{Storage, StorageError},
+};
 
 const STATE: &str = "/.kinda/state.json";
 
@@ -21,6 +24,12 @@ pub struct Saved {
     pub offset: u32,
     /// How far into the book, 0.0 to 1.0, for home and the library.
     pub progress: f32,
+    /// Marked finished in book details (files from before M4 have none).
+    #[serde(default)]
+    pub finished: bool,
+    /// When it was last saved, if the clock was set (`Timestamp` seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<u64>,
 }
 
 /// Kinda-wide state.
@@ -81,12 +90,22 @@ const RECENT: usize = 8;
 /// short names that fit FAT's limits, and collisions are no concern for a
 /// few thousand books.
 pub fn progress_path(book: &str) -> String {
-    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
-    for b in book.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01B3);
+    format!("/.kinda/progress/{:016x}.json", fnv(book))
+}
+
+/// FNV-1a, 64 bits, of `s`: short file names for per-book files.
+pub fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xCBF2_9CE4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// The saved place, telling a card error apart: `Ok(None)` for no file or a
+/// damaged one, so a caller can write a fresh one without losing a place.
+pub fn try_load(storage: &mut impl Storage, book: &str) -> Result<Option<Saved>, StorageError> {
+    match storage.read(&progress_path(book)) {
+        Ok(data) => Ok(serde_json::from_slice::<Saved>(&data).ok().filter(|s| s.path == book)),
+        Err(StorageError::NotFound) => Ok(None),
+        Err(e) => Err(e),
     }
-    format!("/.kinda/progress/{h:016x}.json")
 }
 
 pub fn load(storage: &mut impl Storage, book: &str) -> Option<Saved> {
@@ -94,10 +113,16 @@ pub fn load(storage: &mut impl Storage, book: &str) -> Option<Saved> {
     serde_json::from_slice::<Saved>(&data).ok().filter(|s| s.path == book)
 }
 
-pub fn save(storage: &mut impl Storage, book: &str, at: Position, progress: f32) -> Result<(), StorageError> {
-    let saved = Saved { path: String::from(book), chapter: at.chapter, offset: at.offset, progress };
-    let json = serde_json::to_vec(&saved).map_err(|_| StorageError::Io)?;
-    storage.write(&progress_path(book), &json)
+/// Saves where `book` is. `now`: the clock, if set, for "Last read".
+pub fn save(storage: &mut impl Storage, book: &str, at: Position, progress: f32, finished: bool, now: Option<Timestamp>) -> Result<(), StorageError> {
+    let read_at = now.map(|t| t.0);
+    write(storage, &Saved { path: String::from(book), chapter: at.chapter, offset: at.offset, progress, finished, read_at })
+}
+
+/// Writes `saved` as its book's progress file.
+pub fn write(storage: &mut impl Storage, saved: &Saved) -> Result<(), StorageError> {
+    let json = serde_json::to_vec(saved).map_err(|_| StorageError::Io)?;
+    storage.write(&progress_path(&saved.path), &json)
 }
 
 pub fn load_state(storage: &mut impl Storage) -> State {
@@ -145,7 +170,7 @@ mod tests {
     #[test]
     fn progress_round_trips_per_book() {
         let mut s = MemStorage::default();
-        save(&mut s, "/a.txt", Position { chapter: 2, offset: 77 }, 0.25).unwrap();
+        save(&mut s, "/a.txt", Position { chapter: 2, offset: 77 }, 0.25, false, Some(Timestamp(90))).unwrap();
         let saved = load(&mut s, "/a.txt").unwrap();
         assert_eq!((saved.chapter, saved.offset, saved.progress), (2, 77, 0.25));
         assert!(load(&mut s, "/b.txt").is_none());

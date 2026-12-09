@@ -9,6 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use super::{Recent, open, strip};
 use crate::{
+    cover::Image,
     gfx::{self, INK, Icon, STROKE, TINT, text},
     nav::{Action, Screen, Stub},
     placeholder::{self as sample, Book},
@@ -16,8 +17,8 @@ use crate::{
     view::{CONTENT_WIDTH, Frame, LEFT, RADIUS, RADIUS_S, Row},
 };
 
-const COVER_L: Size = Size::new(230, 345);
-const COVER_M: Size = Size::new(104, 156);
+const COVER_L: Size = Size::new(super::COVER_L.0 as u32, super::COVER_L.1 as u32);
+const COVER_M: Size = Size::new(super::COVER_M.0 as u32, super::COVER_M.1 as u32);
 const WEEKS: usize = 18;
 const CELL: u32 = 28;
 const CELL_GAP: i32 = 4;
@@ -48,7 +49,11 @@ fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, curr
     let top = area.top_left.y + 24;
     let real = current.map(|r| Book { title: &r.title, author: "", ..sample::CURRENT });
     let book = real.as_ref().unwrap_or(&sample::CURRENT);
-    cover(frame, book, Rectangle::new(Point::new(LEFT, top), COVER_L));
+    let area = Rectangle::new(Point::new(LEFT, top), COVER_L);
+    match current.and_then(|r| r.cover.as_deref()) {
+        Some(image) => real_cover(frame, image, area),
+        None => cover(frame, book, area),
+    }
 
     let left = LEFT + COVER_L.width as i32 + 32;
     let width = CONTENT_WIDTH - COVER_L.width - 32;
@@ -149,6 +154,7 @@ fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recen
     for (i, sample_book) in sample::RECENT.iter().enumerate() {
         let r = Rectangle::new(Point::new(LEFT + i as i32 * step, area.top_left.y), COVER_M);
         match books.get(i) {
+            Some(Recent { cover: Some(image), .. }) => real_cover(frame, image, r),
             Some(b) => cover(frame, &Book { title: &b.title, author: "", ..sample::RECENT[i] }, r),
             None if books.is_empty() => cover(frame, sample_book, r),
             None => continue,
@@ -164,8 +170,26 @@ fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recen
     frame.tappable(tile, open(Screen::Library { page: 0 }));
 }
 
-/// A placeholder cover: a gray card with the title near the top and, on big
-/// covers, the author at the bottom. Real covers come with M4.
+/// A book's own cover in `area`, with the design's small round corners
+/// (`--radius-s`): the corners are painted white over the picture.
+pub(super) fn real_cover<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, image: &Image, area: Rectangle) {
+    frame.paint(|t| {
+        image.draw(t, area.top_left)?;
+        let (w, h) = (area.size.width, area.size.height);
+        for row in 0..RADIUS_S.min(h / 2) {
+            let inset = gfx::corner_inset(RADIUS_S, row);
+            for y in [area.top_left.y + row as i32, area.top_left.y + (h - 1 - row) as i32] {
+                for x in [area.top_left.x, area.top_left.x + (w - inset) as i32] {
+                    t.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(inset, 1)), gfx::PAPER)?;
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// A placeholder cover for a book without one: a gray card with the title
+/// near the top and, on big covers, the author at the bottom.
 fn cover<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, book: &Book, area: Rectangle) {
     let big = area.size.width > COVER_M.width;
     let (title_font, pad) = if big { (&text::BOLD_30, area.size.width as i32 * 9 / 100) } else { (&text::REGULAR_20, 6) };

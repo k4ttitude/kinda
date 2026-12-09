@@ -8,6 +8,8 @@ use crate::{Inputs, Key};
 
 /// Hold time for a long press, on a key or the screen.
 pub const HOLD_MS: u64 = 600;
+/// POWER sleeps only when held this long, so a brush against it does nothing.
+pub const POWER_HOLD_MS: u64 = 1000;
 /// A touch that moves less than this is still a tap.
 const TAP_SLOP: i32 = 24;
 /// A touch must travel this far to be a swipe.
@@ -45,6 +47,15 @@ const fn has_hold(key: Key) -> bool {
     matches!(key, Key::Home | Key::Power)
 }
 
+/// How long a key must be held for its hold. POWER has no press at all: a
+/// short press is ignored, and the hold fires while the key is still down.
+const fn hold_ms(key: Key) -> u64 {
+    match key {
+        Key::Power => POWER_HOLD_MS,
+        Key::Prev | Key::Next | Key::VolumeUp | Key::VolumeDown | Key::Home | Key::Boot => HOLD_MS,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Touch {
     start: Point,
@@ -64,6 +75,9 @@ pub struct Gestures {
     /// Keys whose hold already fired, one bit each.
     held: u8,
     touch: Option<Touch>,
+    /// The first sample came: before it, keys already down (POWER held to
+    /// wake the device) are ignored until released.
+    started: bool,
 }
 
 impl Gestures {
@@ -73,6 +87,17 @@ impl Gestures {
 
     /// Takes the inputs at `now_ms` and reports each event to `emit`.
     pub fn update(&mut self, now: Inputs, now_ms: u64, mut emit: impl FnMut(Event)) {
+        if !self.started {
+            self.started = true;
+            // Already down: counted as held, so neither a hold nor a
+            // release press comes from it.
+            for key in Key::ALL {
+                if now.is_pressed(key) {
+                    self.held |= 1 << key as usize;
+                    self.last.set_pressed(key, true);
+                }
+            }
+        }
         for key in Key::ALL {
             let (was, is) = (self.last.is_pressed(key), now.is_pressed(key));
             let i = key as usize;
@@ -85,11 +110,11 @@ impl Gestures {
                         emit(Event::Key(key));
                     }
                 }
-                (true, true) if has_hold(key) && self.held & bit == 0 && now_ms - self.down_since[i] >= HOLD_MS => {
+                (true, true) if has_hold(key) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
                     self.held |= bit;
                     emit(Event::KeyHold(key));
                 }
-                (true, false) if has_hold(key) && self.held & bit == 0 => emit(Event::Key(key)),
+                (true, false) if has_hold(key) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
                 _ => {}
             }
         }
@@ -136,8 +161,14 @@ mod tests {
 
     use super::*;
 
-    /// Feeds (time, inputs) samples and collects the events.
+    /// Feeds (time, inputs) samples after one with nothing down, and
+    /// collects the events.
     fn run(samples: &[(u64, Inputs)]) -> Vec<Event> {
+        run_from_start(&[&[(0, NONE)], samples].concat())
+    }
+
+    /// Feeds the samples from the very first one.
+    fn run_from_start(samples: &[(u64, Inputs)]) -> Vec<Event> {
         let mut g = Gestures::new();
         let mut out = Vec::new();
         for &(t, i) in samples {
@@ -196,6 +227,18 @@ mod tests {
     fn page_keys_fire_on_the_way_down() {
         let events = run(&[(0, key(Key::Next)), (20, key(Key::Next)), (900, key(Key::Next)), (920, NONE)]);
         assert_eq!(events, [Event::Key(Key::Next)]);
+    }
+
+    #[test]
+    fn power_needs_a_one_second_hold() {
+        assert_eq!(run(&[(0, key(Key::Power)), (900, key(Key::Power)), (920, NONE)]), []);
+        assert_eq!(run(&[(0, key(Key::Power)), (1000, key(Key::Power)), (1500, key(Key::Power)), (1520, NONE)]), [Event::KeyHold(Key::Power)]);
+    }
+
+    #[test]
+    fn a_key_held_at_start_does_nothing_until_released() {
+        assert_eq!(run_from_start(&[(0, key(Key::Power)), (1500, key(Key::Power)), (1600, NONE)]), []);
+        assert_eq!(run_from_start(&[(0, key(Key::Home)), (100, NONE), (200, key(Key::Home)), (300, NONE)]), [Event::Key(Key::Home)]);
     }
 
     #[test]

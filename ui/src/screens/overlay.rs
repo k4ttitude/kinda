@@ -49,33 +49,53 @@ fn low_battery<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, percent: 
     let mut title = Buf::<24>::new();
     // Fits: "Battery at 100%".
     title.write_cut(format_args!("{} {percent}%", s::BATTERY_AT));
+    dialog(frame, Some(Icon::BatteryLow), title.as_str(), s::LOW_BATTERY_BODY, &[(s::OK, Action::CloseOverlay, true)]);
+}
+
+/// A modal dialog (`.dialog`): an optional icon and a title, the body, and
+/// buttons side by side, each (label, action, primary). Its taps win over
+/// the screen under it, and a tap outside does nothing.
+pub fn dialog<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, icon: Option<Icon>, title: &str, body: &str, buttons: &[(&str, Action, bool)]) {
     let (h2, p) = (&text::BOLD_38, &text::REGULAR_30);
     let width = SCREEN_SIZE.width as i32 - 2 * SIDE;
     let inner = width - 2 * DIALOG_PAD;
-    let body_lines = p.wrap(s::LOW_BATTERY_BODY, inner, 6).count() as i32;
-    let height = 2 * DIALOG_PAD + h2.line_height() + GAP + body_lines * p.line_height() + GAP + BUTTON;
-    let dialog = Rectangle::new(Point::new(SIDE, DIALOG_TOP), Size::new(width as u32, height as u32));
     let left = SIDE + DIALOG_PAD;
-    let button = Rectangle::new(Point::new(left, DIALOG_TOP + height - DIALOG_PAD - BUTTON), Size::new(inner as u32, BUTTON as u32));
-    // The first area that matches wins: the button, then the rest of the
-    // screen, so a tap outside the modal dialog does nothing.
-    frame.tappable(button, Action::CloseOverlay);
-    frame.tappable(Rectangle::new(Point::zero(), SCREEN_SIZE), Action::Nothing);
+    let title_left = left + icon.map_or(0, |_| IconSize::M as i32 + 16);
+    let title_w = inner - (title_left - left);
+    let title_lines = h2.wrap(title, title_w, 3).count() as i32;
+    let body_lines = p.wrap(body, inner, 8).count() as i32;
+    let height = 2 * DIALOG_PAD + title_lines * h2.line_height() + GAP + body_lines * p.line_height() + GAP + BUTTON;
+    let dialog = Rectangle::new(Point::new(SIDE, DIALOG_TOP), Size::new(width as u32, height as u32));
+    frame.tappable_over(Rectangle::new(Point::zero(), SCREEN_SIZE), Action::Nothing);
 
     frame.paint(|t| gfx::outline_rounded(t, dialog, RADIUS, LINE, INK, PAPER));
     let mut y = DIALOG_TOP + DIALOG_PAD;
-    let icon_y = y + (h2.line_height() - IconSize::M as i32) / 2;
-    frame.icon(Icon::BatteryLow, IconSize::M, Point::new(left, icon_y), INK);
-    let title_left = left + IconSize::M as i32 + 16;
-    frame.text(h2, title.as_str(), Point::new(title_left, y), (inner - (title_left - left)) as u32, Align::Left, INK);
-    y += h2.line_height() + GAP;
-    for line in p.wrap(s::LOW_BATTERY_BODY, inner, 6) {
+    if let Some(icon) = icon {
+        frame.icon(icon, IconSize::M, Point::new(left, y + (h2.line_height() - IconSize::M as i32) / 2), INK);
+    }
+    for line in h2.wrap(title, title_w, 3) {
+        frame.text(h2, line, Point::new(title_left, y), title_w as u32, Align::Left, INK);
+        y += h2.line_height();
+    }
+    y += GAP;
+    for line in p.wrap(body, inner, 8) {
         frame.text(p, line, Point::new(left, y), inner as u32, Align::Left, INK);
         y += p.line_height();
     }
-    frame.paint(|t| gfx::fill_rounded(t, button, RADIUS, INK));
+    let n = buttons.len().max(1) as i32;
+    let button_w = (inner - (n - 1) * GAP) / n;
+    let top = DIALOG_TOP + height - DIALOG_PAD - BUTTON;
     let bold = &text::BOLD_30;
-    frame.text(bold, s::OK, Point::new(left, button.top_left.y + (BUTTON - bold.line_height()) / 2), inner as u32, Align::Center, PAPER);
+    for (i, &(label, action, primary)) in buttons.iter().enumerate() {
+        // Fits: a dialog has one to three buttons.
+        let area = Rectangle::new(Point::new(left + i as i32 * (button_w + GAP), top), Size::new(button_w as u32, BUTTON as u32));
+        let ink = if primary { PAPER } else { INK };
+        if primary {
+            frame.paint(|t| gfx::fill_rounded(t, area, RADIUS, INK));
+        }
+        frame.text(bold, label, Point::new(area.top_left.x, top + (BUTTON - bold.line_height()) / 2), button_w as u32, Align::Center, ink);
+        frame.tappable_over(area, action);
+    }
 }
 
 /// A black bar near the bottom with an icon and one line of white text.

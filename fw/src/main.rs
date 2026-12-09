@@ -39,7 +39,7 @@ use kinda_panel::{
 };
 use embassy_futures::{
     join::join3,
-    select::{Either4, select4},
+    select::{Either, Either4, select, select4},
     yield_now,
 };
 use embassy_sync::{
@@ -69,6 +69,8 @@ const GC16_EVERY: u32 = 6;
 /// Holding POWER this long cuts power without waiting for the UI loop to
 /// save (it asks at 2 s).
 const FORCE_OFF: Duration = Duration::from_secs(6);
+/// How often a power cut that didn't happen is tried again.
+const RETRY_OFF: Duration = Duration::from_secs(30);
 /// How often the inputs are read.
 const POLL: Duration = Duration::from_millis(20);
 /// How often the charger is asked whether USB is in: a plug-in shows
@@ -185,7 +187,9 @@ async fn main(_spawner: Spawner) {
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
     let mut screen = Screen { shown: Gray::new(), next: Gray::new(), pairs: PAIRS.take() };
+    let started = Instant::now();
     let mut ui = Ui::new(storage);
+    log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
     ui.set_battery(first_reading.ok().map(battery_of));
     if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
         // Too low to boot: save nothing new, sleep before the panel draws.
@@ -199,7 +203,7 @@ async fn main(_spawner: Spawner) {
     }
     join3(
         input_loop(&board, &boot_key, &links),
-        ui_loop(ui, &mut screen, &mut panel, &board, &links),
+        ui_loop(ui, &mut screen, &mut panel, &board, &links, links.power.signaled()),
         light::run(cool, warm, &links.light),
     )
     .await;
@@ -224,6 +228,20 @@ impl Storage for Card<'_> {
         match self {
             Card::Mounted(s) => s.fonts(),
             Card::Missing => NoCard.fonts(),
+        }
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<alloc::string::String>, StorageError> {
+        match self {
+            Card::Mounted(s) => s.files(dir, keep, max),
+            Card::Missing => NoCard.files(dir, keep, max),
+        }
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        match self {
+            Card::Mounted(s) => s.remove(path),
+            Card::Missing => NoCard.remove(path),
         }
     }
 
@@ -604,12 +622,22 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
     let mut power_down_since: Option<Instant> = None;
     // The UI loop was asked to power off during this hold.
     let mut requested = false;
+    // POWER was already down at the first read (held to wake the device):
+    // that hold counts for nothing until it's released.
+    let mut first = true;
+    let mut boot_hold = false;
     loop {
         {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;
             inputs = read_inputs(bus, expander, boot_key, &inputs);
-            if inputs.is_pressed(Key::Power) {
+            if first {
+                first = false;
+                boot_hold = inputs.is_pressed(Key::Power);
+            }
+            if boot_hold {
+                boot_hold = inputs.is_pressed(Key::Power);
+            } else if inputs.is_pressed(Key::Power) {
                 let since = *power_down_since.get_or_insert_with(Instant::now);
                 let held = since.elapsed();
                 if held > Duration::from_secs(2) && !requested {
@@ -682,6 +710,8 @@ async fn ui_loop<S: Storage>(
     panel: &mut Epd<'_>,
     board: &Shared<Board>,
     links: &Links,
+    // The battery is already too low: power off without the lock screen.
+    mut critical: bool,
 ) -> ! {
     let Links { events, power, battery, light: wanted_light, updating } = links;
     let mut light = ui.light();
@@ -689,6 +719,10 @@ async fn ui_loop<S: Storage>(
     let mut first = true;
     let mut screens = 0u32;
     loop {
+        // POWER pressed, or the sleep time passed: go the power-off way.
+        if ui.wants_sleep() && !power.signaled() {
+            power.signal(());
+        }
         // The light changes before the panel shows the new value.
         if ui.light() != light {
             light = ui.light();
@@ -728,7 +762,7 @@ async fn ui_loop<S: Storage>(
             ui.persist();
         }
         // What the user sees: a tap aims at the screen and any overlay on it.
-        let shown = (ui.screen(), ui.overlay());
+        let shown = (ui.screen(), ui.overlay(), ui.modal());
         let deadline = async {
             match ui.deadline() {
                 Some(ms) => Timer::at(Instant::from_millis(ms)).await,
@@ -743,11 +777,31 @@ async fn ui_loop<S: Storage>(
                 ui.set_battery(reading.map(battery_of));
                 if reading.is_some_and(|r| r.critical()) {
                     log::warn!("battery critical: {reading:?}");
+                    critical = true;
                     power.signal(());
                 }
                 continue;
             }
-            Either4::Fourth(()) => continue,
+            Either4::Fourth(()) => {
+                // Background work (the library) runs here only, and the
+                // loop draws before taking more input (see `Ui::work`).
+                let started = Instant::now();
+                if ui.work() {
+                    log::info!("library step in {} ms", started.elapsed().as_millis());
+                }
+                // Taps queued during the step aimed at what was shown then:
+                // if the popup came or went, they'd hit something unseen.
+                if (ui.screen(), ui.overlay(), ui.modal()) != shown {
+                    while let Ok(event) = events.try_receive() {
+                        if matches!(event, Event::Tap(_) | Event::LongPress(_)) {
+                            log::info!("dropped {event:?}: the popup came or went");
+                        } else {
+                            ui.handle(event);
+                        }
+                    }
+                }
+                continue;
+            }
             Either4::Second(event) => {
                 let started = Instant::now();
                 ui.handle(event);
@@ -757,34 +811,77 @@ async fn ui_loop<S: Storage>(
                     log::info!("{event:?} took {ms} ms");
                 }
             }
-            Either4::First(()) => {
-                // Save the place and the stats, put the light out, then cut
-                // power: the switch takes up to 3 s of pulses.
-                ui.sleep();
-                light = Light { on: false, ..light };
-                wanted_light.signal(light);
-                yield_now().await;
-                log::info!("power off");
-                Timer::after(Duration::from_millis(50)).await;
-                let mut b = board.lock().await;
-                let Board { bus, expander } = &mut *b;
-                expander.power_off(bus).await;
-                log::warn!("power switch did not cut power");
-                continue;
-            }
+            Either4::First(()) => power_off(&mut ui, screen, panel, board, links, critical, light).await,
         }
         // Events that queued during the update. Taps aim at what the user
         // sees, so once the screen has changed, later taps are dropped: they
         // would hit a screen that was never shown. Keys and swipes still count.
         while !power.signaled()
+            && !ui.wants_sleep()
             && let Ok(event) = events.try_receive()
         {
             let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
-            if is_tap && (ui.screen(), ui.overlay()) != shown {
+            if is_tap && (ui.screen(), ui.overlay(), ui.modal()) != shown {
                 log::info!("dropped {event:?}: the screen or overlay changed");
                 continue;
             }
             ui.handle(event);
+        }
+    }
+}
+
+/// Saves, shows the lock screen (not at a critical battery), puts the light
+/// out and cuts power; restarts if the switch doesn't.
+async fn power_off<S: Storage>(
+    ui: &mut Ui<S>,
+    screen: &mut Screen,
+    panel: &mut Epd<'_>,
+    board: &Shared<Board>,
+    links: &Links,
+    critical: bool,
+    light: Light,
+) -> ! {
+    let Links { light: wanted_light, updating, .. } = links;
+    // Save the place first: the lock screen may decode a cover.
+    // Then the lock screen, with the trimmed GC16 page turns use:
+    // the full GC16 took 1230 ms against 710 and showed the lock
+    // screen about 0.5 s later. Then the stats, the light out, and
+    // the power cut: the switch takes up to 3 s of pulses. A
+    // critical battery skips the draw: the cell may not last it.
+    ui.flush();
+    if critical {
+        log::warn!("battery critical: no lock screen");
+    } else {
+        ui.lock();
+        let drawn = Instant::now();
+        let Ok(_) = ui.render(&mut screen.next);
+        log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
+        screen.update(panel, board, updating, Drive::Fast, 0..epd::GATE_ROWS, 0..image::CHUNKS).await;
+    }
+    ui.sleep();
+    wanted_light.signal(Light { on: false, ..light });
+    yield_now().await;
+    log::info!("power off");
+    Timer::after(Duration::from_millis(50)).await;
+    let mut b = board.lock().await;
+    let Board { bus, expander } = &mut *b;
+    expander.power_off(bus).await;
+    drop(b);
+    // On USB the switch may not cut. The card is unmounted and the state
+    // saved, so keep the lock screen until an input, then restart rather
+    // than run on with no storage. Inputs queued during the lock screen's
+    // update don't count. Off USB, a cut that failed is tried again every
+    // `RETRY_OFF`, so the cell isn't drained behind a screen that looks off.
+    log::error!("power switch did not cut power: restarting at the next input");
+    while links.events.try_receive().is_ok() {}
+    loop {
+        match select(links.events.receive(), Timer::after(RETRY_OFF)).await {
+            Either::First(_) => esp_hal::system::software_reset(),
+            Either::Second(()) => {
+                let mut b = board.lock().await;
+                let Board { bus, expander } = &mut *b;
+                expander.power_off(bus).await;
+            }
         }
     }
 }

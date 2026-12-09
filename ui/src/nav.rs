@@ -21,10 +21,13 @@ use crate::{
     },
     device::Device,
     light::{self, Light},
+    cover::{self, Fit},
+    device::{LockSource, Power},
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
-    screens::{self, Ctx, Page, Recent},
+    library::{Library, Sort, View},
+    screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent, Shown, Status},
     storage::{self, Storage, StorageError},
     strings as s,
     view::{Frame, Rows, Touched},
@@ -56,11 +59,23 @@ pub enum Screen {
     GoTo { mode: GoMode, value: u16 },
     /// The table of contents, `TOC_ROWS` entries per page (`08-toc.html`).
     Toc { page: u16 },
-    /// Every book on the card, `LIBRARY_ROWS` per page. An interim list until
-    /// M4 builds the library with covers.
+    /// Every book on the card, a page at a time, as a list with small covers
+    /// or a cover grid (`04-library-*.html`).
     Library { page: u16 },
+    /// The sort or folder picker over the library.
+    LibraryPick(Pick),
+    /// Details of library book `book` (`05-book-details.html`).
+    Book { book: u16 },
+    /// "Delete this book?" over its details.
+    DeleteBook { book: u16 },
     /// A message, such as why a book didn't open.
     Notice,
+    /// Power settings (`13-settings-power.html`).
+    Power,
+    /// Pick how long Kinda waits before sleeping.
+    SleepAfter,
+    /// The lock screen, drawn before power-off (`01-lock-*.html`).
+    Lock,
     /// A screen that a later milestone builds.
     Stub(Stub),
 }
@@ -93,6 +108,13 @@ pub enum GoMode {
     Percent,
 }
 
+/// The library's pickers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Sort,
+    Folder,
+}
+
 /// Screens not built in M1. Each shows what's coming and when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stub {
@@ -103,7 +125,6 @@ pub enum Stub {
     /// A typography setting other than font and size.
     TypographyOption,
     Controls,
-    Power,
     WiFi,
     Fonts,
     About,
@@ -117,14 +138,14 @@ impl Screen {
         match self {
             Screen::Home { .. } | Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_) => 1,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::Home { page } | Screen::StatusBar { page } | Screen::Typography { page } => page,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_) => 0,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -133,7 +154,7 @@ impl Screen {
             Screen::Home { .. } => Screen::Home { page },
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
+            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -148,6 +169,20 @@ pub enum Action {
     NextPage,
     /// Open the library's book at this index.
     OpenBook(u16),
+    /// Show the details of the library's book at this index.
+    Details(u16),
+    /// Library: list or cover grid.
+    SetView(View),
+    /// Library picker: the order, then back.
+    SetSort(Sort),
+    /// Library picker: one folder (an index into its folders), or all; then back.
+    SetFolder(Option<u8>),
+    /// Book details: mark the book finished.
+    MarkFinished(u16),
+    /// Book details: forget the book's progress.
+    MarkUnread(u16),
+    /// Delete confirm: delete the book and its progress.
+    DeleteBook(u16),
     /// Open the recent book at this index (0: the current book).
     OpenRecent(u8),
     /// Reader page: open the menu. Menu: close it, back to the page.
@@ -173,6 +208,12 @@ pub enum Action {
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
+    /// Power settings: what the lock screen shows first.
+    SetLock(LockSource),
+    /// Power settings: how the book cover fills the lock screen.
+    SetCoverFit(Fit),
+    /// Sleep after this many minutes without input (0 never), then back.
+    SetSleepAfter(u16),
     /// Close the overlay (the low battery dialog's OK, a tap below the
     /// pull-down).
     CloseOverlay,
@@ -198,6 +239,15 @@ pub enum Overlay {
     /// other than volume closes it.
     Frontlight,
 }
+
+/// Where the lock screen's own pictures go.
+pub const SLEEP_DIR: &str = "/.kinda/sleep";
+/// The most lock pictures listed; a folder with more picks among these.
+const MAX_SLEEP_PICTURES: usize = 256;
+/// The panel's size for the lock screen's pictures.
+const SCREEN_W: u16 = 684;
+const SCREEN_H: u16 = 1216;
+const _: () = assert!(SCREEN_W as u32 == SCREEN_SIZE.width && SCREEN_H as u32 == SCREEN_SIZE.height);
 
 /// How long a toast shows.
 pub const TOAST_MS: u64 = 3000;
@@ -283,14 +333,15 @@ fn card_files(family: &fonts::Family) -> [Option<String>; 4] {
 /// Deepest the screen stack goes. Opening more drops the oldest above home.
 const MAX_DEPTH: usize = 8;
 
-/// Library rows per page.
-pub const LIBRARY_ROWS: usize = 8;
 /// Contents rows per page (96 px rows between the header and the pager).
 pub const TOC_ROWS: usize = 10;
 /// Font families per page of the font list (120 px rows).
 pub const FONT_ROWS: usize = 8;
 /// Recent books home shows: the current one and four covers.
 const RECENT_SHOWN: usize = 5;
+/// How often the indexing popup redraws its progress: each redraw is a
+/// panel update, about half a second the device can't index.
+const INDEX_REDRAW_MS: u64 = 3000;
 
 /// What a frame drew over the reader's page.
 #[derive(Clone, Copy, Debug)]
@@ -326,7 +377,13 @@ pub struct Ui<S: Storage> {
     typography_unsaved: bool,
     reader: Option<Reader>,
     /// The books on the card, read when the library first opens.
-    library: Option<Result<Vec<String>, StorageError>>,
+    library: Option<Result<Library, StorageError>>,
+    /// The library page on screen, with its covers and statuses.
+    library_page: LibraryPage,
+    /// When the indexing popup last showed its progress, on the `tick` clock.
+    index_drawn_ms: u64,
+    /// What book details show.
+    details: Option<Details>,
     recent: Vec<Recent>,
     /// What `Screen::Notice` says, under this title.
     notice: String,
@@ -344,8 +401,8 @@ pub struct Ui<S: Storage> {
     overlay: Option<Overlay>,
     /// Frontlight (and later power) settings, `/.kinda/device.json`.
     device: Device,
-    /// `device` changed since it was saved.
-    device_unsaved: bool,
+    /// Which groups of `device` changed since it was saved.
+    device_unsaved: DeviceChanges,
     /// `device` came from the card (or the card has none), so saving it
     /// can't overwrite settings a failed read missed.
     device_loaded: bool,
@@ -361,6 +418,31 @@ pub struct Ui<S: Storage> {
     overlay_until: Option<u64>,
     /// Milliseconds since start, from the last `tick`.
     clock_ms: u64,
+    /// When the last input came, on the `tick` clock: auto-sleep counts from it.
+    input_ms: u64,
+    /// POWER was pressed, or nothing happened for the sleep time: the
+    /// firmware draws the lock screen and powers off.
+    sleep_wanted: bool,
+    /// What the lock screen shows, worked out in `lock`.
+    lock: Option<Lock>,
+}
+
+/// Which groups of the device settings changed since the last save, so a
+/// late first read of `device.json` keeps those and takes the rest.
+#[derive(Clone, Copy, Debug)]
+struct DeviceChanges {
+    light: bool,
+    power: bool,
+}
+
+/// How far a saved book is, for the library.
+fn status_of(saved: Option<&progress::Saved>) -> Status {
+    match saved {
+        None => Status::New,
+        Some(s) if s.finished => Status::Done,
+        // Fits: 0.0 to 100.0.
+        Some(s) => Status::Reading((s.progress.clamp(0.0, 1.0) * 100.0) as u8),
+    }
 }
 
 impl<S: Storage> Ui<S> {
@@ -381,6 +463,9 @@ impl<S: Storage> Ui<S> {
             typography_unsaved: false,
             reader: None,
             library: None,
+            library_page: LibraryPage::default(),
+            index_drawn_ms: 0,
+            details: None,
             recent: Vec::new(),
             notice: String::new(),
             notice_title: s::CANT_OPEN,
@@ -391,13 +476,16 @@ impl<S: Storage> Ui<S> {
             power: power::Monitor::default(),
             overlay: None,
             device: Device::default(),
-            device_unsaved: false,
+            device_unsaved: DeviceChanges { light: false, power: false },
             device_loaded: false,
             overlay_only: false,
             page_kept: false,
             drawn: None,
             overlay_until: None,
             clock_ms: 0,
+            input_ms: 0,
+            sleep_wanted: false,
+            lock: None,
         };
         let state = progress::load_state(&mut ui.storage);
         ui.settings = restored(&state);
@@ -420,17 +508,26 @@ impl<S: Storage> Ui<S> {
     }
 
     fn recent_from(&mut self, state: progress::State) {
+        let old = core::mem::take(&mut self.recent);
         self.recent = state
             .recent
             .into_iter()
             .take(RECENT_SHOWN)
-            .map(|path| {
+            .enumerate()
+            .map(|(i, path)| {
                 let progress = progress::load(&mut self.storage, &path).map_or(0.0, |s| s.progress);
                 let title = match &self.reader {
                     Some(r) if r.book().path == path => r.book().title.clone(),
                     _ => String::from(storage::stem(&path)),
                 };
-                Recent { path, title, progress }
+                let (w, h) = if i == 0 { screens::COVER_L } else { screens::COVER_M };
+                // The one home showed, if it's the same book at the same
+                // size: no card reads on each return home. A cover that
+                // can't be made shows the placeholder card.
+                let size = Size::new(u32::from(w), u32::from(h));
+                let shown = old.iter().find(|r| r.path == path).and_then(|r| r.cover.clone()).filter(|c| c.size() == size);
+                let cover = shown.or_else(|| cover::load(&mut self.storage, &path, w, h, Fit::Crop).ok().map(Rc::new));
+                Recent { path, title, progress, cover }
             })
             .collect();
     }
@@ -529,11 +626,312 @@ impl<S: Storage> Ui<S> {
         if self.overlay_until.is_some_and(|until| ms >= until) {
             self.close_overlay();
         }
+        if self.sleep_at().is_some_and(|at| ms >= at) {
+            self.sleep_wanted = true;
+        }
     }
 
-    /// When `tick` must run next for something to change by itself.
+    /// Whether a modal popup (indexing) is up. Part of what the user saw: a
+    /// tap queued while it was up mustn't land on what's under it once it
+    /// goes.
+    pub fn modal(&self) -> bool {
+        self.library_page.popup && matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_))
+    }
+
+    /// Runs one step of background work (the library indexing new books or
+    /// making covers); returns whether there was any. Call it only when
+    /// woken by the deadline, then draw before taking more input: a step
+    /// can reorder the list, and a tap must hit what the user saw.
+    pub fn work(&mut self) -> bool {
+        let busy = self.library_work();
+        if busy {
+            self.library_step();
+        }
+        busy
+    }
+
+    /// When `tick` (and `work`) must run next for something to change by
+    /// itself. While the library has work (new books to read, covers to
+    /// make), that's now: it runs a step at a time, between inputs.
     pub fn deadline(&self) -> Option<u64> {
-        self.overlay_until
+        let work = self.library_work().then_some(self.clock_ms);
+        [self.overlay_until, self.sleep_at(), work].into_iter().flatten().min()
+    }
+
+    /// When Kinda sleeps if nothing happens, unless it never does.
+    fn sleep_at(&self) -> Option<u64> {
+        let minutes = self.device.power.sleep_after_min;
+        (minutes > 0 && !self.sleep_wanted).then(|| self.input_ms.saturating_add(u64::from(minutes) * 60_000))
+    }
+
+    /// Whether Kinda should sleep now: POWER was pressed, or the sleep time
+    /// passed. The firmware then calls `lock`, shows it, and calls `sleep`.
+    pub fn wants_sleep(&self) -> bool {
+        self.sleep_wanted
+    }
+
+    /// Puts the lock screen up for the power-off: the last book's cover
+    /// unless it's finished, else a picture from `/.kinda/sleep/`, else the
+    /// built-in art, as the Power settings choose. Reads the card, so call it
+    /// before `sleep`.
+    pub fn lock(&mut self) {
+        // Asked once: if power stays on, `wants_sleep` doesn't ask again.
+        self.sleep_wanted = false;
+        let lock = self.lock_view();
+        self.lock = Some(lock);
+        self.close_overlay();
+        if self.screen() != Screen::Lock {
+            self.push(Screen::Lock);
+        }
+        self.mark(Refresh::Screen);
+    }
+
+    /// Whether the library on screen has background work: books to index,
+    /// or covers on its page not looked for yet.
+    fn library_work(&self) -> bool {
+        let Some(Ok(library)) = &self.library else { return false };
+        matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_)) && library.indexing().is_some()
+    }
+
+    /// One step of indexing. The first only puts the "Indexing" popup up,
+    /// over the library already drawn with empty covers; the next ones read
+    /// a book each, redrawing the popup's progress every
+    /// `INDEX_REDRAW_MS`. Once done the popup goes and the covers show.
+    fn library_step(&mut self) {
+        if !self.library_page.popup {
+            self.library_page.popup = true;
+            self.index_drawn_ms = self.clock_ms;
+            self.mark(Refresh::Partial);
+            return;
+        }
+        let Ui { library: Some(Ok(library)), storage, .. } = self else { return };
+        if library.index_step(storage) {
+            self.library_page.popup = false;
+            let page = self.library_page.page;
+            self.fill_library_page(page);
+            self.mark(Refresh::Screen);
+        } else if self.clock_ms.saturating_sub(self.index_drawn_ms) >= INDEX_REDRAW_MS {
+            self.index_drawn_ms = self.clock_ms;
+            self.mark(Refresh::Partial);
+        }
+    }
+
+    /// How many pages the library has, at least one.
+    fn library_pages(&self) -> u16 {
+        let pages = self.library.as_ref().and_then(|l| l.as_ref().ok()).map_or(1, Library::pages);
+        u16::try_from(pages).unwrap_or(u16::MAX)
+    }
+
+    /// The library page's books with their statuses and covers, from the
+    /// cache only (indexing makes them): a page turn never decodes. While
+    /// indexing, no covers: the page shows empty outlines under the popup.
+    fn fill_library_page(&mut self, page: u16) {
+        let Ui { library: Some(Ok(library)), storage, library_page, .. } = self else {
+            self.library_page = LibraryPage::default();
+            return;
+        };
+        let page = page.min(u16::try_from(library.pages() - 1).unwrap_or(u16::MAX));
+        let wh = match library.view {
+            View::List => screens::COVER_S,
+            View::Grid => screens::COVER_GRID,
+        };
+        let size = Size::new(u32::from(wh.0), u32::from(wh.1));
+        let indexing = library.indexing().is_some();
+        let mut missing = Vec::new();
+        let old = core::mem::take(&mut library_page.books);
+        library_page.page = page;
+        library_page.books = library
+            .page(usize::from(page))
+            .iter()
+            .filter_map(|&i| {
+                let book = library.book(i)?;
+                // Fits: at most `library::MAX_BOOKS` books.
+                let index = u16::try_from(i).ok()?;
+                let status = status_of(progress::load(storage, &book.path).as_ref());
+                let kept = old.iter().find(|s| s.book == index && s.cover.as_ref().is_some_and(|c| c.size() == size));
+                let cover = match kept {
+                    Some(s) => s.cover.clone(),
+                    None if indexing => None,
+                    None => match cover::cached(storage, &book.path, wh.0, wh.1, Fit::Crop) {
+                        Ok(image) => {
+                            if image.is_none() {
+                                missing.push(i);
+                            }
+                            image.map(Rc::new)
+                        }
+                        Err(_) => None,
+                    },
+                };
+                Some(Shown { book: index, status, cover })
+            })
+            .collect();
+        // Covers gone from the cache are made again, with the popup.
+        for i in missing {
+            library.requeue(i);
+        }
+    }
+
+    /// Changes how the library sorts, filters or shows, then goes back to
+    /// it (from a picker) on its first page.
+    fn change_library(&mut self, change: impl FnOnce(&mut Library)) {
+        let Some(Ok(library)) = &mut self.library else { return };
+        change(library);
+        library.resort();
+        if let Screen::LibraryPick(_) = self.screen() {
+            self.stack.pop();
+        }
+        if let Some(top) = self.stack.last_mut()
+            && let Screen::Library { .. } = top
+        {
+            *top = Screen::Library { page: 0 };
+        }
+        self.fill_library_page(0);
+        self.mark(Refresh::Screen);
+    }
+
+    fn library_path(&self, i: u16) -> Option<String> {
+        let library = self.library.as_ref()?.as_ref().ok()?;
+        library.book(usize::from(i)).map(|b| b.path.clone())
+    }
+
+    /// Book details for library book `i`, read from the card.
+    fn details_of(&mut self, i: u16) -> Option<Details> {
+        let book = self.library.as_ref()?.as_ref().ok()?.book(usize::from(i))?.clone();
+        let saved = progress::load(&mut self.storage, &book.path);
+        let size = if book.size > 1 { book.size } else { self.storage.size(&book.path).unwrap_or(0) };
+        let (w, h) = screens::COVER_L;
+        let cover = cover::load(&mut self.storage, &book.path, w, h, Fit::Crop).ok().map(Rc::new);
+        Some(Details {
+            book: i,
+            folder: String::from(book.folder()),
+            epub: book.is_epub(),
+            size,
+            status: status_of(saved.as_ref()),
+            read_at: saved.as_ref().and_then(|s| s.read_at).map(Timestamp),
+            cover,
+            title: book.title,
+            author: book.author,
+        })
+    }
+
+    /// Marks library book `i` finished, or unread (its progress forgotten).
+    fn mark_book(&mut self, i: u16, finished: bool) {
+        let Some(path) = self.library_path(i) else { return };
+        let result = if finished {
+            // A failed read mustn't write the start over the real place.
+            let saved = match progress::try_load(&mut self.storage, &path) {
+                Ok(saved) => saved,
+                Err(_) => return self.card_error(s::CANT_SAVE),
+            };
+            let saved = saved.unwrap_or(progress::Saved { path: path.clone(), chapter: 0, offset: 0, progress: 0.0, finished, read_at: None });
+            if let Some(reader) = self.reader.as_mut().filter(|r| r.book().path == path) {
+                reader.set_finished(true);
+            }
+            progress::write(&mut self.storage, &progress::Saved { finished: true, ..saved })
+        } else {
+            // The open book would save its place again: close it first.
+            self.close_reader_of(&path);
+            self.forget_book(&path)
+        };
+        if result.is_err() {
+            return self.card_error(s::CANT_SAVE);
+        }
+        self.details = self.details_of(i);
+        self.mark(Refresh::Partial);
+    }
+
+    /// Deletes library book `i` with its progress, back to the library.
+    fn delete_book(&mut self, i: u16) {
+        let Some(path) = self.library_path(i) else { return };
+        // The file first: if that fails, the open book keeps its place.
+        if self.storage.remove(&path).is_err() {
+            return self.card_error(s::CANT_DELETE);
+        }
+        if let Some(Ok(library)) = &mut self.library {
+            library.remove(&mut self.storage, usize::from(i));
+        }
+        self.close_reader_of(&path);
+        // A failure here leaves a progress file without its book: harmless.
+        self.forget_book(&path).unwrap_or(());
+        self.details = None;
+        // Books after it moved down one: none of the page's covers is kept.
+        self.library_page.books.clear();
+        while matches!(self.screen(), Screen::Book { .. } | Screen::DeleteBook { .. }) {
+            self.stack.pop();
+        }
+        self.load_recent();
+        let page = if let Screen::Library { page } = self.screen() { page.min(self.library_pages() - 1) } else { 0 };
+        if let Some(top @ Screen::Library { .. }) = self.stack.last_mut() {
+            *top = Screen::Library { page };
+        }
+        self.fill_library_page(page);
+        self.mark(Refresh::Screen);
+    }
+
+    /// Removes `path`'s progress file and its place in the recent books.
+    fn forget_book(&mut self, path: &str) -> Result<(), StorageError> {
+        self.storage.remove(&progress::progress_path(path))?;
+        progress::update_state(&mut self.storage, |state| state.recent.retain(|p| p != path))?;
+        self.recent.retain(|r| r.path != path);
+        Ok(())
+    }
+
+    /// Closes the open book if it's `path` (its reading session too), and
+    /// takes the reader's screens off the stack.
+    fn close_reader_of(&mut self, path: &str) {
+        if self.reader.as_ref().is_none_or(|r| r.book().path != path) {
+            return;
+        }
+        if self.session
+            && let Ui { stats: Some(stats), reader: Some(reader), storage, now, .. } = self
+        {
+            stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: *now }, storage);
+            self.session = false;
+        }
+        self.reader = None;
+        self.stack.retain(|s| !matches!(s, Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }));
+    }
+
+    /// Says the card failed, under `title`.
+    fn card_error(&mut self, title: &'static str) {
+        self.notice_title = title;
+        self.notice = String::from(s::CARD_ERROR);
+        self.open(Screen::Notice);
+    }
+
+    fn lock_view(&mut self) -> Lock {
+        let power = self.device.power;
+        let (w, h) = (SCREEN_W, SCREEN_H);
+        if power.lock == LockSource::Book {
+            let book = self.reader.as_ref().map(|r| r.book().path.clone()).or_else(|| self.recent.first().map(|r| r.path.clone()));
+            if let Some(book) = book {
+                let saved = progress::load(&mut self.storage, &book);
+                let progress = saved.as_ref().map_or(0.0, |s| s.progress);
+                let finished = saved.as_ref().is_some_and(|s| s.finished);
+                if !finished && let Ok(cover) = cover::load(&mut self.storage, &book, w, h, power.cover) {
+                    let reader = self.reader.as_ref().filter(|r| r.book().path == book);
+                    let chapter = reader.and_then(Reader::chapter_title).map_or_else(String::new, String::from);
+                    let page = reader.map(|r| {
+                        let (at, of) = r.page_in_chapter();
+                        (u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1), u32::try_from(of).unwrap_or(u32::MAX))
+                    });
+                    // Fits: progress is 0.0 to 1.0.
+                    let percent = (progress.clamp(0.0, 1.0) * 100.0) as u8;
+                    return Lock::Book { cover: Rc::new(cover), percent, chapter, page };
+                }
+            }
+        }
+        if power.lock != LockSource::Art {
+            let pictures = self.storage.files(SLEEP_DIR, cover::is_image, MAX_SLEEP_PICTURES).unwrap_or_default();
+            // The clock since start is as good as random for a pick at sleep.
+            let pick = usize::try_from(self.clock_ms).unwrap_or(0).checked_rem(pictures.len());
+            if let Some(path) = pick.and_then(|i| pictures.get(i))
+                && let Ok(image) = cover::load(&mut self.storage, path, w, h, Fit::Fit)
+            {
+                return Lock::Picture(Rc::new(image));
+            }
+        }
+        Lock::Art
     }
 
     /// A new battery reading; `None` if the gauge didn't answer. Redraws
@@ -594,6 +992,16 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Saves new power settings at once: they're picked, not stepped.
+    fn set_power(&mut self, power: Power) {
+        if power != self.device.power {
+            self.device.power = power;
+            self.device_unsaved.power = true;
+            self.save_device();
+            self.mark(Refresh::Partial);
+        }
+    }
+
     /// The frontlight as set; the firmware applies it when it changes.
     pub fn light(&self) -> Light {
         self.device.light
@@ -603,7 +1011,7 @@ impl<S: Storage> Ui<S> {
         let light = light.clamped();
         if light != self.device.light {
             self.device.light = light;
-            self.device_unsaved = true;
+            self.device_unsaved.light = true;
             if self.overlay == Some(Overlay::Frontlight) {
                 self.mark_overlay();
             } else {
@@ -615,14 +1023,20 @@ impl<S: Storage> Ui<S> {
     /// Writes the device settings if they changed, unless they couldn't be
     /// read at start and still can't: then the file on the card is kept.
     fn save_device(&mut self) {
-        if !self.device_unsaved {
+        let changed = self.device_unsaved;
+        if !changed.light && !changed.power {
             return;
         }
         if !self.device_loaded {
             match Device::load(&mut self.storage) {
                 Ok(mut loaded) => {
-                    // Keep what the card holds; only the light was set since.
-                    loaded.light = self.device.light;
+                    // Keep what the card holds, but for what was set since.
+                    if changed.light {
+                        loaded.light = self.device.light;
+                    }
+                    if changed.power {
+                        loaded.power = self.device.power;
+                    }
                     self.device = loaded;
                     self.device_loaded = true;
                 }
@@ -630,7 +1044,9 @@ impl<S: Storage> Ui<S> {
             }
         }
         // A failed write tries again at the next change.
-        self.device_unsaved = self.device.save(&mut self.storage).is_err();
+        if self.device.save(&mut self.storage).is_ok() {
+            self.device_unsaved = DeviceChanges { light: false, power: false };
+        }
     }
 
     /// Loads Reading Stats once the card can be read; until then events are
@@ -659,7 +1075,7 @@ impl<S: Storage> Ui<S> {
     fn save(&mut self, force: bool) {
         if let Some(reader) = &mut self.reader {
             #[expect(clippy::let_underscore_must_use, reason = "A failed save keeps the position marked unsaved for the next try.")]
-            let _ = reader.save(&mut self.storage, force);
+            let _ = reader.save(&mut self.storage, force, self.now);
         }
     }
 
@@ -720,7 +1136,10 @@ impl<S: Storage> Ui<S> {
     fn ctx(&self) -> Ctx<'_> {
         Ctx {
             reader: self.reader.as_ref(),
-            library: self.library.as_ref().map(|l| l.as_deref()),
+            library: self.library.as_ref().map(Result::as_ref),
+            library_page: &self.library_page,
+            details: self.details.as_ref(),
+            now: self.now,
             recent: &self.recent,
             notice: &self.notice,
             notice_title: self.notice_title,
@@ -729,6 +1148,8 @@ impl<S: Storage> Ui<S> {
             settings: &self.settings,
             families: &self.families,
             page: Page::Draw,
+            power: self.device.power,
+            lock: self.lock.as_ref(),
         }
     }
 
@@ -739,6 +1160,15 @@ impl<S: Storage> Ui<S> {
 
     /// Acts on one input event.
     pub fn handle(&mut self, event: Event) {
+        self.input_ms = self.clock_ms;
+        if self.screen() == Screen::Lock {
+            // Still awake after the lock screen (the power switch didn't
+            // cut power): any input goes back to where Kinda was.
+            self.stack.pop();
+            self.lock = None;
+            self.mark(Refresh::Screen);
+            return;
+        }
         self.handle_event(event);
         self.sync_session();
     }
@@ -757,6 +1187,12 @@ impl<S: Storage> Ui<S> {
                 }
                 // Any key closes the dialog, as its OK does.
                 (Overlay::LowBattery(_), Event::Key(_)) => return self.close_overlay(),
+                // Holding POWER still sleeps: low battery is when it's wanted most.
+                (Overlay::LowBattery(_), Event::KeyHold(Key::Power)) => {
+                    self.close_overlay();
+                    self.sleep_wanted = true;
+                    return;
+                }
                 (Overlay::LowBattery(_), _) => return,
                 // The volume keys step the brightness; a swipe up closes.
                 (Overlay::Frontlight, Event::Key(Key::VolumeUp)) => return self.act(Action::LightStep { warmth: false, delta: light::STEP as i8 }),
@@ -783,11 +1219,20 @@ impl<S: Storage> Ui<S> {
                     self.act(action);
                 }
             }
-            // POWER is the firmware's (sleep, power-off). BOOT confirms go to,
-            // above. Holds and long presses are kept for later shortcuts
-            // (hold HOME: the frontlight pull-down, above).
+            // Holding POWER sleeps; a short press never arrives (see
+            // `input::hold_ms`). BOOT confirms go to, above. Other holds and
+            // long presses are kept for later shortcuts.
             Event::PullDown | Event::KeyHold(Key::Home) => self.show(Overlay::Frontlight, None),
-            Event::Key(Key::Power | Key::Boot) | Event::KeyHold(_) | Event::LongPress(_) => {}
+            Event::KeyHold(Key::Power) => self.sleep_wanted = true,
+            // A long press on a library book opens its details; a tap opens it.
+            Event::LongPress(point) if matches!(self.screen(), Screen::Library { .. }) => {
+                let mut frame = Frame::hit_test(point).with_battery(self.battery());
+                screens::build(self.screen(), &self.ctx(), &mut frame);
+                if let Some(Action::OpenBook(i)) = frame.hit() {
+                    self.act(Action::Details(i));
+                }
+            }
+            Event::Key(Key::Boot | Key::Power) | Event::KeyHold(_) | Event::LongPress(_) => {}
         }
     }
 
@@ -797,19 +1242,26 @@ impl<S: Storage> Ui<S> {
             Action::Open(screen) => self.open(screen),
             Action::Back => {
                 if self.stack.len() > 1 {
-                    // Closing go to uncovers the menu: a fast update.
-                    let overlay = matches!(self.screen(), Screen::GoTo { .. });
+                    // Closing go to uncovers the menu: a fast update; so does
+                    // closing a picker or a dialog over what stays.
+                    let closing = self.screen();
                     self.stack.pop();
                     self.arrived();
-                    if overlay {
-                        self.mark_chrome();
-                    } else {
-                        self.mark(Refresh::Screen);
+                    match closing {
+                        Screen::GoTo { .. } => self.mark_chrome(),
+                        Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
+                        Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
             Action::Nothing => {}
             Action::CloseOverlay => self.close_overlay(),
+            Action::SetLock(lock) => self.set_power(Power { lock, ..self.device.power }),
+            Action::SetCoverFit(cover) => self.set_power(Power { cover, ..self.device.power }),
+            Action::SetSleepAfter(sleep_after_min) => {
+                self.set_power(Power { sleep_after_min, ..self.device.power });
+                self.act(Action::Back);
+            }
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
             Action::LightStep { warmth, delta } => {
@@ -826,11 +1278,23 @@ impl<S: Storage> Ui<S> {
             Action::PrevPage => self.turn(-1),
             Action::NextPage => self.turn(1),
             Action::OpenBook(i) => {
-                let path = self.library.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.get(usize::from(i))).cloned();
-                if let Some(path) = path {
+                if let Some(path) = self.library_path(i) {
                     self.open_book(&path);
                 }
             }
+            Action::Details(i) => {
+                self.details = self.details_of(i);
+                if self.details.is_some() {
+                    self.push(Screen::Book { book: i });
+                    self.mark(Refresh::Screen);
+                }
+            }
+            Action::SetView(view) => self.change_library(|lib| lib.view = view),
+            Action::SetSort(sort) => self.change_library(|lib| lib.sort = sort),
+            Action::SetFolder(folder) => self.change_library(|lib| lib.folder = folder.map(usize::from)),
+            Action::MarkFinished(i) => self.mark_book(i, true),
+            Action::MarkUnread(i) => self.mark_book(i, false),
+            Action::DeleteBook(i) => self.delete_book(i),
             Action::OpenRecent(i) => match self.recent.get(usize::from(i)).map(|r| r.path.clone()) {
                 Some(path) => self.open_book(&path),
                 None => self.open(Screen::Library { page: 0 }),
@@ -1049,12 +1513,25 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
         };
-        if let Screen::Library { .. } = screen
-            && !matches!(self.library, Some(Ok(_)))
-        {
-            self.library = Some(self.storage.books());
+        match screen {
+            Screen::Library { .. } => {
+                // The popup comes after the first draw, also on a return mid-index.
+                self.library_page.popup = false;
+                let recent = progress::load_state(&mut self.storage).recent;
+                match &mut self.library {
+                    Some(Ok(library)) => library.set_recent(recent),
+                    _ => self.library = Some(Library::scan(&mut self.storage, recent)),
+                }
+            }
+            // Pickers and dialogs come up over what's shown: a fast update.
+            Screen::LibraryPick(_) | Screen::DeleteBook { .. } => {
+                self.push(screen);
+                self.mark(Refresh::Partial);
+                return;
+            }
+            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
         }
         let screen = match screen {
             Screen::Typography { .. } | Screen::Step(_) => {
@@ -1069,9 +1546,12 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::Notice | Screen::Stub(_)) => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
+        if let Screen::Library { page } = screen {
+            self.fill_library_page(page);
+        }
         self.mark(Refresh::Screen);
     }
 
@@ -1118,9 +1598,21 @@ impl<S: Storage> Ui<S> {
 
     /// After going back or home: home shows fresh progress.
     fn arrived(&mut self) {
-        if let Screen::Home { .. } = self.screen() {
-            self.flush();
-            self.load_recent();
+        match self.screen() {
+            Screen::Home { .. } => {
+                self.flush();
+                self.load_recent();
+            }
+            // Back from a book or its details: statuses may have changed.
+            Screen::Library { page } => {
+                self.flush();
+                self.fill_library_page(page);
+            }
+            Screen::Book { book } => {
+                self.flush();
+                self.details = self.details_of(book);
+            }
+            Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1158,12 +1650,14 @@ impl<S: Storage> Ui<S> {
                 }
                 return;
             }
+            // The indexing popup is modal: keys don't page under it either.
+            Screen::Library { .. } if self.library_page.popup => return,
             Screen::Library { page } => {
-                let books = self.library.as_ref().and_then(|l| l.as_ref().ok()).map_or(0, Vec::len);
-                let pages = books.div_ceil(LIBRARY_ROWS).max(1) as u16;
+                let pages = self.library_pages();
                 let next = page.saturating_add_signed(i16::from(delta)).min(pages - 1);
                 if next != page {
                     *self.stack.last_mut().expect("never empty") = Screen::Library { page: next };
+                    self.fill_library_page(next);
                     self.mark(Refresh::Screen);
                 }
                 return;
@@ -1194,7 +1688,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::Notice | Screen::Stub(_) => {}
+            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -2299,5 +2793,336 @@ mod tests {
             let us = t.elapsed().as_micros();
             std::println!("{name:>16}: {refresh:?}, {us:>6} us, {:>4} glyphs, {:>7} pixels", engine.rasterized() - before, target.0);
         }
+    }
+
+    const COVERED: &[u8] = include_bytes!("reader/testdata/cover2.epub");
+    const PNG_BOOK: &[u8] = include_bytes!("reader/testdata/cover3.epub");
+
+    /// A picture file: the PNG cover out of the EPUB 3 test book.
+    fn png() -> Vec<u8> {
+        let mut s = MemStorage::with(&[("/b.epub", PNG_BOOK)]);
+        let (zip, info) = crate::reader::epub::info(&mut s, "/b.epub").unwrap();
+        zip.read(&mut s, &info.cover.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn power_asks_to_sleep_and_idle_time_does_too() {
+        let mut ui = new();
+        ui.tick(1000);
+        assert!(!ui.wants_sleep());
+        ui.handle(Event::Key(Key::Power));
+        assert!(!ui.wants_sleep(), "a short press does nothing");
+        ui.handle(Event::KeyHold(Key::Power));
+        assert!(ui.wants_sleep());
+        // Asked once: if power stays on after the lock screen, the firmware
+        // isn't asked again, and the next input wakes it.
+        ui.lock();
+        assert!(!ui.wants_sleep());
+        ui.handle(Event::Key(Key::Next));
+        assert_ne!(ui.screen(), Screen::Lock);
+        // Under the low battery dialog too.
+        ui.show(Overlay::LowBattery(5), None);
+        ui.handle(Event::KeyHold(Key::Power));
+        assert!(ui.wants_sleep());
+
+        let mut ui = new();
+        // Ten minutes by default, counted from the last input.
+        ui.tick(5 * 60_000);
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.deadline(), Some(15 * 60_000));
+        ui.tick(15 * 60_000 - 1);
+        assert!(!ui.wants_sleep());
+        ui.tick(15 * 60_000);
+        assert!(ui.wants_sleep());
+        // "Never" has no deadline.
+        let mut ui = new();
+        ui.act(Action::SetSleepAfter(0));
+        ui.tick(24 * 60 * 60_000);
+        assert!(!ui.wants_sleep());
+        assert_eq!(ui.deadline(), None);
+    }
+
+    #[test]
+    fn the_lock_screen_shows_the_book_then_a_picture_then_the_art() {
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED)]));
+        ui.open_book("/a.epub");
+        assert_eq!(ui.screen(), Screen::Reader);
+        ui.lock();
+        assert_eq!(ui.screen(), Screen::Lock);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        let Some(Lock::Book { cover, percent: 0, page: Some((1, _)), .. }) = &ui.lock else { panic!("{:?}", ui.lock) };
+        assert_eq!(cover.size(), crate::SCREEN_SIZE, "crop fills the panel");
+        // Any input after it (power wasn't cut) goes back.
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::Reader);
+        assert!(!ui.wants_sleep());
+
+        // Pictures from /.kinda/sleep/ when set so, the art without any.
+        ui.act(Action::SetLock(LockSource::Image));
+        ui.lock();
+        assert_eq!(ui.lock, Some(Lock::Art));
+        ui.handle(Event::Key(Key::Next));
+        ui.storage.files.insert(alloc::format!("{SLEEP_DIR}/p.png"), png());
+        ui.lock();
+        assert!(matches!(ui.lock, Some(Lock::Picture(_))), "{:?}", ui.lock);
+        ui.handle(Event::Key(Key::Next));
+        ui.act(Action::SetLock(LockSource::Art));
+        ui.lock();
+        assert_eq!(ui.lock, Some(Lock::Art));
+    }
+
+    #[test]
+    fn a_book_without_a_cover_falls_back() {
+        let tiny: &[u8] = include_bytes!("reader/testdata/tiny3.epub");
+        let mut ui = Ui::new(MemStorage::with(&[("/t.epub", tiny)]));
+        ui.open_book("/t.epub");
+        ui.lock();
+        assert_eq!(ui.lock, Some(Lock::Art));
+    }
+
+    #[test]
+    fn power_settings_save_and_the_picker_goes_back() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        ui.act(Action::Open(Screen::Power));
+        ui.act(Action::SetCoverFit(Fit::Fit));
+        ui.act(Action::Open(Screen::SleepAfter));
+        ui.act(Action::SetSleepAfter(30));
+        assert_eq!(ui.screen(), Screen::Power);
+        let saved = Device::load(&mut ui.storage).unwrap().power;
+        assert_eq!((saved.cover, saved.sleep_after_min), (Fit::Fit, 30));
+    }
+
+    #[test]
+    fn a_late_settings_read_keeps_what_was_changed_since() {
+        // device.json can't be read at start (too big to load here).
+        let huge = alloc::vec![b' '; usize::try_from(crate::storage::MAX_READ).unwrap() + 1];
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/device.json", &huge)]));
+        ui.set_power(Power { sleep_after_min: 30, ..Power::default() });
+        // Now it reads: its light stays, the power just picked wins.
+        let mut card = Device::default();
+        card.light.on = !card.light.on;
+        card.save(&mut ui.storage).unwrap();
+        ui.set_power(Power { sleep_after_min: 30, cover: Fit::Fit, ..Power::default() });
+        let saved = Device::load(&mut ui.storage).unwrap();
+        assert_eq!((saved.light.on, saved.power.sleep_after_min, saved.power.cover), (card.light.on, 30, Fit::Fit));
+    }
+
+    /// A card with two books in folders, the library open and indexed.
+    fn with_library() -> Ui {
+        let mut ui = Ui::new(MemStorage::with(&[("/Novels/a.epub", COVERED), ("/Classics/b.epub", PNG_BOOK), ("/c.txt", b"text")]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        // Indexing and covers run a step per tick while the library shows.
+        let mut ms = 0;
+        while ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        ui
+    }
+
+    fn library(ui: &Ui) -> &Library {
+        ui.library.as_ref().unwrap().as_ref().unwrap()
+    }
+
+    #[test]
+    fn the_indexing_popup_comes_after_the_first_draw_and_goes_when_done() {
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED), ("/b.txt", b"text")]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        assert!(!ui.library_page.popup, "the list with empty covers draws first");
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert!(ui.work());
+        assert!(ui.library_page.popup);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        // While it's up, a tap on a book does nothing.
+        tap(&mut ui, 300, 2 + 48 + 96 + 96 + 54);
+        assert_eq!(ui.screen(), Screen::Library { page: 0 });
+        while ui.work() {}
+        assert!(!ui.library_page.popup);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(ui.library_page.books.iter().filter(|b| b.cover.is_some()).count(), 1);
+        // The next time, all is cached: no popup, covers at once.
+        ui.act(Action::Back);
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        assert!(!ui.work());
+        assert_eq!(ui.library_page.books.iter().filter(|b| b.cover.is_some()).count(), 1);
+        // A cover gone from the cache (evicted) is made again, with the popup.
+        let thumbs: Vec<String> = ui.storage.files.keys().filter(|p| p.starts_with("/.kinda/covers/")).cloned().collect();
+        for path in thumbs {
+            ui.storage.files.remove(&path);
+        }
+        ui.act(Action::Back);
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        assert!(ui.work() && ui.modal());
+        while ui.work() {}
+        assert_eq!(ui.library_page.books.iter().filter(|b| b.cover.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn a_cover_that_cannot_be_decoded_doesnt_bring_the_popup_back() {
+        let bad: &[u8] = include_bytes!("reader/testdata/cover-bad.epub");
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED), ("/bad.epub", bad)]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        while ui.work() {}
+        assert!(!ui.modal());
+        // The page refill after indexing finds its "no cover" mark: no requeue.
+        assert!(!ui.work(), "nothing queued again");
+        ui.act(Action::Back);
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        assert!(!ui.work());
+    }
+
+    #[test]
+    fn leaving_mid_index_and_coming_back_draws_the_page_before_the_popup() {
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED), ("/b.txt", b"text"), ("/c.txt", b"t")]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        ui.work();
+        ui.work();
+        assert!(ui.modal());
+        // Keys don't page under the popup.
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::Library { page: 0 });
+        ui.handle(Event::Key(Key::Home));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        assert!(!ui.modal(), "the page with empty covers first");
+        assert!(ui.work() && ui.modal());
+    }
+
+    #[test]
+    fn the_library_indexes_and_makes_covers_between_inputs() {
+        let ui = with_library();
+        assert_eq!(library(&ui).indexing(), None);
+        assert_eq!(ui.library_page.books.len(), 3);
+        assert!(!ui.library_page.popup);
+        assert_eq!(ui.library_page.books.iter().filter(|b| b.cover.is_some()).count(), 2, "the TXT has none");
+        assert!(ui.library_page.books.iter().all(|b| b.status == Status::New));
+        assert_eq!(ui.deadline(), Some(10 * 60_000), "nothing left but the sleep time");
+    }
+
+    #[test]
+    fn pickers_sort_and_filter_and_close_on_a_tap_outside() {
+        let mut ui = with_library();
+        ui.act(Action::Open(Screen::LibraryPick(Pick::Sort)));
+        // The menu's rows win over the library under them: the second is Title.
+        tap(&mut ui, 300, 236 + 2 + 96 + 48);
+        assert_eq!((ui.screen(), library(&ui).sort), (Screen::Library { page: 0 }, Sort::Title));
+        ui.act(Action::Open(Screen::LibraryPick(Pick::Folder)));
+        tap(&mut ui, 600, 1100);
+        assert_eq!(ui.screen(), Screen::Library { page: 0 });
+        ui.act(Action::Open(Screen::LibraryPick(Pick::Folder)));
+        ui.act(Action::SetFolder(Some(1)));
+        assert_eq!(ui.library_page.books.len(), 1);
+        let only = library(&ui).book(usize::from(ui.library_page.books[0].book)).unwrap();
+        assert_eq!(only.folder(), "Novels");
+    }
+
+    #[test]
+    fn details_mark_finished_and_unread() {
+        let mut ui = with_library();
+        let i = u16::try_from(library(&ui).find("/Novels/a.epub").unwrap()).unwrap();
+        // A long press on its row: rows start under the filters, 108 px each.
+        let row = ui.library_page.books.iter().position(|b| b.book == i).unwrap();
+        ui.handle(Event::LongPress(Point::new(300, 2 + 48 + 96 + 96 + i32::try_from(row).unwrap() * 108 + 54)));
+        assert_eq!(ui.screen(), Screen::Book { book: i });
+        assert!(ui.details.as_ref().unwrap().cover.is_some());
+        ui.act(Action::MarkFinished(i));
+        assert_eq!(ui.details.as_ref().unwrap().status, Status::Done);
+        assert!(progress::load(&mut ui.storage, "/Novels/a.epub").unwrap().finished);
+        // Reading it again keeps it finished, and the lock screen skips it.
+        ui.act(Action::OpenBook(i));
+        ui.act(Action::Back);
+        assert!(progress::load(&mut ui.storage, "/Novels/a.epub").unwrap().finished);
+        assert!(!matches!(ui.lock_view(), Lock::Book { .. }));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        ui.act(Action::Details(i));
+        ui.act(Action::MarkUnread(i));
+        assert_eq!(ui.details.as_ref().unwrap().status, Status::New);
+        assert!(progress::load(&mut ui.storage, "/Novels/a.epub").is_none());
+        assert!(ui.reader.is_none(), "the open book was closed, not saved again");
+        assert!(!progress::load_state(&mut ui.storage).recent.contains(&String::from("/Novels/a.epub")));
+    }
+
+    #[test]
+    fn deleting_a_book_removes_it_and_goes_back_to_the_library() {
+        let mut ui = with_library();
+        let i = u16::try_from(library(&ui).find("/c.txt").unwrap()).unwrap();
+        ui.act(Action::Details(i));
+        ui.act(Action::Open(Screen::DeleteBook { book: i }));
+        // Cancel keeps it.
+        ui.act(Action::Back);
+        assert_eq!(ui.screen(), Screen::Book { book: i });
+        ui.act(Action::Open(Screen::DeleteBook { book: i }));
+        ui.act(Action::DeleteBook(i));
+        assert_eq!(ui.screen(), Screen::Library { page: 0 });
+        assert!(!ui.storage.files.contains_key("/c.txt"));
+        assert_eq!((library(&ui).len(), ui.library_page.books.len()), (2, 2));
+    }
+
+    /// Fails every read of one path, as a flaky card would.
+    struct FailRead(MemStorage, String);
+
+    impl Storage for FailRead {
+        fn books(&mut self) -> Result<Vec<String>, StorageError> {
+            self.0.books()
+        }
+        fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+            self.0.fonts()
+        }
+        fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+            self.0.files(dir, keep, max)
+        }
+        fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+            self.0.remove(path)
+        }
+        fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+            if path == self.1 { Err(StorageError::Io) } else { self.0.size(path) }
+        }
+        fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+            self.0.read_at(path, offset, buf)
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+            self.0.write(path, data)
+        }
+    }
+
+    #[test]
+    fn mark_finished_never_writes_over_a_place_it_could_not_read() {
+        let place = progress::Saved { path: String::from("/a.txt"), chapter: 3, offset: 99, progress: 0.6, finished: false, read_at: None };
+        let mut card = MemStorage::with(&[("/a.txt", b"text")]);
+        progress::write(&mut card, &place).unwrap();
+        let mut ui = super::Ui::new(FailRead(card, String::new()));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        ui.storage.1 = progress::progress_path("/a.txt");
+        ui.act(Action::MarkFinished(0));
+        assert_eq!(ui.screen(), Screen::Notice);
+        ui.storage.1 = String::new();
+        assert_eq!(progress::load(&mut ui.storage, "/a.txt"), Some(place));
+    }
+
+    #[test]
+    fn deleting_a_book_keeps_the_others_covers_their_own() {
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED), ("/b.epub", PNG_BOOK), ("/c.txt", b"text")]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        let mut ms = 0;
+        while ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        let cover_of = |ui: &Ui, path: &str| {
+            let i = library(ui).find(path).unwrap();
+            ui.library_page.books.iter().find(|b| usize::from(b.book) == i).unwrap().cover.clone()
+        };
+        let b_cover = cover_of(&ui, "/b.epub");
+        let a = u16::try_from(library(&ui).find("/a.epub").unwrap()).unwrap();
+        ui.act(Action::Details(a));
+        ui.act(Action::DeleteBook(a));
+        while ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        assert_eq!(cover_of(&ui, "/b.epub"), b_cover);
     }
 }

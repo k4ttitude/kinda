@@ -18,6 +18,10 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # Reads glyph outlines and hints them (FreeType's auto-hinter, in Rust).
 skrifa = { version = "0.49", default-features = false, features = ["libm", "autohint_shaping"] }
+# Decode EPUB covers and lock screen images (JPEG, PNG), no_std.
+zune-core = { version = "0.5", default-features = false }
+zune-jpeg = { version = "0.5", default-features = false }
+zune-png = { version = "0.5", default-features = false }
 # Rasterizes glyph outlines with anti-aliasing.
 zeno = { version = "0.3", default-features = false, features = ["eval", "libm"] }
 

@@ -125,7 +125,6 @@ pub const STUB_FILE_TRANSFER: &str = "File transfer comes with M5, Wi-Fi.";
 pub const STUB_DISPLAY: &str = "Display settings come later in step 3.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Font and Size work now; the other typography settings come later.";
 pub const STUB_CONTROLS: &str = "Control settings come with M2.";
-pub const STUB_POWER: &str = "Power settings come with M4.";
 pub const STUB_WIFI: &str = "Wi-Fi comes with M5.";
 pub const STUB_FONTS: &str = "Getting and removing fonts comes with M5. Pick a font under Reader defaults, Typography.";
 pub const STUB_ABOUT: &str = "About comes with M4, with the battery reading.";
@@ -144,3 +143,45 @@ pub const LOW_BATTERY_BODY: &str = "Charge Kinda soon. At 2% it saves your place
 pub const FRONTLIGHT: &str = "Frontlight";
 pub const BRIGHTNESS: &str = "Brightness";
 pub const WARMTH: &str = "Warmth";
+
+// Power and the lock screen (M4).
+pub const KINDA: &str = "Kinda";
+pub const SLEEP_AFTER: &str = "Sleep after";
+pub const MIN: &str = "min";
+pub const NEVER: &str = "Never";
+/// The design says "Lock screen shows", which the 40% label column cuts.
+pub const LOCK_SHOWS: &str = "Lock screen";
+pub const LOCK_SOURCES: [&str; 3] = ["Book", "Image", "Art"];
+pub const BOOK_COVER: &str = "Book cover";
+pub const COVER_FITS: [&str; 2] = ["Crop", "Fit"];
+pub const LOCK_NOTE: &str = "If the book is finished or has no cover, Kinda shows a random image from /.kinda/sleep/, then the built-in art.";
+
+// Library and book details (M4 round 4).
+pub const ALL_FOLDERS: &str = "All folders";
+pub const SORT_RECENT: &str = "Recent";
+pub const SORT_TITLE: &str = "Title";
+pub const SORT_AUTHOR: &str = "Author";
+pub const BOOKS: &str = "books";
+pub const INDEXING: &str = "Indexing";
+pub const READING_CARD: &str = "Reading the SD card:";
+pub const INDEXING_NOTE: &str = "Done once: covers are kept on the card.";
+pub const NEW: &str = "New";
+pub const DONE: &str = "Done";
+pub const BOOK_DETAILS: &str = "Book details";
+pub const LAST_READ: &str = "Last read";
+pub const NEVER_READ: &str = "Never";
+pub const FORMAT: &str = "Format";
+pub const FOLDER: &str = "Folder";
+pub const START_READING: &str = "Start reading";
+pub const MARK_FINISHED: &str = "Mark finished";
+pub const MARK_UNREAD: &str = "Mark unread";
+pub const DELETE_BOOK: &str = "Delete book";
+pub const DELETE_TITLE: &str = "Delete this book?";
+/// After the quoted title.
+pub const DELETE_BODY: &str = "\" and its reading progress will be removed from the SD card. Reading stats stay.";
+pub const DELETE: &str = "Delete";
+pub const CANT_DELETE: &str = "Can't delete the book";
+pub const TODAY: &str = "Today";
+pub const YESTERDAY: &str = "Yesterday";
+pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub const CANT_SAVE: &str = "Can't save to the card";

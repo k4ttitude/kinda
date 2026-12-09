@@ -239,6 +239,14 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
     }
 
+    /// Like `tappable`, for what's drawn over a screen (a menu, a dialog):
+    /// it wins over everything before it, and the last match wins.
+    pub fn tappable_over(&mut self, area: Rectangle, action: Action) {
+        if self.tap.is_some_and(|p| area.contains(p)) {
+            self.hit = Some(action);
+        }
+    }
+
     /// Text on one line of `font`'s line height, its box's top-left corner
     /// at `at` and `width` wide.
     pub fn text(&mut self, font: &'static Font, s: &str, at: Point, width: u32, align: Align, color: Gray4) {
@@ -289,6 +297,15 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
 
     /// The title bar, with a back button (`header`).
     pub fn header(&mut self, title: &str, back: bool) {
+        self.header_with(title, back, None);
+    }
+
+    /// The title bar with a back button and an icon button on the right.
+    pub fn header_action(&mut self, title: &str, icon: Icon, action: Action) {
+        self.header_with(title, true, Some((icon, action)));
+    }
+
+    fn header_with(&mut self, title: &str, back: bool, trailing: Option<(Icon, Action)>) {
         let area = self.take(HEADER);
         let inner = HEADER - LINE;
         let y = area.top_left.y;
@@ -300,8 +317,16 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         } else {
             LEFT
         };
+        let mut right = LEFT + CONTENT_WIDTH as i32;
+        if let Some((icon, action)) = trailing {
+            let x = SAFE.top_left.x + SAFE.size.width as i32 - ICON_BUTTON as i32;
+            let button = Rectangle::new(Point::new(x, y), Size::new(ICON_BUTTON, inner));
+            self.icon_in(icon, IconSize::M, button);
+            self.tappable(button, action);
+            right = x;
+        }
         let font = &text::BOLD_38;
-        let width = (LEFT + CONTENT_WIDTH as i32 - title_left) as u32;
+        let width = (right - title_left).max(0) as u32;
         self.text(font, title, Point::new(title_left, y + (inner as i32 - font.line_height()) / 2), width, Align::Left, INK);
         let line = Rectangle::new(Point::new(area.top_left.x, y + inner as i32), Size::new(area.size.width, LINE));
         self.paint(|t| t.fill_solid(&line, STROKE));

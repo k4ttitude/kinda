@@ -105,7 +105,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("{}", keymap::HELP);
     let started = Instant::now();
-    let mut ui = Ui::new(DirStorage::new(sd));
+    let mut ui = Ui::new(DirStorage::new(sd.clone()));
+    let mut asleep = false;
     let utc_offset = utc_offset_seconds();
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
@@ -122,6 +123,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.set_time(local_time(utc_offset));
             ui.handle(event);
         });
+        // POWER, or the sleep time: the lock screen, then "off" until a key.
+        if ui.wants_sleep() && !asleep {
+            println!("sleep: lock screen");
+            ui.lock();
+            asleep = true;
+        }
+        // Background work when due, drawn before the next input (as on the device).
+        if ui.deadline().is_some_and(|d| d <= now_ms) {
+            ui.work();
+        }
         let Ok(refresh) = ui.render(&mut framebuffer);
         if let Some(refresh) = refresh {
             println!("refresh: {refresh:?}");
@@ -182,6 +193,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                     println!("USB {}", if battery.charging { "in" } else { "out" });
                     ui.tick(started.elapsed().as_millis() as u64);
                     ui.set_battery(Some(battery));
+                }
+                // Waking is a cold boot on the device: a new UI.
+                SdlEvent::KeyDown { repeat: false, .. } if asleep => {
+                    ui.sleep();
+                    ui = Ui::new(DirStorage::new(sd.clone()));
+                    ui.set_battery(Some(battery));
+                    asleep = false;
+                    println!("woke: cold boot");
+                    continue;
                 }
                 SdlEvent::KeyDown { keycode: Some(code), repeat: false, .. } => set_key(&mut inputs, code, true),
                 SdlEvent::KeyUp { keycode: Some(code), .. } => set_key(&mut inputs, code, false),
@@ -255,20 +275,21 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("home-from-stub", Some(Event::Key(Key::Home))),
         ("stub-stats", Some(tap(300, 600))),
         ("home-for-library", Some(Event::Key(Key::Home))),
-        ("library", Some(tap(300, 820))),
+        ("library-indexing", Some(tap(300, 820))),
+        ("library", None),
         ("library-next", Some(Event::Key(Key::Next))),
         ("library-back", Some(Event::Key(Key::Prev))),
-        ("reader", Some(tap(300, 2 + 48 + 96 + 3 * 120 + 60))),
+        ("reader", Some(tap(300, 2 + 48 + 96 + 96 + 3 * 108 + 54))),
         ("reader-next", Some(Event::Key(Key::Next))),
         ("reader-next-2", Some(tap(600, 600))),
         ("reader-prev", Some(tap(60, 600))),
         ("home-after-reading", Some(Event::Key(Key::Home))),
         ("library-again", Some(tap(300, 820))),
-        ("reader-eighth-book", Some(tap(300, 2 + 48 + 96 + 7 * 120 + 60))),
+        ("reader-eighth-book", Some(tap(300, 2 + 48 + 96 + 96 + 7 * 108 + 54))),
         ("reader-eighth-next", Some(Event::Key(Key::Next))),
         ("home-for-epub", Some(Event::Key(Key::Home))),
         ("library-for-epub", Some(tap(300, 820))),
-        ("epub-dune", Some(tap(300, 2 + 48 + 96 + 2 * 120 + 60))),
+        ("epub-dune", Some(tap(300, 2 + 48 + 96 + 96 + 2 * 108 + 54))),
         ("epub-dune-2", Some(Event::Key(Key::Next))),
         ("epub-dune-3", Some(Event::Key(Key::Next))),
         ("epub-dune-4", Some(Event::Key(Key::Next))),
@@ -286,7 +307,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("home-for-viet", Some(Event::Key(Key::Home))),
         ("library-for-viet", Some(tap(300, 820))),
         ("library-page-2", Some(Event::Key(Key::Next))),
-        ("epub-tam-the", Some(tap(300, 2 + 48 + 96 + 60))),
+        ("epub-tam-the", Some(tap(300, 2 + 48 + 96 + 96 + 54))),
         ("epub-tam-the-2", Some(Event::Key(Key::Next))),
         ("epub-tam-the-3", Some(Event::Key(Key::Next))),
         ("home-for-typography", Some(Event::Key(Key::Home))),
@@ -318,7 +339,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("home-after-typography", Some(Event::Key(Key::Home))),
         ("library-restyled", Some(tap(300, 820))),
         ("library-restyled-2", Some(Event::Key(Key::Next))),
-        ("epub-tam-the-restyled", Some(tap(300, 2 + 48 + 96 + 60))),
+        ("epub-tam-the-restyled", Some(tap(300, 2 + 48 + 96 + 96 + 54))),
         ("frontlight", Some(Event::PullDown)),
         ("frontlight-on", Some(tap(342, 64))),
         ("frontlight-warm", Some(Event::Key(Key::VolumeUp))),
@@ -328,9 +349,23 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let steps_len = steps.len();
+    // The clock for `tick`: the library indexes and makes covers between
+    // inputs, as on the device.
+    let mut ms = 0;
     for (i, (name, event)) in steps.into_iter().enumerate() {
         if let Some(event) = event {
             ui.handle(event);
+        }
+        if name == "library-indexing" {
+            // The first step only puts the popup up: shoot it, finish later.
+            ui.render(&mut fb).unwrap_or(None);
+            ui.work();
+        } else {
+            while ui.deadline().is_some_and(|d| d <= ms) {
+                ui.tick(ms);
+                ui.work();
+                ms += 20;
+            }
         }
         let Ok(refresh) = ui.render(&mut fb);
         ui.persist();
@@ -349,6 +384,55 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}", path.display(), ui.overlay());
+    }
+    // Power settings, then the lock screen for the book last read, then the
+    // lock screen with the art (Power: Lock screen shows Art).
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    let n = n + 3;
+    let lock_steps: [(&str, &[Event]); 3] = [
+        ("power", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 3 * 120 + 60)]),
+        ("lock-book", &[]),
+        ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
+    ];
+    for (i, (name, events)) in lock_steps.into_iter().enumerate() {
+        for &event in events {
+            ui.handle(event);
+            let Ok(_) = ui.render(&mut fb);
+        }
+        if name.starts_with("lock") {
+            ui.lock();
+        }
+        let Ok(refresh) = ui.render(&mut fb);
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
+    }
+    // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
+    let n = n + 3;
+    let filters_y = 2 + 48 + 96 + 48;
+    let library_steps: [(&str, &[Event], bool); 6] = [
+        ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)], true),
+        ("library-grid", &[tap(640, 2 + 48 + 48)], true),
+        ("library-sort", &[tap(640, 2 + 48 + 48), tap(300, filters_y)], true),
+        ("library-folders", &[tap(600, 1100), tap(80, filters_y)], true),
+        ("book-details", &[tap(600, 1100), Event::LongPress(Point::new(300, filters_y + 48 + 54))], true),
+        ("book-delete", &[tap(342, 1150)], true),
+    ];
+    for (i, (name, events, settle)) in library_steps.into_iter().enumerate() {
+        for &event in events {
+            ui.handle(event);
+            let Ok(_) = ui.render(&mut fb);
+        }
+        // What runs between inputs on the device: indexing and covers.
+        while settle && ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        let Ok(refresh) = ui.render(&mut fb);
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
     }
     Ok(())
 }

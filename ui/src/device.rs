@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cover::Fit,
     light::Light,
     storage::{Storage, StorageError},
 };
@@ -15,6 +16,39 @@ const PATH: &str = "/.kinda/device.json";
 pub struct Device {
     #[serde(default)]
     pub light: Light,
+    #[serde(default)]
+    pub power: Power,
+}
+
+/// Power settings (`13-settings-power.html`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Power {
+    /// Minutes without input before Kinda sleeps; 0 never.
+    pub sleep_after_min: u16,
+    pub lock: LockSource,
+    /// How the book cover fills the lock screen.
+    pub cover: Fit,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self { sleep_after_min: 10, lock: LockSource::Book, cover: Fit::Crop }
+    }
+}
+
+/// The choices of "Sleep after", in minutes; 0 is never.
+pub const SLEEP_AFTER_MIN: [u16; 6] = [5, 10, 15, 30, 60, 0];
+
+/// What the lock screen shows first. Each falls back to the next: the book
+/// (unless finished or without a cover), an image from `/.kinda/sleep/`,
+/// the built-in art.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LockSource {
+    #[default]
+    Book,
+    Image,
+    Art,
 }
 
 impl Device {
@@ -35,7 +69,8 @@ impl Device {
     }
 
     fn clamped(self) -> Self {
-        Self { light: self.light.clamped() }
+        let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
+        Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power } }
     }
 }
 
@@ -48,7 +83,7 @@ mod tests {
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 } };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit } };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -59,5 +94,8 @@ mod tests {
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
         let mut storage = MemStorage::with(&[(PATH, br#"{"light":{"on":true,"brightness":0,"warmth":180}}"#)]);
         assert_eq!(Device::load(&mut storage).unwrap().light, Light { on: true, brightness: 1, warmth: 100 });
+        // Power settings missing or odd: the defaults.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"power":{"sleep_after_min":7,"cover":"Fit"}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().power, Power { cover: Fit::Fit, ..Power::default() });
     }
 }

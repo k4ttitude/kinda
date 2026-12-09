@@ -25,13 +25,23 @@ pub const MAX_READ: u64 = 8 << 20;
 /// File access the UI needs.
 pub trait Storage {
     /// Every `.epub` and `.txt` file on the card, skipping folders whose name
-    /// starts with a dot, sorted by path.
+    /// starts with a dot, sorted by path; at most `library::MAX_BOOKS`, the
+    /// first the walk finds.
     fn books(&mut self) -> Result<Vec<String>, StorageError>;
 
     /// Every `.ttf` and `.otf` file in `/.kinda/fonts/` and the folders right
     /// under it, sorted by path. No folder is `NotFound`'s business: a card
     /// without fonts gives an empty list.
     fn fonts(&mut self) -> Result<Vec<String>, StorageError>;
+
+    /// The files right in folder `dir` (not below it) that `keep` accepts,
+    /// sorted by path. A missing folder gives an empty list. The walk stops
+    /// after `max` files: on a full folder, which ones is the filesystem's
+    /// order, not the sort's.
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError>;
+
+    /// Deletes the file at `path`. A missing file is fine.
+    fn remove(&mut self, path: &str) -> Result<(), StorageError>;
 
     /// The size of the file at `path` in bytes.
     fn size(&mut self, path: &str) -> Result<u64, StorageError>;
@@ -103,6 +113,14 @@ impl Storage for NoCard {
         Err(StorageError::NoCard)
     }
 
+    fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+        Err(StorageError::NoCard)
+    }
+
+    fn remove(&mut self, _: &str) -> Result<(), StorageError> {
+        Err(StorageError::NoCard)
+    }
+
     fn size(&mut self, _: &str) -> Result<u64, StorageError> {
         Err(StorageError::NoCard)
     }
@@ -134,6 +152,16 @@ impl MemStorage {
 impl Storage for MemStorage {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
         Ok(self.files.keys().filter(|p| is_book(p) && !p.contains("/.")).cloned().collect())
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        let dir = alloc::format!("{dir}/");
+        Ok(self.files.keys().filter(|p| p.strip_prefix(&dir).is_some_and(|rest| !rest.contains('/')) && keep(p)).take(max).cloned().collect())
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        self.files.remove(path);
+        Ok(())
     }
 
     fn fonts(&mut self) -> Result<Vec<String>, StorageError> {

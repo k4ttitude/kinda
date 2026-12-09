@@ -17,7 +17,7 @@ mod nfc;
 pub mod progress;
 pub mod txt;
 mod xml;
-mod zip;
+pub(crate) mod zip;
 
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
 
@@ -32,6 +32,7 @@ use self::{
 };
 use crate::{
     SCREEN_SIZE,
+    stats::Timestamp,
     storage::{self, Storage, StorageError},
 };
 
@@ -206,6 +207,9 @@ pub struct Reader {
     page: usize,
     /// The position changed since it was last saved.
     unsaved: bool,
+    /// Marked finished in book details: kept through later saves, so reading
+    /// a finished book again doesn't unmark it.
+    finished: bool,
     /// Page turns since the last save.
     turns: u32,
     /// Chapters known to have nothing to show (no lines), so turning past
@@ -238,6 +242,7 @@ impl Reader {
             layout: Layout::default(),
             page: 0,
             unsaved: false,
+            finished: saved.as_ref().is_some_and(|s| s.finished),
             turns: 0,
             empty: vec![false; chapters],
             toc_offsets,
@@ -468,14 +473,20 @@ impl Reader {
 
     /// Saves the position if it changed: every `SAVE_EVERY` turns, after a
     /// jump (`go_to`), or always when `force` (leaving the book, sleep).
-    pub fn save(&mut self, storage: &mut impl Storage, force: bool) -> Result<(), StorageError> {
+    /// `now`: the clock, if set, for the library's "Last read".
+    pub fn save(&mut self, storage: &mut impl Storage, force: bool, now: Option<Timestamp>) -> Result<(), StorageError> {
         let due = force || self.turns == 0 || self.turns >= SAVE_EVERY;
         if self.unsaved && due {
-            progress::save(storage, &self.book.path, self.position(), self.progress())?;
+            progress::save(storage, &self.book.path, self.position(), self.progress(), self.finished, now)?;
             self.unsaved = false;
             self.turns = 0;
         }
         Ok(())
+    }
+
+    /// Book details marked the open book finished (or not) and saved it.
+    pub fn set_finished(&mut self, finished: bool) {
+        self.finished = finished;
     }
 
     /// Lays the open chapter out again with new typography, staying on the
@@ -573,9 +584,9 @@ mod tests {
             r.turn(&mut s, true).unwrap();
         }
         let at = r.position();
-        r.save(&mut s, false).unwrap();
+        r.save(&mut s, false, None).unwrap();
         assert!(progress::load(&mut s, "/b.txt").is_none(), "five turns aren't saved yet");
-        r.save(&mut s, true).unwrap();
+        r.save(&mut s, true, None).unwrap();
         let r2 = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
         assert_eq!(r2.position(), at);
         assert_eq!(progress::load_state(&mut s).recent, ["/b.txt"]);

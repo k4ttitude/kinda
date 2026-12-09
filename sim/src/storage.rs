@@ -42,19 +42,29 @@ fn io_error(e: std::io::Error) -> StorageError {
 impl Storage for DirStorage {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
         let mut books = Vec::new();
-        walk(&self.root, "", usize::MAX, is_book, &mut books).map_err(io_error)?;
+        walk(&self.root, "", usize::MAX, is_book, kinda_ui::library::MAX_BOOKS, &mut books).map_err(io_error)?;
         books.sort();
         Ok(books)
     }
 
     fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
         let mut fonts = Vec::new();
-        match walk(&self.host_path(FONT_DIR)?, FONT_DIR, 1, is_font, &mut fonts) {
+        match walk(&self.host_path(FONT_DIR)?, FONT_DIR, 1, is_font, usize::MAX, &mut fonts) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             r => r.map_err(io_error)?,
         }
         fonts.sort();
         Ok(fonts)
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        let mut files = Vec::new();
+        match walk(&self.host_path(dir)?, dir, 0, keep, max, &mut files) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => r.map_err(io_error)?,
+        }
+        files.sort();
+        Ok(files)
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
@@ -84,12 +94,23 @@ impl Storage for DirStorage {
         fs::write(&tmp, data).map_err(io_error)?;
         fs::rename(&tmp, &target).map_err(io_error)
     }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        match fs::remove_file(self.host_path(path)?) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r.map_err(io_error),
+        }
+    }
 }
 
 /// Collects the paths under `dir` that `keep` accepts, as card paths,
-/// skipping dot-folders and going at most `depth` folders down.
-fn walk(dir: &Path, prefix: &str, depth: usize, keep: fn(&str) -> bool, out: &mut Vec<String>) -> std::io::Result<()> {
+/// skipping dot-folders, going at most `depth` folders down and stopping at
+/// `max` paths.
+fn walk(dir: &Path, prefix: &str, depth: usize, keep: fn(&str) -> bool, max: usize, out: &mut Vec<String>) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
+        if out.len() >= max {
+            break;
+        }
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -98,7 +119,7 @@ fn walk(dir: &Path, prefix: &str, depth: usize, keep: fn(&str) -> bool, out: &mu
         let path = format!("{prefix}/{name}");
         if entry.file_type()?.is_dir() {
             if depth > 0 {
-                walk(&entry.path(), &path, depth - 1, keep, out)?;
+                walk(&entry.path(), &path, depth - 1, keep, max, out)?;
             }
         } else if keep(&path) {
             out.push(path);

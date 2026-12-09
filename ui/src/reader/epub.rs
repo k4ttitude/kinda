@@ -120,6 +120,65 @@ fn collapse_into(raw: &str, out: &mut String) {
     }
 }
 
+/// What the library needs from an EPUB without opening it to read: the
+/// package's title and author, and its cover image's path in the zip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    pub title: String,
+    pub author: String,
+    pub cover: Option<String>,
+}
+
+/// Reads the package file only: no contents, no style sheets.
+pub fn info(storage: &mut impl Storage, path: &str) -> Result<(Zip, Info), OpenError> {
+    let zip = Zip::open(storage, path)?;
+    let container = utf8(zip.read(storage, "META-INF/container.xml")?);
+    let opf_path = rootfile(&container).ok_or(OpenError::Format("This EPUB has no package file."))?;
+    let opf = utf8(zip.read(storage, &opf_path)?);
+    let opf_dir = dir_of(&opf_path);
+    let mut info = Info::default();
+    // EPUB 2 names the cover's manifest id in a meta; EPUB 3 marks the item.
+    let mut cover_id = None;
+    let mut images: Vec<(String, String)> = Vec::new();
+    let mut tokens = Tokenizer::new(&opf);
+    while let Some(t) = tokens.next() {
+        let Token::Start { name, attrs, empty } = t else { continue };
+        match local(name) {
+            "title" if info.title.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut info.title),
+            "creator" if info.author.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut info.author),
+            "meta" if attrs.get("name") == Some("cover") => cover_id = attrs.get("content").map(xml::decoded),
+            "item" => {
+                let (Some(id), Some(href)) = (attrs.get("id"), attrs.get("href")) else { continue };
+                let media = attrs.get("media-type").unwrap_or("");
+                if !media.starts_with("image/") {
+                    continue;
+                }
+                let path = resolve(opf_dir, href).0;
+                if attrs.get("properties").is_some_and(|p| p.split_whitespace().any(|p| p == "cover-image")) {
+                    info.cover = Some(path.clone());
+                }
+                images.push((xml::decoded(id), path));
+            }
+            _ => {}
+        }
+    }
+    if info.cover.is_none() {
+        let by_id = cover_id.and_then(|id| images.iter().find(|(i, _)| *i == id));
+        // Last resort: an image named like a cover.
+        let named = || images.iter().find(|(i, p)| i.to_ascii_lowercase().contains("cover") || p.to_ascii_lowercase().contains("cover"));
+        info.cover = by_id.or_else(named).map(|(_, p)| p.clone());
+    }
+    Ok((zip, info))
+}
+
+/// The package file's path, from `META-INF/container.xml`.
+fn rootfile(container: &str) -> Option<String> {
+    Tokenizer::new(container).find_map(|t| match t {
+        Token::Start { name, attrs, .. } if local(name) == "rootfile" => attrs.get("full-path").map(xml::decoded),
+        Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => None,
+    })
+}
+
 struct ManifestItem {
     id: String,
     path: String,
@@ -131,12 +190,7 @@ impl Epub {
     pub fn open(storage: &mut impl Storage, path: &str) -> Result<Self, OpenError> {
         let zip = Zip::open(storage, path)?;
         let container = utf8(zip.read(storage, "META-INF/container.xml")?);
-        let opf_path = Tokenizer::new(&container)
-            .find_map(|t| match t {
-                Token::Start { name, attrs, .. } if local(name) == "rootfile" => attrs.get("full-path").map(xml::decoded),
-                Token::Start { .. } | Token::End { .. } | Token::Text(_) | Token::CData(_) => None,
-            })
-            .ok_or(OpenError::Format("This EPUB has no package file."))?;
+        let opf_path = rootfile(&container).ok_or(OpenError::Format("This EPUB has no package file."))?;
         let opf = utf8(zip.read(storage, &opf_path)?);
         let opf_dir = dir_of(&opf_path);
 

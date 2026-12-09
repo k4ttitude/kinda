@@ -2,24 +2,32 @@
 //! composes the mockups.
 
 mod home;
+mod library;
 mod menu;
 pub mod overlay;
+mod power;
 mod reader;
 mod statusbar;
 mod typography;
 
-use alloc::string::String;
+use alloc::{rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
+pub use power::Lock;
+
 use crate::{
+    cover::Image,
+    device::Power,
     gfx::Icon,
-    nav::{Action, LIBRARY_ROWS, Screen, Stub},
+    library::Library,
+    nav::{Action, Screen, Stub},
+    stats::Timestamp,
     placeholder as sample,
     fonts,
     reader::{Reader, engine::FontEngine, layout::Settings},
     ruled,
-    storage::{self, StorageError},
+    storage::StorageError,
     strings as s,
     view::{Frame, Row},
 };
@@ -29,7 +37,13 @@ use crate::{
 pub struct Ctx<'a> {
     pub reader: Option<&'a Reader>,
     /// `None` until the library is first opened.
-    pub library: Option<Result<&'a [String], &'a StorageError>>,
+    pub library: Option<Result<&'a Library, &'a StorageError>>,
+    /// The library page on screen, with its covers and statuses.
+    pub library_page: &'a LibraryPage,
+    /// The book the details screen shows.
+    pub details: Option<&'a Details>,
+    /// The clock, if set, for "Last read".
+    pub now: Option<Timestamp>,
     pub recent: &'a [Recent],
     pub notice: &'a str,
     pub notice_title: &'a str,
@@ -40,6 +54,9 @@ pub struct Ctx<'a> {
     pub families: &'a [fonts::Family],
     /// Whether the reader's page is drawn, or kept from the last frame.
     pub page: Page,
+    pub power: Power,
+    /// What the lock screen shows, once worked out.
+    pub lock: Option<&'a Lock>,
 }
 
 /// How a screen over the reader's page treats the page.
@@ -52,6 +69,55 @@ pub enum Page {
     Kept,
 }
 
+/// Home's cover sizes: the current book's, and the recent books'.
+pub const COVER_L: (u16, u16) = (230, 345);
+pub const COVER_M: (u16, u16) = (104, 156);
+/// The library's: a list row's thumbnail, and a grid tile.
+pub const COVER_S: (u16, u16) = crate::library::THUMB;
+pub const COVER_GRID: (u16, u16) = crate::library::TILE;
+
+/// How far a book is read, as the library shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    New,
+    /// Percent read.
+    Reading(u8),
+    Done,
+}
+
+/// One book on the library page.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    /// The book, an index into the library.
+    pub book: u16,
+    pub status: Status,
+    /// `None` while indexing, or if the book has none.
+    pub cover: Option<Rc<Image>>,
+}
+
+/// The library page on screen.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryPage {
+    pub page: u16,
+    pub books: Vec<Shown>,
+    /// The "Indexing" popup is up, over the page.
+    pub popup: bool,
+}
+
+/// What book details show, read when it opens.
+#[derive(Clone, Debug)]
+pub struct Details {
+    pub book: u16,
+    pub title: String,
+    pub author: String,
+    pub folder: String,
+    pub size: u64,
+    pub epub: bool,
+    pub status: Status,
+    pub read_at: Option<Timestamp>,
+    pub cover: Option<Rc<Image>>,
+}
+
 /// A recently opened book, for home.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recent {
@@ -59,6 +125,9 @@ pub struct Recent {
     pub title: String,
     /// 0.0 to 1.0.
     pub progress: f32,
+    /// The cover at home's size for this place (big for the current book),
+    /// if the book has one.
+    pub cover: Option<Rc<Image>>,
 }
 
 /// Lays out `screen` on `frame`: draws it, or finds what a tap hits.
@@ -79,33 +148,21 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
             (_, Some(r)) => reader::page(frame, r, ctx),
             (_, None) => notice(frame, s::READER, s::NO_BOOK_OPEN),
         },
-        Screen::Library { page } => library(frame, ctx.library, page),
+        Screen::Library { .. } => library::library(frame, ctx.library, ctx.library_page, None),
+        Screen::LibraryPick(pick) => {
+            library::library(frame, ctx.library, ctx.library_page, Some(pick));
+            library::pick(frame, ctx.library.and_then(Result::ok), pick);
+        }
+        Screen::Book { .. } => library::details(frame, ctx.details, ctx.now),
+        Screen::DeleteBook { .. } => {
+            library::details(frame, ctx.details, ctx.now);
+            library::delete(frame, ctx.details);
+        }
         Screen::Notice => notice(frame, ctx.notice_title, ctx.notice),
+        Screen::Power => power::settings(frame, ctx.power),
+        Screen::SleepAfter => power::sleep_after(frame, ctx.power),
+        Screen::Lock => power::lock(frame, ctx.lock),
         Screen::Stub(stub) => self::stub(frame, stub),
-    }
-}
-
-/// The books on the card as a paged list: title, and the folder under it.
-/// Interim until M4's library with covers, sorting and folders.
-fn library<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Option<Result<&[String], &StorageError>>, page: u16) {
-    strip(frame, false);
-    frame.header(s::LIBRARY, true);
-    let books = match books {
-        Some(Ok(books)) if !books.is_empty() => books,
-        Some(Err(StorageError::NoCard)) => return frame.empty(Icon::Sd, s::NO_CARD_TITLE, s::NO_CARD),
-        Some(Err(_)) => return frame.empty(Icon::Alert, s::NO_CARD_TITLE, s::CARD_ERROR),
-        _ => return frame.empty(Icon::Book, s::NO_BOOKS, s::NO_BOOKS_HINT),
-    };
-    let pages = books.len().div_ceil(LIBRARY_ROWS);
-    let page = usize::from(page).min(pages - 1);
-    let first = page * LIBRARY_ROWS;
-    let shown = &books[first..(first + LIBRARY_ROWS).min(books.len())];
-    frame.pager(page as u16, pages as u16);
-    for (i, path) in shown.iter().enumerate() {
-        let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir.trim_start_matches('/'));
-        let folder = if folder.is_empty() { s::SD_CARD } else { folder };
-        let row = Row::link(storage::stem(path), Action::OpenBook((first + i) as u16)).sub(folder);
-        frame.row(&row, i + 1 < shown.len());
     }
 }
 
@@ -133,7 +190,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
         (s::DISPLAY, open(Screen::Stub(Stub::Display))),
         (s::READER_DEFAULTS, open(Screen::ReaderDefaults)),
         (s::CONTROLS, open(Screen::Stub(Stub::Controls))),
-        (s::POWER, open(Screen::Stub(Stub::Power))),
+        (s::POWER, open(Screen::Power)),
         (s::WIFI, open(Screen::Stub(Stub::WiFi))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),
         (s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))),
@@ -163,7 +220,6 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
         Stub::Display => (s::DISPLAY, Icon::Sun, s::STUB_DISPLAY),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::Controls => (s::CONTROLS, Icon::Gear, s::STUB_CONTROLS),
-        Stub::Power => (s::POWER, Icon::Battery, s::STUB_POWER),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
         Stub::About => (s::ABOUT, Icon::Gear, s::STUB_ABOUT),
