@@ -1,6 +1,7 @@
-//! The typography panel (`09-typography.html`, `09-typography-2.html`), the
-//! font list and the size screen (`09-typography-size.html`). Font and size
-//! work; the other rows show the current values and open a stub.
+//! The typography panel in three pages, Text, Layout and Features
+//! (`09-typography.html`, `09-typography-2.html`, rearranged), the font list,
+//! and the stepper screen (`09-typography-size.html`) that sets each number
+//! on them. Only Hyphenation, Book fonts and Focus reading still open a stub.
 
 use core::fmt::Write as _;
 
@@ -14,11 +15,11 @@ use crate::{
         INK, Icon, IconSize,
         text::{self, Align, Buf},
     },
-    nav::{Action, FONT_ROWS, Screen, Stub},
+    nav::{Action, FONT_ROWS, Screen, Stepped, Stub},
     reader::{
         doc::{Block, DocBuilder},
-        engine::FontEngine,
-        layout::{self, Settings},
+        engine::{FontEngine, Hinting, Render},
+        layout::{self, Settings, Side},
     },
     strings as s,
     view::{Control, Frame, Row},
@@ -31,38 +32,61 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
     // A new screen comes with a full update, so the preview may be gray.
     preview(frame, inner, engine, settings, None);
     let other = open(Screen::Stub(Stub::TypographyOption));
-    if page == 0 {
-        let mut size = Buf::<16>::new();
-        let mut spacing = Buf::<16>::new();
-        // Short values: they fit.
-        let _ = write!(size, "{} {}", settings.size, s::PX);
-        decimal(&mut spacing, (settings.line_height + 5) / 10);
-        let family = engine.map_or(fonts::BUILTIN, FontEngine::family);
-        frame.row(&Row::link(s::FONT, open(Screen::Fonts { page: 0 })).value(family), true);
-        frame.row(&Row::link(s::SIZE, open(Screen::Size)).value(size.as_str()), true);
-        frame.row(&Row::link(s::LINE_SPACING, other).value(spacing.as_str()), true);
-        // Not settable yet: a tap opens the stub that says so.
-        let row = frame.setting(s::ALIGNMENT, Control::Seg { options: &s::ALIGNMENTS, on: usize::from(settings.justify) }, true);
-        frame.tappable(row, other);
-        frame.row(&Row::link(s::TEXT_DARKNESS, other), true);
-        // Soft hyphens in the book always break.
-        let row = frame.setting(s::HYPHENATION, Control::Toggle(true), false);
-        frame.tappable(row, other);
-    } else {
-        let m = settings.margins;
-        let mut values = [Buf::<16>::new(), Buf::new(), Buf::new(), Buf::new(), Buf::new(), Buf::new()];
-        // In lines, from sixteenths of a line.
-        decimal(&mut values[0], (u32::from(settings.paragraph_space) * 10 + 8) / 16);
-        decimal(&mut values[1], (u32::from(settings.indent.max(0) as u16) * 10 + 8) / 16);
-        let _ = write!(values[1], " {}", s::EM);
-        for (v, px) in values[2..].iter_mut().zip([m.top, m.bottom, m.left, m.right]) {
-            let _ = write!(v, "{px} {}", s::PX);
+    let render = engine.map_or(Render::default(), FontEngine::render);
+    match page {
+        0 => {
+            frame.group(s::TEXT, None);
+            let family = engine.map_or(fonts::BUILTIN, FontEngine::family);
+            frame.row(&Row::link(s::FONT, open(Screen::Fonts { page: 0 })).value(family), true);
+            value_row(frame, Stepped::Size, settings, render, true);
+            // Line spacing stays here, not under Layout: it's the one I change often.
+            value_row(frame, Stepped::LineSpacing, settings, render, true);
+            frame.choice(s::ALIGNMENT, &s::ALIGNMENTS, usize::from(settings.justify), &[Action::SetJustify(false), Action::SetJustify(true)], true);
+            value_row(frame, Stepped::Darkness, settings, render, true);
+            value_row(frame, Stepped::Weight, settings, render, false);
         }
-        let labels = [s::PARAGRAPH_SPACING, s::FIRST_LINE_INDENT, s::TOP_MARGIN, s::BOTTOM_MARGIN, s::LEFT_MARGIN, s::RIGHT_MARGIN];
-        let rows = core::array::from_fn::<_, 6, _>(|i| Row::link(labels[i], other).value(values[i].as_str()));
-        frame.rows(&rows);
+        1 => {
+            frame.group(s::LAYOUT, None);
+            let rows = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin));
+            for (i, which) in rows.enumerate() {
+                value_row(frame, which, settings, render, i < 5);
+            }
+        }
+        _ => {
+            frame.group(s::FEATURES, None);
+            // Soft hyphens in the book always break; the others aren't built
+            // yet. A tap opens the stub that says so.
+            for (label, on) in [(s::HYPHENATION, true), (s::BOOK_FONTS, false), (s::FOCUS_READING, false)] {
+                let row = frame.setting(label, Control::Toggle(on), true);
+                frame.tappable(row, other);
+            }
+            frame.row(&Row::link(s::RULED_LINES, open(Screen::Stub(Stub::RuledLines))), true);
+            let hintings = [Hinting::Off, Hinting::Light, Hinting::Full];
+            let on = hintings.iter().position(|&h| h == render.hinting).unwrap_or(0);
+            frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), false);
+        }
     }
-    frame.pager(u16::from(page), 2);
+    frame.pager(u16::from(page), 3);
+}
+
+/// Writes `v` sixteenths as a number with up to two decimals: "0.25", "1",
+/// or with `signed` "+0.5".
+fn sixteenths(buf: &mut Buf<16>, v: i32, signed: bool) {
+    let sign = match v.signum() {
+        1 if signed => "+",
+        -1 => "-",
+        _ => "",
+    };
+    let hundredths = v.unsigned_abs() * 100 / 16;
+    let (whole, part) = (hundredths / 100, hundredths % 100);
+    // Short numbers: fits.
+    let _ = if part == 0 {
+        write!(buf, "{sign}{whole}")
+    } else if part % 10 == 0 {
+        write!(buf, "{sign}{whole}.{}", part / 10)
+    } else {
+        write!(buf, "{sign}{whole}.{part:02}")
+    };
 }
 
 /// Writes `tenths` as a decimal: "1.5", or "2" when whole.
@@ -102,50 +126,121 @@ const BUTTON: u32 = 96;
 /// Space between them (`--sp-3`).
 const GAP: i32 = 24;
 
-/// The body size with - and +, applied as it changes.
-pub fn size<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings) {
+/// How a stepped value reads and steps.
+struct Spec {
+    title: &'static str,
+    unit: &'static str,
+    note: &'static str,
+    /// What one - or + changes, in the value's units.
+    by: i8,
+    /// Preview in gray: darkness and weight only show in the grays. The
+    /// others preview in black and white with a fast update.
+    gray: bool,
+}
+
+fn spec(which: Stepped) -> Spec {
+    let plain = |title, unit, note, by| Spec { title, unit, note, by, gray: false };
+    match which {
+        Stepped::Size => plain(s::SIZE, s::PX, s::SIZE_NOTE, 1),
+        Stepped::LineSpacing => plain(s::LINE_SPACING, "", s::LINE_SPACING_NOTE, 10),
+        Stepped::Margin(Side::Top) => plain(s::TOP_MARGIN, s::PX, s::END_MARGIN_NOTE, 4),
+        Stepped::Margin(Side::Bottom) => plain(s::BOTTOM_MARGIN, s::PX, s::END_MARGIN_NOTE, 4),
+        Stepped::Margin(Side::Left) => plain(s::LEFT_MARGIN, s::PX, s::SIDE_MARGIN_NOTE, 4),
+        Stepped::Margin(Side::Right) => plain(s::RIGHT_MARGIN, s::PX, s::SIDE_MARGIN_NOTE, 4),
+        Stepped::ParagraphSpacing => plain(s::PARAGRAPH_SPACING, s::LINES, s::PARAGRAPH_SPACING_NOTE, 4),
+        // 0.2 em: tenths round-trip through `Settings::indent`'s 1/16 em.
+        Stepped::Indent => plain(s::FIRST_LINE_INDENT, s::EM, s::INDENT_NOTE, 2),
+        Stepped::Darkness => Spec { title: s::TEXT_DARKNESS, unit: s::PERCENT_SIGN, note: s::DARKNESS_NOTE, by: 10, gray: true },
+        Stepped::Weight => Spec { title: s::TEXT_WEIGHT, unit: s::PX, note: s::WEIGHT_NOTE, by: 4, gray: true },
+    }
+}
+
+/// `which`'s current value as a number, without its unit: the one place
+/// each value is formatted, for its row and its stepper alike.
+fn number(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
+    let mut b = Buf::new();
+    // Short numbers: they fit.
+    match which {
+        Stepped::Size => drop(write!(b, "{}", settings.size)),
+        Stepped::LineSpacing => decimal(&mut b, (settings.line_height + 5) / 10),
+        Stepped::Margin(side) => drop(write!(b, "{}", settings.margins.get(side))),
+        Stepped::ParagraphSpacing => sixteenths(&mut b, i32::from(settings.paragraph_space), false),
+        Stepped::Indent => decimal(&mut b, layout::tenths(settings.indent).max(0) as u32),
+        Stepped::Darkness => drop(write!(b, "{}", render.darkness)),
+        Stepped::Weight => sixteenths(&mut b, i32::from(render.weight16), true),
+    }
+    b
+}
+
+/// The unit after a number: none for a bare factor, "%" tight, others after
+/// a space.
+fn unit_gap(unit: &str) -> &'static str {
+    if unit.is_empty() || unit == s::PERCENT_SIGN { "" } else { " " }
+}
+
+/// A panel row for `which`, its value and unit on the right, opening its
+/// stepper.
+fn value_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, which: Stepped, settings: &Settings, render: Render, divider: bool) {
+    let sp = spec(which);
+    let mut value = number(which, settings, render);
+    // Short: fits.
+    let _ = write!(value, "{}{}", unit_gap(sp.unit), sp.unit);
+    frame.row(&Row::link(sp.title, open(Screen::Step(which))).value(value.as_str()), divider);
+}
+
+/// The stepper screen for `which`: the preview, its value with - and +, and
+/// a note. Changes apply as they're made.
+pub fn stepper<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, which: Stepped) {
+    let sp = spec(which);
+    let render = engine.map_or(Render::default(), FontEngine::render);
+    let number = number(which, settings, render);
+    let number = number.as_str();
     strip(frame, false);
-    frame.header(s::SIZE, true);
+    frame.header(sp.title, true);
     let inner = frame.preview();
-    // Taps here change the preview with a fast update: black and white only.
-    preview(frame, inner, engine, settings, Some(false));
+    preview(frame, inner, engine, settings, (!sp.gray).then_some(false));
     let area = frame.take(48 + BUTTON);
     let y = area.top_left.y + 48;
     let total = 2 * BUTTON as i32 + FIELD as i32 + 2 * GAP;
     let left = (SCREEN_SIZE.width as i32 - total) / 2;
-    for (x, icon, step) in [(left, Icon::Minus, -1), (left + total - BUTTON as i32, Icon::Plus, 1)] {
+    for (x, icon, step) in [(left, Icon::Minus, -sp.by), (left + total - BUTTON as i32, Icon::Plus, sp.by)] {
         let button = Rectangle::new(Point::new(x, y), Size::new(BUTTON, BUTTON));
         let side = IconSize::L as i32;
         frame.icon(icon, IconSize::L, button.top_left + Point::new((BUTTON as i32 - side) / 2, (BUTTON as i32 - side) / 2), INK);
-        frame.tappable(button, Action::SizeStep(step));
+        frame.tappable(button, Action::Step(which, step));
     }
     let field_x = left + BUTTON as i32 + GAP;
     let (big, unit) = (&text::BOLD_38, &text::REGULAR_30);
-    let mut number = Buf::<8>::new();
-    let _ = write!(number, "{}", settings.size);
-    let gap = 10;
-    let width = big.width(number.as_str()) + gap + unit.width(s::PX);
+    let gap = if unit_gap(sp.unit).is_empty() { 0 } else { 10 };
+    let width = big.width(number) + gap + unit.width(sp.unit);
     let x = field_x + (FIELD as i32 - width) / 2;
-    frame.text(big, number.as_str(), Point::new(x, y + (BUTTON as i32 - big.line_height()) / 2), FIELD, Align::Left, INK);
-    let ux = x + big.width(number.as_str()) + gap;
-    frame.text(unit, s::PX, Point::new(ux, y + (BUTTON as i32 - unit.line_height()) / 2 + 4), FIELD, Align::Left, INK);
+    frame.text(big, number, Point::new(x, y + (BUTTON as i32 - big.line_height()) / 2), FIELD, Align::Left, INK);
+    let ux = x + big.width(number) + gap;
+    frame.text(unit, sp.unit, Point::new(ux, y + (BUTTON as i32 - unit.line_height()) / 2 + 4), FIELD, Align::Left, INK);
     let underline = Rectangle::new(Point::new(field_x, y + BUTTON as i32 - 2), Size::new(FIELD, 2));
     frame.paint(|t| t.fill_solid(&underline, INK));
     let note = &text::REGULAR_26;
     let note_area = frame.take(16 + note.line_height() as u32);
     let width = SCREEN_SIZE.width - 64;
-    frame.text(note, s::SIZE_NOTE, Point::new(32, note_area.top_left.y + 16), width, Align::Center, INK);
+    frame.text(note, sp.note, Point::new(32, note_area.top_left.y + 16), width, Align::Center, INK);
 }
 
-/// The sample paragraph in the reader's font and size. `gray`: force
-/// anti-aliasing on or off; `None` keeps the engine's setting.
+/// Two sample paragraphs in the reader's font, size and layout settings,
+/// so indent and paragraph spacing show, inset by the side margins scaled
+/// to the box. `gray`: force anti-aliasing on or off; `None` keeps the
+/// engine's setting.
 fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, engine: Option<&FontEngine>, settings: &Settings, gray: Option<bool>) {
     let Some(engine) = engine else { return };
+    let scale = |px: u32| px * area.size.width / SCREEN_SIZE.width;
+    let (left, right) = (scale(settings.margins.left), scale(settings.margins.right));
+    let area = Rectangle::new(area.top_left + Point::new(left as i32, 0), Size::new(area.size.width.saturating_sub(left + right), area.size.height));
     // Only drawing needs the layout, not hit-testing.
     frame.paint(|t| {
         let mut b = DocBuilder::new();
-        b.start_block(Block::default());
-        b.push_text(s::PREVIEW_TEXT);
+        for text in s::PREVIEW_PARAGRAPHS {
+            b.start_block(Block::default());
+            b.push_text(text);
+        }
         let doc = b.finish();
         let laid = layout::layout(&doc, engine, settings, area.size);
         let was = engine.gray();
@@ -154,4 +249,25 @@ fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectang
         engine.set_gray(was);
         result
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sixteenths_print_short() {
+        let show = |v, signed| {
+            let mut b = Buf::<16>::new();
+            sixteenths(&mut b, v, signed);
+            alloc::string::String::from(b.as_str())
+        };
+        assert_eq!(show(0, false), "0");
+        assert_eq!(show(4, false), "0.25");
+        assert_eq!(show(8, false), "0.5");
+        assert_eq!(show(24, false), "1.5");
+        assert_eq!(show(4, true), "+0.25");
+        assert_eq!(show(-16, true), "-1");
+        assert_eq!(show(0, true), "0");
+    }
 }

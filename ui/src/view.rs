@@ -329,11 +329,10 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let area = self.take(RowKind::Plain.height());
         let y = area.top_left.y;
         let h = RowKind::Plain.height() as i32;
-        let label_width = CONTENT_WIDTH * 2 / 5;
+        let (control_left, control_width) = Self::control_column();
+        let label_width = (control_left - LEFT) as u32;
         let font = &text::REGULAR_30;
         self.text(font, label, Point::new(LEFT, y + (h - font.line_height()) / 2), label_width - 16, Align::Left, INK);
-        let control_left = LEFT + label_width as i32;
-        let control_width = CONTENT_WIDTH - label_width;
         match control {
             Control::Seg { options, on } => self.seg(options, on, control_left, control_width, y + (h - 48) / 2),
             Control::Toggle(on) => self.toggle(on, LEFT + CONTENT_WIDTH as i32, y + h / 2),
@@ -344,14 +343,36 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         area
     }
 
+    /// A settings row with a button group whose options do `actions`, in
+    /// order.
+    pub fn choice(&mut self, label: &str, options: &[&str], on: usize, actions: &[Action], divider: bool) {
+        let row = self.setting(label, Control::Seg { options, on }, divider);
+        let (left, width) = Self::control_column();
+        let top = row.top_left.y + (RowKind::Plain.height() as i32 - 48) / 2;
+        // Each option takes taps over the whole row height, not only its 48 px pill.
+        for (cell, &action) in Self::seg_cells(options.len(), left, width, top).zip(actions) {
+            self.tappable(Rectangle::new(Point::new(cell.top_left.x, row.top_left.y), Size::new(cell.size.width, row.size.height)), action);
+        }
+    }
+
+    /// The control column of a settings row: left edge and width.
+    fn control_column() -> (i32, u32) {
+        let label_width = CONTENT_WIDTH * 2 / 5;
+        (LEFT + label_width as i32, CONTENT_WIDTH - label_width)
+    }
+
+    /// The cells of a button group of `n` options.
+    fn seg_cells(n: usize, left: i32, width: u32, top: i32) -> impl Iterator<Item = Rectangle> {
+        assert!(n <= 3, "more than 3 options: use a Value > row");
+        let column = width / 3;
+        let first = 3 - n as u32;
+        (0..n as u32).map(move |i| Rectangle::new(Point::new(left + ((first + i) * column) as i32, top), Size::new(column, 48)))
+    }
+
     /// Button group: up to 3 options in 3 even columns, right-aligned (`seg`).
     fn seg(&mut self, options: &[&str], on: usize, left: i32, width: u32, top: i32) {
-        assert!(options.len() <= 3, "more than 3 options: use a Value > row");
-        let column = width / 3;
-        let first = 3 - options.len() as u32;
-        for (i, option) in options.iter().enumerate() {
-            let x = left + ((first + i as u32) * column) as i32;
-            let cell = Rectangle::new(Point::new(x, top), Size::new(column, 48));
+        for ((i, option), cell) in options.iter().enumerate().zip(Self::seg_cells(options.len(), left, width, top)) {
+            let (x, column) = (cell.top_left.x, cell.size.width);
             let (fill, ink, font) = if i == on { (INK, PAPER, &text::BOLD_22) } else { (PAPER, INK, &text::REGULAR_22) };
             self.paint(|t| t.fill_solid(&cell, fill));
             self.text(font, option, Point::new(x, top + (48 - font.line_height()) / 2), column, Align::Center, ink);

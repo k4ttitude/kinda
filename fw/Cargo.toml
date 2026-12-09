@@ -36,3 +36,6 @@ opt-level = "s"
 debug = true
 lto = "fat"
 codegen-units = 1
+
+# Its own workspace, also when the repo sits inside another checkout (a git worktree).
+[workspace]

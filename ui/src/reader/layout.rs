@@ -35,6 +35,52 @@ pub struct Settings {
     pub margins: Margins,
 }
 
+/// Line heights the typography panel offers, in percent of the size: below
+/// 1.2, stacked Vietnamese marks reach the line above.
+pub const LINE_HEIGHTS: core::ops::RangeInclusive<u32> = 120..=200;
+
+/// Paragraph spacing the typography panel offers, in 1/16 line: up to
+/// 1.5 lines.
+pub const PARAGRAPH_SPACES: core::ops::RangeInclusive<u16> = 0..=24;
+
+/// First-line indents the typography panel offers, in tenths of an em (it
+/// steps by 0.2 em); `Settings::indent` keeps 1/16 em.
+pub const INDENT_TENTHS: core::ops::RangeInclusive<i16> = 0..=30;
+
+/// Tenths of an em, rounded, from 1/16 em. `sixteenths(tenths(x))` gives
+/// back any value `sixteenths` made: the rounding error stays under half.
+pub const fn tenths(sixteenths: i16) -> i16 {
+    (sixteenths * 10 + 8).div_euclid(16)
+}
+
+/// 1/16 em, rounded, from tenths of an em.
+pub const fn sixteenths(tenths: i16) -> i16 {
+    (tenths * 16 + 5).div_euclid(10)
+}
+
+/// One edge of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Side {
+    pub const ALL: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
+
+    /// The margins the typography panel offers on this side, in px. The
+    /// status bar sits in the top and bottom margins (its text spans about
+    /// 12 to 42 px from the edge), so those stop at 48.
+    pub const fn range(self) -> core::ops::RangeInclusive<u32> {
+        match self {
+            Side::Top | Side::Bottom => 48..=160,
+            Side::Left | Side::Right => 8..=120,
+        }
+    }
+}
+
 /// Page margins in px, from the screen's edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Margins {
@@ -42,6 +88,28 @@ pub struct Margins {
     pub bottom: u32,
     pub left: u32,
     pub right: u32,
+}
+
+impl Margins {
+    pub fn get(&self, side: Side) -> u32 {
+        match side {
+            Side::Top => self.top,
+            Side::Bottom => self.bottom,
+            Side::Left => self.left,
+            Side::Right => self.right,
+        }
+    }
+
+    /// Sets `side` to `px`, clamped to its range.
+    pub fn set(&mut self, side: Side, px: u32) {
+        let px = px.clamp(*side.range().start(), *side.range().end());
+        match side {
+            Side::Top => self.top = px,
+            Side::Bottom => self.bottom = px,
+            Side::Left => self.left = px,
+            Side::Right => self.right = px,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -439,6 +507,16 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn indent_tenths_round_trip() {
+        for t in INDENT_TENTHS {
+            assert_eq!(tenths(sixteenths(t)), t, "{t}");
+        }
+        assert_eq!(tenths(Settings::default().indent), 14, "the design's 1.4 em");
+        assert_eq!(sixteenths(14), 22);
+    }
+
     use alloc::{format, string::String};
 
     use super::*;

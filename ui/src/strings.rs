@@ -52,6 +52,18 @@ pub const ALIGNMENT: &str = "Alignment";
 pub const ALIGNMENTS: [&str; 2] = ["Left", "Justified"];
 pub const TEXT_DARKNESS: &str = "Text darkness";
 pub const HYPHENATION: &str = "Hyphenation";
+pub const TEXT_WEIGHT: &str = "Text weight";
+pub const TEXT: &str = "Text";
+pub const LAYOUT: &str = "Layout";
+pub const FEATURES: &str = "Features";
+/// The fonts a book embeds, used instead of the reader font when on.
+pub const BOOK_FONTS: &str = "Book fonts";
+pub const FOCUS_READING: &str = "Focus reading";
+pub const HINTING: &str = "Hinting";
+pub const HINTINGS: [&str; 3] = ["Off", "Light", "Full"];
+pub const PERCENT_SIGN: &str = "%";
+pub const DARKNESS_NOTE: &str = "Darkens the gray edges of letters.";
+pub const WEIGHT_NOTE: &str = "Thinner or thicker, from -1 to +2 px.";
 pub const PARAGRAPH_SPACING: &str = "Paragraph spacing";
 pub const FIRST_LINE_INDENT: &str = "First-line indent";
 pub const TOP_MARGIN: &str = "Top margin";
@@ -60,9 +72,20 @@ pub const LEFT_MARGIN: &str = "Left margin";
 pub const RIGHT_MARGIN: &str = "Right margin";
 pub const PX: &str = "px";
 pub const EM: &str = "em";
-/// The typography preview, with soft hyphens where the mockup has them.
-pub const PREVIEW_TEXT: &str = "It is a truth universally ac\u{AD}knowl\u{AD}edged, that a single man in pos\u{AD}ses\u{AD}sion of a good fortune, must be in want of a wife. Tiếng Việt có dấu: ệ, ẫ, ở, ựa.";
+/// The typography preview, with soft hyphens where the mockup has them, in
+/// two paragraphs so the indent and paragraph spacing show: the one-line
+/// Vietnamese one first, so the second starts within the preview box.
+pub const PREVIEW_PARAGRAPHS: [&str; 2] = [
+    "Tiếng Việt có dấu: ệ, ẫ, ở, ựa.",
+    "It is a truth universally ac\u{AD}knowl\u{AD}edged, that a single man in pos\u{AD}ses\u{AD}sion of a good fortune, must be in want of a wife.",
+];
 pub const SIZE_NOTE: &str = "From 24 to 64 px. Changes apply as you go.";
+pub const LINE_SPACING_NOTE: &str = "From 1.2 to 2 times the size.";
+pub const END_MARGIN_NOTE: &str = "From 48 to 160 px. The status bar sits here.";
+pub const SIDE_MARGIN_NOTE: &str = "From 8 to 120 px.";
+pub const PARAGRAPH_SPACING_NOTE: &str = "Space between paragraphs, up to 1.5 lines.";
+pub const LINES: &str = "lines";
+pub const INDENT_NOTE: &str = "From 0 to 3 em, for paragraphs after the first.";
 pub const STYLES: &str = "styles";
 pub const BUILT_IN: &str = "Built in";
 pub const FONT_FAILED: &str = "This font didn't load. The file may be damaged, too large, or not a TTF or OTF font.";
