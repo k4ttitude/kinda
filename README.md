@@ -1,20 +1,82 @@
 # Kinda
 
-Kinda is e-reader firmware for the Metalio E-Ink 4 Plus (ESP32-S31, 4.7" 1216×684 e-paper), written in Rust. It reads EPUB and TXT books from the SD card. It also runs on a desktop as an SDL2 simulator, so you can work on the UI without the device.
+Kinda is open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 
-## Repo layout
+The goal is a great reading experience, with high-quality text rendering, responsive page turns and a minimal interface.
+
+[Download](../../releases) • [Install](#install) • [Simulator](#run-the-simulator) • [For developers](#for-developers)
+
+> Kinda is in early development. It reads books today, and the roadmap below lists the settings and features still in progress.
+
+## Main features
+
+- **Reading.** Kinda opens EPUB 2/3 and TXT books. It has a table of contents, goes to a chapter or a percent, and saves progress per book.
+- **Text rendering.** Kinda anti-aliases text through the panel's gray waveforms, with adjustable darkness, weight and hinting.
+- **Layout options.** Settings cover the font, size (24 to 64 px), line spacing, left or justified alignment, paragraph spacing, first-line indent, and each of the four margins.
+- **Custom fonts.** Any TTF or OTF font copied to `/.kinda/fonts/` on the SD card is available for reading. Text shaping handles Vietnamese and other accented scripts.
+- **Library.** The library lists every book on the SD card as a list or a cover grid, with book details.
+- **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
+- **Input.** Kinda responds to tap, long-press and swipe, and to every hardware key: page keys, volume keys, HOME and power.
+- **Frontlight.** The warm and cool light are adjustable on the device.
+- **Data on the SD card.** Kinda stores settings and reading progress in `/.kinda/`, so reflashing the firmware keeps them.
+
+## Performance
+
+A page turn takes about 0.9 s on the device today. Laying out and drawing the page takes about 0.3 s, and the panel update takes 0.6 s. A glyph cache, still in progress, removes most of the drawing time. It should bring a page turn to about 0.65 s, an estimate that is not yet measured.
+
+## Roadmap
+
+- Display, controls and About settings
+- Hyphenation, the fonts embedded in EPUB files, and focus reading
+- A configurable status bar
+- Ruled Lines, which draws faint guide lines under the text
+- Reading statistics: time read, pages and streaks
+- Wi-Fi: font downloads, book upload from a browser, and network time
+
+## Install
+
+Requirements: a USB-C cable and [espflash](https://github.com/esp-rs/espflash/releases) 4.7 or newer. On Linux, the serial port needs write access, as [Flash the device](#flash-the-device) explains.
+
+1. Download `kinda-fw-<version>.bin` and its `.sha256` file from the [Releases](../../releases) page.
+2. Check the download:
+
+   ```bash
+   shasum -a 256 -c kinda-fw-<version>.bin.sha256
+   ```
+
+3. Connect the device over USB and write the image:
+
+   ```bash
+   espflash write-bin --chip esp32s31 0x0 kinda-fw-<version>.bin
+   ```
+
+4. espflash restarts the device when it finishes, and Kinda starts.
+
+Books can go anywhere on the SD card, formatted as FAT32. Kinda skips folders whose names start with a dot.
+
+## Desktop simulator
+
+Kinda also runs in a desktop window on Linux and macOS, for trying it without the device. See [Run the simulator](#run-the-simulator).
+
+---
+
+## For developers
+
+Kinda is written in Rust. The same UI code runs on the device and in the desktop simulator.
+
+### Repo layout
 
 | Folder | Crate | What it is |
 |---|---|---|
-| `ui/` | `kinda-ui` | The user interface: screens, reader, fonts, layout. Shared by the firmware and the simulator. |
-| `sim/` | `kinda-sim` | Desktop simulator: runs `kinda-ui` in an SDL2 window. |
-| `panel/` | `kinda-panel` | Panel images and waveform frames, without hardware, so the host can test them. |
-| `fw/` | `kinda-fw` | The firmware. Its own workspace for the `riscv32imafc-unknown-none-elf` target, pinned to esp-hal commit `4eafe04`. |
+| `ui/` | `kinda-ui` | The user interface: screens, reader, fonts, layout. The firmware and the simulator share it. |
+| `sim/` | `kinda-sim` | Desktop simulator. It runs `kinda-ui` in an SDL2 window. |
+| `panel/` | `kinda-panel` | Panel images and waveform frames, built without hardware so the host can test them. |
+| `fw/` | `kinda-fw` | The firmware. It is its own workspace for the `riscv32imafc-unknown-none-elf` target, pinned to esp-hal commit `4eafe04`. |
 | `design/` | | HTML mockups of every screen. |
 
-The root workspace holds `ui`, `sim` and `panel`. `fw/` is excluded from it and builds on its own.
+The root workspace holds `ui`, `sim` and `panel`. It leaves out `fw/`, which builds on its own.
 
-## Toolchain setup
+### Toolchain setup
 
 `rust-toolchain.toml` pins Rust 1.100.1 with clippy, rustfmt and the `riscv32imafc-unknown-none-elf` target. With rustup installed, the first `cargo` command in the repo installs all of it. To install it up front:
 
@@ -22,9 +84,9 @@ The root workspace holds `ui`, `sim` and `panel`. `fw/` is excluded from it and 
 rustup toolchain install
 ```
 
-The simulator needs SDL2, found through pkg-config.
+The simulator needs SDL2 and finds it through pkg-config.
 
-On Arch Linux (`sdl2-compat` provides SDL2):
+On Arch Linux, `sdl2-compat` provides SDL2:
 
 ```bash
 sudo pacman -S sdl2-compat pkgconf
@@ -36,13 +98,13 @@ On macOS:
 brew install sdl2 pkgconf
 ```
 
-Flashing needs espflash 4.7 or newer. Building it needs the libudev headers, which systemd provides on Arch and `libudev-dev` provides on Debian and Ubuntu:
+Flashing needs espflash 4.7 or newer. Building espflash needs the libudev headers, which systemd provides on Arch and `libudev-dev` provides on Debian and Ubuntu:
 
 ```bash
 cargo install espflash --locked
 ```
 
-## Run the simulator
+### Run the simulator
 
 At the repo root:
 
@@ -58,7 +120,7 @@ The SD card is a folder, `~/.local/share/kinda-sim/sd` by default. Put `.epub` a
 
 Keys:
 
-| Key | Does |
+| Key | Action |
 |---|---|
 | Left, Right | PREV, NEXT page keys |
 | H | HOME |
@@ -66,13 +128,13 @@ Keys:
 | P | Power |
 | Enter | BOOT |
 | Mouse | Click to tap, hold to long-press, drag to swipe |
-| D | Panel preview: shows the image as the panel draws it (grays dithered) |
-| Z | Switch between real size and one pixel per screen pixel (only when the monitor DPI is known) |
+| D | Panel preview, which shows the image as the panel draws it, with grays dithered |
+| Z | Switch between real size and one pixel per screen pixel, only when the monitor DPI is known |
 | B | Battery level: 82, 20, 5, 2% |
 | C | USB in or out |
-| Esc | Quit (the device goes to sleep) |
+| Esc | Quit, and the device goes to sleep |
 
-## Test and lint
+### Test and lint
 
 At the repo root:
 
@@ -92,17 +154,17 @@ cd fw && cargo clippy --release
 
 Both clippy runs must finish with no warnings.
 
-## Build the firmware
+### Build the firmware
 
 ```bash
 cd fw && cargo build --release
 ```
 
-The ELF lands in `fw/target/riscv32imafc-unknown-none-elf/release/kinda-fw`.
+Cargo writes the ELF to `fw/target/riscv32imafc-unknown-none-elf/release/kinda-fw`.
 
-## Flash the device
+### Flash the device
 
-Connect the device over USB. On Linux the port is `/dev/ttyACM0`, and your user needs read and write access to it after each plug-in:
+Connect the device over USB. On Linux the port is `/dev/ttyACM0`, and the user account needs read and write access to it after each plug-in:
 
 ```bash
 sudo setfacl -m u:$USER:rw /dev/ttyACM0
@@ -116,7 +178,7 @@ A running `espflash monitor` holds the port and makes flashing fail, so stop it 
 pkill -f "espflash monitor"
 ```
 
-Then flash from `fw/` with the flash settings in `fw/.cargo/config.toml` (80 MHz, QIO), and watch the log:
+Then flash from `fw/` with the 80 MHz QIO flash settings from `fw/.cargo/config.toml`, and watch the log:
 
 ```bash
 espflash flash --chip esp32s31 --flash-freq 80mhz --flash-mode qio --port /dev/ttyACM0 target/riscv32imafc-unknown-none-elf/release/kinda-fw
@@ -126,22 +188,10 @@ espflash flash --chip esp32s31 --flash-freq 80mhz --flash-mode qio --port /dev/t
 espflash monitor --chip esp32s31 --port /dev/ttyACM0
 ```
 
-### Flash a release image
-
-Each tagged release on GitHub has `kinda-fw-<tag>.bin`, one image that starts at address 0x0 (bootloader, partition table and app), and its `.sha256` checksum. Check the file, then write it:
-
-```bash
-shasum -a 256 -c kinda-fw-<tag>.bin.sha256
-```
-
-```bash
-espflash write-bin --chip esp32s31 --port /dev/ttyACM0 0x0 kinda-fw-<tag>.bin
-```
-
-## Releases
+### Releases
 
 Pushing a tag runs `.github/workflows/release.yml`. It runs the tests and both clippy commands with warnings as errors, builds the firmware, and publishes a GitHub Release with the image and its checksum.
 
 ## License
 
-MIT, see `LICENSE`. Third-party fonts, code and data are listed in `THIRD_PARTY`.
+MIT. See `LICENSE`. Third-party fonts, code and data are listed in `THIRD_PARTY`.
