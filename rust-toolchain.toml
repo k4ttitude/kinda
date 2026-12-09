@@ -1,0 +1,6 @@
+# One toolchain for local builds and CI. The firmware in fw/ uses the same one.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["riscv32imafc-unknown-none-elf"]
+profile = "minimal"

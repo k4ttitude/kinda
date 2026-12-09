@@ -4,6 +4,7 @@ description = "Desktop emulator: runs kinda-ui in an SDL2 window, keyboard for k
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 kinda-ui = { path = "../ui" }

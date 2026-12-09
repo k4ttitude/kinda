@@ -1,0 +1,91 @@
+Third-party material in Kinda
+=============================
+
+Kinda is MIT (see LICENSE). It contains, or was written from, the material
+below. Rust crate dependencies keep their own licenses; `cargo license` lists
+them (all MIT, Apache-2.0, BSD, ISC, Zlib, 0BSD or Unicode-3.0 as of 2026-12-09).
+
+
+Fonts (SIL Open Font License 1.1)
+---------------------------------
+
+ui/fonts/Inter-*.ttf
+  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  License: ui/fonts/Inter-LICENSE.txt
+
+ui/fonts/Literata-*.ttf
+  Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
+  License: ui/fonts/Literata-LICENSE.txt
+
+
+Code ported from MIT projects
+-----------------------------
+
+freeink-sdk (https://github.com/Free-Ink/freeink-sdk)
+  Copyright (c) 2026 FreeInk
+  License: MIT (text below)
+  Used in:
+  - fw/src/board.rs: board glue, from `MetalioEInk4PlusBoard.h`
+  - fw/src/gauge.rs: fuel gauge and charger registers, from `BatteryMonitor.cpp`
+  - ui/src/light.rs: frontlight curve, warm/cool mix and `GAMMA_TABLE`, from
+    `FrontlightManager.cpp`, and its test values from `test_metalioplus.cpp`
+
+CrossPoint Reader
+  Copyright (c) 2025 CrossPoint Reader organization
+  License: MIT (text below)
+  Used in:
+  - fw/src/main.rs, panel/src/waveform.rs: the trimmed GC16 page-turn drive
+  - panel/src/image.rs: the measured gray levels (`kInkLevel`)
+
+Metalio E-Ink 4 Plus vendor firmware
+(https://github.com/CloudZao/Metalio-E-INK4-Plus, commit 2742932)
+  Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.
+  Copyright (c) 2025 Project Contributors
+  License: MIT (text below)
+  Used in:
+  - fw/src/tps.rs: TPS65185 power-up order, from `epd_board_adapter.c`
+  - fw/src/board.rs: pin assignments, from `config.h`
+
+
+Panel timing and waveform data
+------------------------------
+
+These two files hold numbers, not code, taken from EPDiy-derived sources. EPDiy
+(https://github.com/vroland/epdiy) is LGPL-3.0. Kinda treats the timing values
+and waveform tables as data and licenses its own code in these files as MIT.
+
+fw/src/epd.rs
+  Panel timing (clock counts, porches, CKV pulse, SPV order, two LCD_CAM bits,
+  clear cycles) read from the vendor's port of EPDiy
+  `output_lcd/lcd_driver.c` (vendor firmware above, commit 2742932). The Rust
+  driver is new code on esp-hal.
+
+panel/src/waveform.rs
+  The vendor's E0470A14-AF waveform tables ("EPD Waveform Engineering Studio
+  V2", 25 °C), as adjusted by `my_waveform.c` in Free-Ink's EPDiy fork
+  (https://github.com/Free-Ink/epdiy, commit e8f9502, part of freeink-sdk).
+  Kinda read them through the crosspoint-reader-metalio4p fork at commit
+  899f10e7, which carries freeink-sdk and this EPDiy fork as submodules. The
+  vendor's repository is MIT; Free-Ink's EPDiy fork is LGPL-3.0.
+
+
+MIT License text (for the MIT sources above)
+--------------------------------------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

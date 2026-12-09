@@ -1,0 +1,70 @@
+# On every pushed tag: test and lint, then build the firmware and publish a
+# GitHub Release with a flashable image and its SHA-256 checksum.
+# The toolchain comes from rust-toolchain.toml, so CI and local builds match.
+# No rust-cache: GitHub scopes caches to the ref, and a new tag never sees an
+# older tag's cache, so every run builds from scratch.
+name: release
+
+on:
+  push:
+    tags: ['*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ESPFLASH_VERSION: 4.7.0
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # kinda-sim links SDL2 through pkg-config.
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev pkg-config
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --workspace
+      - name: Clippy (host crates)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (firmware)
+        working-directory: fw
+        run: cargo clippy --release -- -D warnings
+
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # espflash links libudev for its serial port support.
+      - name: Install libudev
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Install espflash
+        run: cargo install espflash@${ESPFLASH_VERSION} --locked
+      - name: Build the firmware
+        working-directory: fw
+        run: cargo build --release
+      # One image from address 0x0: bootloader, partition table and app. The
+      # flash settings match the runner in fw/.cargo/config.toml; the board has
+      # 16 MB of flash (vault note "Metalio E-Ink 4 Plus hardware").
+      - name: Make the flashable image
+        run: |
+          name="kinda-fw-${GITHUB_REF_NAME//\//-}.bin"
+          espflash save-image --chip esp32s31 --merge --skip-padding \
+            --flash-freq 80mhz --flash-mode qio --flash-size 16mb \
+            fw/target/riscv32imafc-unknown-none-elf/release/kinda-fw "$name"
+          sha256sum "$name" > "$name.sha256"
+          echo "IMAGE=$name" >> "$GITHUB_ENV"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$IMAGE" "$IMAGE.sha256" \
+            --title "Kinda $GITHUB_REF_NAME" --generate-notes --verify-tag

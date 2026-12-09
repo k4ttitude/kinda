@@ -4,6 +4,7 @@ description = "The Metalio E-Ink 4 Plus panel's image and waveform frames, witho
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true

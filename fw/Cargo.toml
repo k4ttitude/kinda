@@ -3,6 +3,7 @@ name = "kinda-fw"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 
 # All esp-rs crates come from one esp-hal `main` commit: the S31 drivers we need
 # (LCD_CAM, RMT, SDMMC, PSRAM) are not in a release yet. Bump all of them together.
