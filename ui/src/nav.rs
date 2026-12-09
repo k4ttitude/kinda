@@ -2736,15 +2736,16 @@ mod tests {
 
     #[test]
     fn a_late_settings_read_keeps_what_was_changed_since() {
-        // device.json can't be read at start (too big to load here).
-        let huge = alloc::vec![b' '; usize::try_from(crate::storage::MAX_READ).unwrap() + 1];
-        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/device.json", &huge)]));
+        // device.json can't be read at start (a flaky card).
+        let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
         ui.set_power(Power { sleep_after_min: 30, ..Power::default() });
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
         ui.act(Action::Open(Screen::RefreshEvery));
         ui.act(Action::SetRefreshEvery(15));
+        assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
         // Now it reads: its light stays, the power and refresh just picked win.
+        ui.storage.1.clear();
         let mut card = Device { display: Display { refresh_every: 3 }, ..Device::default() };
         card.light.on = !card.light.on;
         card.save(&mut ui.storage).unwrap();

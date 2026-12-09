@@ -2,7 +2,8 @@
 //! power and the lock screen, and the display. Kept apart from `state.json`, which
 //! the reader writes on every book change.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     cover::Fit,
@@ -12,15 +13,44 @@ use crate::{
 
 const PATH: &str = "/.kinda/device.json";
 
+/// Each group parses on its own (`lenient`): a bad value in one group gives
+/// that group's defaults and keeps the others, so the next save doesn't
+/// write defaults over settings that were fine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Device {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub light: Light,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub power: Power,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub display: Display,
 }
+
+/// A group as any JSON value, then as `T`, field by field: each field from
+/// the file that fits replaces `T`'s default, and one that doesn't (a bad
+/// type, a variant from newer firmware) keeps its default without losing its
+/// neighbours. Unknown keys are skipped. Only JSON that doesn't parse at all
+/// is an error. Errors are dropped on purpose: a bad value means its default.
+fn lenient<'de, D: Deserializer<'de>, T: Serialize + DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let Value::Object(file) = Value::deserialize(d)? else { return Ok(T::default()) };
+    let Ok(mut merged @ Value::Object(_)) = serde_json::to_value(T::default()) else { return Ok(T::default()) };
+    // Each trial reads the tree in place (`&Value` is a deserializer), so
+    // nothing is copied; the file is capped at `MAX_FILE_BYTES`.
+    for (key, value) in file {
+        let Some(slot) = merged.get_mut(&key) else { continue };
+        let old = core::mem::replace(slot, value);
+        if T::deserialize(&merged).is_err()
+            && let Some(slot) = merged.get_mut(&key)
+        {
+            *slot = old;
+        }
+    }
+    Ok(T::deserialize(&merged).unwrap_or_default())
+}
+
+/// The file Kinda writes is about 150 bytes; anything far bigger is damaged,
+/// and reading it as a JSON tree could use up the heap at every boot.
+const MAX_FILE_BYTES: u64 = 4096;
 
 /// Display settings (`13-settings-display.html`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +122,12 @@ impl Device {
     /// gives the defaults, but a card error is an error, so a flaky read
     /// can't lead to writing defaults over the real file.
     pub fn load(storage: &mut impl Storage) -> Result<Self, StorageError> {
+        match storage.size(PATH) {
+            Ok(size) if size > MAX_FILE_BYTES => return Ok(Self::default()),
+            Ok(_) => {}
+            Err(StorageError::NotFound) => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        }
         match storage.read(PATH) {
             Ok(data) => Ok(serde_json::from_slice::<Device>(&data).unwrap_or_default().clamped()),
             Err(StorageError::NotFound) => Ok(Self::default()),
@@ -139,6 +175,37 @@ mod tests {
             let mut storage = MemStorage::with(&[(PATH, odd)]);
             assert_eq!(Device::load(&mut storage).unwrap().display, Display::default());
         }
+    }
+
+    #[test]
+    fn a_bad_group_keeps_the_others() {
+        let light = r#""light":{"on":true,"brightness":70,"warmth":10}"#;
+        let power = r#""power":{"sleep_after_min":30,"lock":"Art","cover":"Fit"}"#;
+        let display = r#""display":{"refresh_every":15}"#;
+        let good = Device {
+            light: Light { on: true, brightness: 70, warmth: 10 },
+            power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
+            display: Display { refresh_every: 15 },
+        };
+        let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
+        let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
+        assert_eq!(load(&file(light, power, display)), good);
+        // A bad type in one group: that group's defaults, the rest kept.
+        assert_eq!(load(&file(light, power, r#""display":{"refresh_every":"x"}"#)), Device { display: Display::default(), ..good });
+        assert_eq!(load(&file(r#""light":{"on":"yes"}"#, power, display)), Device { light: Light::default(), ..good });
+        assert_eq!(load(&file(light, r#""power":[1,2]"#, display)), Device { power: Power::default(), ..good });
+        // One bad field keeps the rest of its group, and the group's own defaults.
+        let newer = r#""power":{"sleep_after_min":30,"lock":"Calendar","cover":"Fit"}"#;
+        assert_eq!(load(&file(light, newer, display)).power, Power { lock: LockSource::Book, ..good.power });
+        let bad_min = r#""power":{"sleep_after_min":"x","lock":"Art","cover":"Fit"}"#;
+        assert_eq!(load(&file(light, bad_min, display)).power, Power { sleep_after_min: 10, ..good.power });
+        assert_eq!(load(&file(r#""light":{"on":true,"brightness":[],"warmth":10}"#, power, display)).light, Light { brightness: 40, ..good.light });
+        // The whole file cut off: nothing parses, so all defaults.
+        assert_eq!(load(&file(light, power, display)[..40]), Device::default());
+        // Too big to be ours: all defaults, even with good groups in it, so it
+        // never reaches the JSON tree.
+        let pad = "0,".repeat(usize::try_from(MAX_FILE_BYTES).unwrap());
+        assert_eq!(load(&alloc::format!(r#"{{{light},"pad":[{pad}0]}}"#)), Device::default());
     }
 
     #[test]
