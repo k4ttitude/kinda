@@ -1,6 +1,7 @@
 //! The screens, each composed from `view` components the way `design/build.py`
 //! composes the mockups.
 
+mod display;
 mod home;
 mod library;
 mod menu;
@@ -18,8 +19,9 @@ pub use power::Lock;
 
 use crate::{
     cover::Image,
-    device::Power,
-    gfx::Icon,
+    device::{Display, Power},
+    gfx::{Icon, INK, text::{self, Align}},
+    light::Light,
     library::Library,
     nav::{Action, Screen, Stub},
     stats::Timestamp,
@@ -29,7 +31,7 @@ use crate::{
     ruled,
     storage::StorageError,
     strings as s,
-    view::{Frame, Row},
+    view::{CONTENT_WIDTH, Frame, LEFT, Row},
 };
 
 /// What screens show besides placeholders: the open book, the library and
@@ -55,6 +57,9 @@ pub struct Ctx<'a> {
     /// Whether the reader's page is drawn, or kept from the last frame.
     pub page: Page,
     pub power: Power,
+    pub display: Display,
+    /// The frontlight, for Display's row.
+    pub light: Light,
     /// What the lock screen shows, once worked out.
     pub lock: Option<&'a Lock>,
 }
@@ -161,6 +166,8 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Notice => notice(frame, ctx.notice_title, ctx.notice),
         Screen::Power => power::settings(frame, ctx.power),
         Screen::SleepAfter => power::sleep_after(frame, ctx.power),
+        Screen::Display => display::settings(frame, ctx.display, ctx.light),
+        Screen::RefreshEvery => display::refresh_every(frame, ctx.display),
         Screen::Lock => power::lock(frame, ctx.lock),
         Screen::Stub(stub) => self::stub(frame, stub),
     }
@@ -182,12 +189,25 @@ fn open(screen: Screen) -> Action {
     Action::Open(screen)
 }
 
+/// A note at the screen's foot (`note(..., foot=True)`), up to 4 lines.
+fn foot_note<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, note: &str) {
+    // The casts fit: at most 4 lines of 26 px text, and a 620 px column.
+    let p = &text::REGULAR_26;
+    let lines = p.wrap(note, CONTENT_WIDTH as i32, 4).count() as i32;
+    let area = frame.take_bottom((lines * p.line_height() + 32) as u32);
+    let mut y = area.top_left.y + 16;
+    for line in p.wrap(note, CONTENT_WIDTH as i32, 4) {
+        frame.text(p, line, Point::new(LEFT, y), CONTENT_WIDTH, Align::Left, INK);
+        y += p.line_height();
+    }
+}
+
 /// Settings home: one row per group (`13-settings.html`).
 fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     strip(frame, true);
     frame.header(s::SETTINGS, true);
     let groups = [
-        (s::DISPLAY, open(Screen::Stub(Stub::Display))),
+        (s::DISPLAY, open(Screen::Display)),
         (s::READER_DEFAULTS, open(Screen::ReaderDefaults)),
         (s::CONTROLS, open(Screen::Stub(Stub::Controls))),
         (s::POWER, open(Screen::Power)),
@@ -217,7 +237,6 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
         Stub::Stats => (s::READING_STATS, Icon::Stats, s::STUB_STATS),
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
-        Stub::Display => (s::DISPLAY, Icon::Sun, s::STUB_DISPLAY),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::Controls => (s::CONTROLS, Icon::Gear, s::STUB_CONTROLS),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),

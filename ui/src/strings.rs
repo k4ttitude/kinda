@@ -122,7 +122,6 @@ pub const READING_STATS: &str = "Reading stats";
 pub const STUB_STATS: &str = "Reading stats are exercise 3. The screen comes with M2.";
 pub const STUB_FILE_BROWSER: &str = "The file browser isn't designed yet.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer comes with M5, Wi-Fi.";
-pub const STUB_DISPLAY: &str = "Display settings come later in step 3.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Font and Size work now; the other typography settings come later.";
 pub const STUB_CONTROLS: &str = "Control settings come with M2.";
 pub const STUB_WIFI: &str = "Wi-Fi comes with M5.";
@@ -155,6 +154,15 @@ pub const LOCK_SOURCES: [&str; 3] = ["Book", "Image", "Art"];
 pub const BOOK_COVER: &str = "Book cover";
 pub const COVER_FITS: [&str; 2] = ["Crop", "Fit"];
 pub const LOCK_NOTE: &str = "If the book is finished or has no cover, Kinda shows a random image from /.kinda/sleep/, then the built-in art.";
+
+// Display settings (M5).
+/// The design says "Full refresh every", which the 40% label column cuts.
+pub const FULL_REFRESH: &str = "Full refresh";
+pub const EVERY_PAGE: &str = "Every page";
+pub const EVERY: &str = "Every";
+pub const PAGES: &str = "pages";
+pub const OFF: &str = "Off";
+pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
 // Library and book details (M4 round 4).
 pub const ALL_FOLDERS: &str = "All folders";

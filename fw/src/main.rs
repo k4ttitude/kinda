@@ -63,9 +63,6 @@ const _: () = assert!(
     "the panel image must match the UI's screen size"
 );
 
-/// Every this many screen changes, the full GC16 instead of the trimmed one,
-/// to clear what the trimmed one leaves.
-const GC16_EVERY: u32 = 6;
 /// Holding POWER this long cuts power without waiting for the UI loop to
 /// save (it asks at 2 s).
 const FORCE_OFF: Duration = Duration::from_secs(6);
@@ -410,6 +407,16 @@ enum Drive {
 }
 
 impl Drive {
+    /// Screen changes since the last full GC16 after this drive, from
+    /// `before`. Only a screen change drives `Fast`; taps don't count.
+    fn since_full(self, before: u32) -> u32 {
+        match self {
+            Drive::Full | Drive::Gc16 => 0,
+            Drive::Fast => before.saturating_add(1),
+            Drive::Tap => before,
+        }
+    }
+
     fn waveform(self) -> (&'static [waveform::Phase], Skip) {
         match self {
             // The panel is white after the clear: no need to flash white again.
@@ -717,7 +724,8 @@ async fn ui_loop<S: Storage>(
     let mut light = ui.light();
     // The first update clears the panel; later ones follow the UI's refresh.
     let mut first = true;
-    let mut screens = 0u32;
+    // Screen changes (the `Fast` drive) since the last full GC16 (see `Display::full_due`).
+    let mut since_full = 0u32;
     loop {
         // POWER pressed, or the sleep time passed: go the power-off way.
         if ui.wants_sleep() && !power.signaled() {
@@ -743,7 +751,7 @@ async fn ui_loop<S: Storage>(
             let update = match (refresh, changed) {
                 _ if first => Some((Drive::Full, all)),
                 (_, None) => None,
-                (Refresh::Screen, Some(_)) if (screens + 1).is_multiple_of(GC16_EVERY) => Some((Drive::Gc16, all)),
+                (Refresh::Screen, Some(_)) if ui.display().full_due(since_full) => Some((Drive::Gc16, all)),
                 (Refresh::Screen, Some(_)) => Some((Drive::Fast, all)),
                 (Refresh::Partial, Some(rows)) => {
                     // Only taps look for the changed chunks: a page turn would read the whole page again.
@@ -755,9 +763,7 @@ async fn ui_loop<S: Storage>(
                 && screen.update(panel, board, updating, drive, rows, chunks).await
             {
                 first = false;
-                if refresh == Refresh::Screen {
-                    screens += 1;
-                }
+                since_full = drive.since_full(since_full);
             }
             ui.persist();
         }

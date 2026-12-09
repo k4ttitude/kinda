@@ -385,11 +385,15 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}", path.display(), ui.overlay());
     }
-    // Power settings, then the lock screen for the book last read, then the
+    // Display settings, the refresh picker, the pull-down from Display (after
+    // picking every 10 pages); power settings, then the lock screen for the book last read, then the
     // lock screen with the art (Power: Lock screen shows Art).
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let n = n + 3;
-    let lock_steps: [(&str, &[Event]); 3] = [
+    let lock_steps: [(&str, &[Event]); 6] = [
+        ("display", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 60)]),
+        ("refresh-every", &[tap(300, 146 + 48)]),
+        ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 96 + 48)]),
         ("power", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 3 * 120 + 60)]),
         ("lock-book", &[]),
         ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
@@ -408,7 +412,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
     }
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
-    let n = n + 3;
+    let n = n + 6;
     let filters_y = 2 + 48 + 96 + 48;
     let library_steps: [(&str, &[Event], bool); 6] = [
         ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)], true),

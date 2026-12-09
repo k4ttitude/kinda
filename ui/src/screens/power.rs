@@ -8,7 +8,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{open, strip};
+use super::{foot_note, open, strip};
 use crate::{
     SCREEN_SIZE,
     cover::{Fit, Image},
@@ -16,7 +16,7 @@ use crate::{
     gfx::{self, INK, PAPER, TINT, text::{self, Align, Buf}},
     nav::{Action, Screen},
     strings as s,
-    view::{CONTENT_WIDTH, Frame, LEFT, RADIUS, Row},
+    view::{Frame, RADIUS, Row},
 };
 
 /// What the lock screen shows, worked out when Kinda goes to sleep.
@@ -151,15 +151,7 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, power: P
         Fit::Fit => 1,
     };
     frame.choice(s::BOOK_COVER, &s::COVER_FITS, fit_on, &[Action::SetCoverFit(Fit::Crop), Action::SetCoverFit(Fit::Fit)], false);
-    // The note at the foot (`note(..., foot=True)`).
-    let p = &text::REGULAR_26;
-    let lines = p.wrap(s::LOCK_NOTE, CONTENT_WIDTH as i32, 4).count() as i32;
-    let area = frame.take_bottom((lines * p.line_height() + 32) as u32);
-    let mut y = area.top_left.y + 16;
-    for line in p.wrap(s::LOCK_NOTE, CONTENT_WIDTH as i32, 4) {
-        frame.text(p, line, Point::new(LEFT, y), CONTENT_WIDTH, Align::Left, INK);
-        y += p.line_height();
-    }
+    foot_note(frame, s::LOCK_NOTE);
 }
 
 /// The choices of "Sleep after", one checked.

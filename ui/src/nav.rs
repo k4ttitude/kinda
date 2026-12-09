@@ -24,7 +24,7 @@ use crate::{
     device::Device,
     light::{self, Light},
     cover::{self, Fit},
-    device::{LockSource, Power},
+    device::{Display, LockSource, Power},
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
@@ -79,6 +79,10 @@ pub enum Screen {
     Power,
     /// Pick how long Kinda waits before sleeping.
     SleepAfter,
+    /// Display settings (`13-settings-display.html`).
+    Display,
+    /// Pick how often a full refresh comes.
+    RefreshEvery,
     /// The lock screen, drawn before power-off (`01-lock-*.html`).
     Lock,
     /// A screen that a later milestone builds.
@@ -126,7 +130,6 @@ pub enum Stub {
     Stats,
     FileBrowser,
     FileTransfer,
-    Display,
     /// A typography setting other than font and size.
     TypographyOption,
     Controls,
@@ -143,14 +146,14 @@ impl Screen {
         match self {
             Screen::Home { .. } | Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::Home { page } | Screen::StatusBar { page } | Screen::Typography { page } => page,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -159,7 +162,7 @@ impl Screen {
             Screen::Home { .. } => Screen::Home { page },
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -219,6 +222,10 @@ pub enum Action {
     SetCoverFit(Fit),
     /// Sleep after this many minutes without input (0 never), then back.
     SetSleepAfter(u16),
+    /// A full refresh every this many screen changes, then back.
+    SetRefreshEvery(u8),
+    /// Display settings: open the frontlight pull-down.
+    PullDown,
     /// Close the overlay (the low battery dialog's OK, a tap below the
     /// pull-down).
     CloseOverlay,
@@ -401,7 +408,7 @@ pub struct Ui<S: Storage> {
     /// The battery and whether its warning showed.
     power: power::Monitor,
     overlay: Option<Overlay>,
-    /// Frontlight (and later power) settings, `/.kinda/device.json`.
+    /// Frontlight, power and display settings, `/.kinda/device.json`.
     device: Device,
     /// Which groups of `device` changed since it was saved.
     device_unsaved: DeviceChanges,
@@ -435,6 +442,7 @@ pub struct Ui<S: Storage> {
 struct DeviceChanges {
     light: bool,
     power: bool,
+    display: bool,
 }
 
 
@@ -469,7 +477,7 @@ impl<S: Storage> Ui<S> {
             power: power::Monitor::default(),
             overlay: None,
             device: Device::default(),
-            device_unsaved: DeviceChanges { light: false, power: false },
+            device_unsaved: DeviceChanges { light: false, power: false, display: false },
             device_loaded: false,
             overlay_only: false,
             page_kept: false,
@@ -782,6 +790,11 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// How often the firmware gives a screen change the full GC16.
+    pub fn display(&self) -> Display {
+        self.device.display
+    }
+
     /// The frontlight as set; the firmware applies it when it changes.
     pub fn light(&self) -> Light {
         self.device.light
@@ -804,7 +817,7 @@ impl<S: Storage> Ui<S> {
     /// read at start and still can't: then the file on the card is kept.
     fn save_device(&mut self) {
         let changed = self.device_unsaved;
-        if !changed.light && !changed.power {
+        if !changed.light && !changed.power && !changed.display {
             return;
         }
         if !self.device_loaded {
@@ -817,6 +830,9 @@ impl<S: Storage> Ui<S> {
                     if changed.power {
                         loaded.power = self.device.power;
                     }
+                    if changed.display {
+                        loaded.display = self.device.display;
+                    }
                     self.device = loaded;
                     self.device_loaded = true;
                 }
@@ -825,7 +841,7 @@ impl<S: Storage> Ui<S> {
         }
         // A failed write tries again at the next change.
         if self.device.save(&mut self.storage).is_ok() {
-            self.device_unsaved = DeviceChanges { light: false, power: false };
+            self.device_unsaved = DeviceChanges { light: false, power: false, display: false };
         }
     }
 
@@ -929,6 +945,8 @@ impl<S: Storage> Ui<S> {
             families: &self.families,
             page: Page::Draw,
             power: self.device.power,
+            display: self.device.display,
+            light: self.device.light,
             lock: self.lock.as_ref(),
         }
     }
@@ -1030,7 +1048,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1042,6 +1060,15 @@ impl<S: Storage> Ui<S> {
                 self.set_power(Power { sleep_after_min, ..self.device.power });
                 self.act(Action::Back);
             }
+            Action::SetRefreshEvery(refresh_every) => {
+                if refresh_every != self.device.display.refresh_every {
+                    self.device.display = Display { refresh_every };
+                    self.device_unsaved.display = true;
+                    self.save_device();
+                }
+                self.act(Action::Back);
+            }
+            Action::PullDown => self.show(Overlay::Frontlight, None),
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
             Action::LightStep { warmth, delta } => {
@@ -1293,7 +1320,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1311,7 +1338,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let screen = match screen {
             Screen::Typography { .. } | Screen::Step(_) => {
@@ -1326,7 +1353,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1392,7 +1419,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1468,7 +1495,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -2674,18 +2701,57 @@ mod tests {
     }
 
     #[test]
+    fn the_refresh_interval_saves_and_comes_back_at_start() {
+        let mut ui = new();
+        assert_eq!(ui.display(), Display::default());
+        ui.act(Action::Open(Screen::Settings));
+        ui.act(Action::Open(Screen::Display));
+        ui.act(Action::Open(Screen::RefreshEvery));
+        ui.act(Action::SetRefreshEvery(15));
+        assert_eq!(ui.screen(), Screen::Display);
+        // Applied at once: the firmware asks for it before each update.
+        assert_eq!(ui.display().refresh_every, 15);
+        let ui = Ui::new(ui.storage);
+        assert_eq!(ui.display().refresh_every, 15);
+    }
+
+    #[test]
+    fn display_opens_the_pull_down_and_shows_the_new_level() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        // Settings' first row is Display; the strip and header take 144 px.
+        tap(&mut ui, 342, 144 + 60);
+        assert_eq!(ui.screen(), Screen::Display);
+        rendered(&mut ui);
+        // Its second row, Frontlight.
+        tap(&mut ui, 342, 144 + 96 + 48);
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        ui.act(Action::LightToggle);
+        ui.handle(Event::Swipe(Swipe::Up));
+        assert_eq!((ui.overlay(), ui.screen()), (None, Screen::Display));
+        // Closing redraws the screen under it, value row included.
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert!(Device::load(&mut ui.storage).unwrap().light.on);
+    }
+
+    #[test]
     fn a_late_settings_read_keeps_what_was_changed_since() {
         // device.json can't be read at start (too big to load here).
         let huge = alloc::vec![b' '; usize::try_from(crate::storage::MAX_READ).unwrap() + 1];
         let mut ui = Ui::new(MemStorage::with(&[("/.kinda/device.json", &huge)]));
         ui.set_power(Power { sleep_after_min: 30, ..Power::default() });
-        // Now it reads: its light stays, the power just picked wins.
-        let mut card = Device::default();
+        ui.act(Action::Open(Screen::Settings));
+        ui.act(Action::Open(Screen::Display));
+        ui.act(Action::Open(Screen::RefreshEvery));
+        ui.act(Action::SetRefreshEvery(15));
+        // Now it reads: its light stays, the power and refresh just picked win.
+        let mut card = Device { display: Display { refresh_every: 3 }, ..Device::default() };
         card.light.on = !card.light.on;
         card.save(&mut ui.storage).unwrap();
         ui.set_power(Power { sleep_after_min: 30, cover: Fit::Fit, ..Power::default() });
         let saved = Device::load(&mut ui.storage).unwrap();
         assert_eq!((saved.light.on, saved.power.sleep_after_min, saved.power.cover), (card.light.on, 30, Fit::Fit));
+        assert_eq!(saved.display.refresh_every, 15);
     }
 
     /// A card with two books in folders, the library open and indexed.
