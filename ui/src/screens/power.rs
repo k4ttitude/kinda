@@ -94,32 +94,16 @@ fn info<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, percent: u8, cha
     frame.text(big, chapter, Point::new(middle_left, area.top_left.y + INFO_PAD_Y), middle, Align::Center, INK);
 }
 
-/// The built-in art, a placeholder until it's designed: the Kinda mark (a
-/// black rounded square with three white lines, `02-boot.html`) and the
-/// word mark under it.
+/// The built-in art (`design/logo/kinda-art.svg`), centered on white.
 fn art<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
-    // The mark's 120-unit drawing at 2.5 px a unit.
-    const UNIT: i32 = 5;
-    let side = 100 * UNIT / 2;
-    let word = &text::BOLD_38;
-    let top = (SCREEN_SIZE.height as i32 - side - 28 - word.line_height()) / 2;
-    let left = (SCREEN_SIZE.width as i32 - side) / 2;
-    let mark = Rectangle::new(Point::new(left, top), Size::new(side as u32, side as u32));
+    let at = Point::new(
+        (SCREEN_SIZE.width.saturating_sub(gfx::ART_SIZE.width) / 2) as i32,
+        (SCREEN_SIZE.height.saturating_sub(gfx::ART_SIZE.height) / 2) as i32,
+    );
     frame.paint(|t| {
         t.fill_solid(&PANEL, PAPER)?;
-        gfx::fill_rounded(t, mark, (22 * UNIT / 2) as u32, INK)?;
-        // Lines at y 40, 60 and 80 of the mark's 10..110, from x 30 to 90 (70 for the last).
-        let stroke = 7 * UNIT / 2;
-        for (y, end) in [(40, 90), (60, 90), (80, 70)] {
-            let line = Rectangle::new(
-                Point::new(left + (30 - 10) * UNIT / 2 - stroke / 2, top + (y - 10) * UNIT / 2 - stroke / 2),
-                Size::new(((end - 30) * UNIT / 2 + stroke) as u32, stroke as u32),
-            );
-            gfx::fill_rounded(t, line, (stroke / 2) as u32, PAPER)?;
-        }
-        Ok(())
+        gfx::art(t, at)
     });
-    frame.text(word, s::KINDA, Point::new(0, top + side + 28), SCREEN_SIZE.width, Align::Center, INK);
 }
 
 /// "10 min", or "Never" for 0.

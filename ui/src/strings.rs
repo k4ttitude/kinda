@@ -144,7 +144,6 @@ pub const BRIGHTNESS: &str = "Brightness";
 pub const WARMTH: &str = "Warmth";
 
 // Power and the lock screen (M4).
-pub const KINDA: &str = "Kinda";
 pub const SLEEP_AFTER: &str = "Sleep after";
 pub const MIN: &str = "min";
 pub const NEVER: &str = "Never";

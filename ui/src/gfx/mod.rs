@@ -91,6 +91,19 @@ where
     target.draw_iter((left..left + width as i32).step_by(3).map(|x| Pixel(Point::new(x, y), color)))
 }
 
+/// The built-in art's size (`design/logo/kinda-art.svg`).
+pub const ART_SIZE: Size = Size::new(assets::ART_SIZE.0, assets::ART_SIZE.1);
+const _: () = assert!(ART_SIZE.width <= crate::SCREEN_SIZE.width && ART_SIZE.height <= crate::SCREEN_SIZE.height, "the art must fit the panel");
+
+/// Draws the built-in art with its top-left corner at `at`, in its own grays.
+pub fn art<D: DrawTarget<Color = Gray4>>(target: &mut D, at: Point) -> Result<(), D::Error> {
+    let width = ART_SIZE.width as usize;
+    let colors = assets::ART_BITS
+        .chunks_exact(width.div_ceil(2))
+        .flat_map(|row| row.iter().flat_map(|&b| [Gray4::new(b >> 4), Gray4::new(b & 15)]).take(width));
+    target.fill_contiguous(&Rectangle::new(at, ART_SIZE), colors)
+}
+
 /// Draws `icon` with its top-left corner at `at`. Only the icon's ink is drawn.
 pub fn icon<D>(target: &mut D, icon: Icon, size: IconSize, at: Point, color: Gray4) -> Result<(), D::Error>
 where
@@ -158,6 +171,12 @@ mod tests {
         }
         // A squircle is fuller than a circle: a circle's first row is inset 8 px at r = 12.
         assert!(corner_inset(12, 0) < 8);
+    }
+
+    #[test]
+    fn art_is_baked_whole() {
+        let row_bytes = (ART_SIZE.width as usize).div_ceil(2);
+        assert_eq!(assets::ART_BITS.len(), row_bytes * ART_SIZE.height as usize);
     }
 
     #[test]

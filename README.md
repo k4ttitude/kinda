@@ -1,10 +1,16 @@
-# Kinda
+<p align="center"><img src="design/logo/kinda-art.svg" alt="Kinda" width="360"></p>
 
-Kinda is open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
+<br/>
 
-The goal is a great reading experience, with high-quality text rendering, responsive page turns and a minimal interface.
+<div align="center">
+
+Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
+
+<b>Kinda is built for reading. It turns pages quickly, renders text well, and keeps the interface minimal.</b>
 
 [Download](../../releases) • [Install](#install) • [Simulator](#run-the-simulator) • [For developers](#for-developers)
+
+</div>
 
 > Kinda is in early development. It reads books today, and the roadmap below lists the settings and features still in progress.
 
@@ -67,7 +73,7 @@ Kinda is written in Rust. The same UI code runs on the device and in the desktop
 ### Repo layout
 
 | Folder | Crate | What it is |
-|---|---|---|
+| --- | --- | --- |
 | `ui/` | `kinda-ui` | The user interface: screens, reader, fonts, layout. The firmware and the simulator share it. |
 | `sim/` | `kinda-sim` | Desktop simulator. It runs `kinda-ui` in an SDL2 window. |
 | `panel/` | `kinda-panel` | Panel images and waveform frames, built without hardware so the host can test them. |
@@ -121,7 +127,7 @@ The SD card is a folder, `~/.local/share/kinda-sim/sd` by default. Put `.epub` a
 Keys:
 
 | Key | Action |
-|---|---|
+| --- | --- |
 | Left, Right | PREV, NEXT page keys |
 | H | HOME |
 | `+` or `=`, `-` | Volume up, volume down |
