@@ -62,9 +62,14 @@ jobs:
             fw/target/riscv32imafc-unknown-none-elf/release/kinda-fw "$name"
           sha256sum "$name" > "$name.sha256"
           echo "IMAGE=$name" >> "$GITHUB_ENV"
+      # The notes are the tag's section of CHANGELOG.md, from its "## <tag>"
+      # heading to the next "## ". A tag without a section gets GitHub's
+      # generated notes.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v tag="## $GITHUB_REF_NAME" '$0 == tag { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
           gh release create "$GITHUB_REF_NAME" "$IMAGE" "$IMAGE.sha256" \
-            --title "Kinda $GITHUB_REF_NAME" --generate-notes --verify-tag
+            --title "Kinda $GITHUB_REF_NAME" "${notes[@]}" --verify-tag
