@@ -438,6 +438,9 @@ pub struct FontEngine {
     hinters: RefCell<Vec<(usize, u16, Option<HintingInstance>)>>,
     /// Glyphs rasterized so far, for the benchmark.
     rasterized: Cell<u32>,
+    /// `rustybuzz` calls so far (about 1.3 ms each on the device), for the
+    /// benchmark.
+    shaped: Cell<u32>,
 }
 
 impl FontEngine {
@@ -495,6 +498,7 @@ impl FontEngine {
             lumas: RefCell::new([luma_table(false, Render::default()), luma_table(true, Render::default())]),
             hinters: RefCell::new(Vec::new()),
             rasterized: Cell::new(0),
+            shaped: Cell::new(0),
         })
     }
 
@@ -573,6 +577,11 @@ impl FontEngine {
     /// Glyphs rasterized since the engine was made.
     pub fn rasterized(&self) -> u32 {
         self.rasterized.get()
+    }
+
+    /// `rustybuzz` shaping calls since the engine was made.
+    pub fn shaped(&self) -> u32 {
+        self.shaped.get()
     }
 
     /// The heap the loaded fonts take, in bytes, the book's included.
@@ -861,6 +870,7 @@ impl FontEngine {
         let px = Self::px(style);
         let upem = face.units_per_em();
         let bold16 = Self::bold16(&slot, px);
+        self.shaped.set(self.shaped.get().wrapping_add(1));
         let mut buffer = self.buffer.take().unwrap_or_default();
         buffer.push_str(text);
         if let Some(script) = script {

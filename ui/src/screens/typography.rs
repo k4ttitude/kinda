@@ -1,7 +1,7 @@
 //! The typography panel in three pages, Text, Layout and Features
 //! (`09-typography.html`, `09-typography-2.html`, rearranged), the font list,
 //! and the stepper screen (`09-typography-size.html`) that sets each number
-//! on them. Only Hyphenation, Book fonts and Focus reading still open a stub.
+//! on them. Only Focus reading still opens a stub.
 
 use core::fmt::Write as _;
 
@@ -54,10 +54,13 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
         }
         _ => {
             frame.group(s::FEATURES, None);
-            // Soft hyphens in the book always break, and Focus reading isn't
-            // built yet: a tap opens the stub that says so.
-            let book_fonts = Action::SetBookFonts(!settings.book_fonts);
-            for (label, on, action) in [(s::HYPHENATION, true, other), (s::BOOK_FONTS, settings.book_fonts, book_fonts), (s::FOCUS_READING, false, other)] {
+            // Focus reading isn't built yet: a tap opens the stub that says so.
+            let toggles = [
+                (s::HYPHENATION, settings.hyphenate, Action::SetHyphenation(!settings.hyphenate)),
+                (s::BOOK_FONTS, settings.book_fonts, Action::SetBookFonts(!settings.book_fonts)),
+                (s::FOCUS_READING, false, other),
+            ];
+            for (label, on, action) in toggles {
                 let row = frame.setting(label, Control::Toggle(on), true);
                 frame.tappable(row, action);
             }

@@ -5,9 +5,11 @@
 //! its lines again. Positions in a book are byte offsets in a
 //! chapter's text, so they survive a font size change.
 //!
-//! Lines break greedily at spaces, after dashes and slashes, and at soft
-//! hyphens (with a hyphen drawn). Justified lines spread the leftover room
-//! over their spaces; the last line of a block stays ragged.
+//! Lines break greedily at spaces, after dashes and slashes, and, with
+//! Hyphenation on, at soft hyphens and (in English books) where the
+//! patterns allow in the word that overflows, with a hyphen drawn.
+//! Justified lines spread the leftover room over their spaces; the last
+//! line of a block stays ragged.
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -17,6 +19,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use super::{
     doc::{BlockKind, Doc, Face, TextAlign},
     engine::{Glyph, Style, TextEngine},
+    hyphen,
 };
 use crate::gfx::INK;
 
@@ -37,6 +40,10 @@ pub struct Settings {
     /// instead of the reader's font. `Reader` loads them; layout only sees
     /// the engine.
     pub book_fonts: bool,
+    /// Break words at the end of a line with a hyphen: at the book's soft
+    /// hyphens, and by the English patterns in English books. Off: words
+    /// never break, soft hyphens included.
+    pub hyphenate: bool,
 }
 
 /// Line heights the typography panel offers, in percent of the size: below
@@ -128,6 +135,7 @@ impl Default for Settings {
             paragraph_space: 0,
             margins: Margins { top: 52, bottom: 56, left: 40, right: 40 },
             book_fonts: false,
+            hyphenate: true,
         }
     }
 }
@@ -248,6 +256,7 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
     // Space owed below the last block (after a heading); dropped at a page top.
     let mut pending = 0;
     let mut prev_kind = None;
+    let hyphens = Hyphens::new(settings, doc);
 
     for (bi, block) in doc.blocks.iter().enumerate() {
         // Line height and baseline follow the block's first font.
@@ -304,7 +313,10 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
                 engine.shape(run, s, range.start, &mut glyphs);
                 hyphen16 = hyphen16.max(engine.hyphen(run).advance16);
             }
-            break_lines(&glyphs, text, block.text.end, hyphen16, width, indent, align, |range, natural16, gap16, hyphen, first| {
+            // A heading's words move whole to the next line: cutting a title
+            // reads worse than a ragged one.
+            let hyphen = (if heading && hyphens == Hyphens::English { Hyphens::Soft } else { hyphens }, hyphen16);
+            break_lines(&glyphs, text, block.text.end, hyphen, width, indent, align, |range, natural16, gap16, hyphen, first| {
                 let x = if first { indent } else { 0 };
                 let room = width - x;
                 let natural = natural16 / 16;
@@ -384,7 +396,31 @@ fn class(text: &[u8], cluster: u32) -> Class {
     }
 }
 
-/// Greedy line breaking of one block's glyphs. Calls `line` with each line's
+/// Where words may break with a hyphen at the end of a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hyphens {
+    /// Nowhere inside a word, soft hyphens included (Hyphenation off).
+    Off,
+    /// At the book's soft hyphens.
+    Soft,
+    /// At soft hyphens, and where the English patterns allow in a word that
+    /// overflows the line and has none.
+    English,
+}
+
+impl Hyphens {
+    /// The Hyphenation setting, and patterns only for an English book.
+    fn new(settings: &Settings, doc: &Doc) -> Self {
+        match (settings.hyphenate, doc.english) {
+            (false, _) => Hyphens::Off,
+            (true, false) => Hyphens::Soft,
+            (true, true) => Hyphens::English,
+        }
+    }
+}
+
+/// Greedy line breaking of one block's glyphs. `hyphen`: where words may
+/// break, and the hyphen's width (1/16 px). Calls `line` with each line's
 /// byte range, natural width (1/16 px), justification gap, whether it ends in
 /// an added hyphen, and whether it's the block's first line.
 #[expect(clippy::too_many_arguments, reason = "one pass over the glyphs; the inputs are its line-breaking state")]
@@ -392,7 +428,7 @@ fn break_lines(
     glyphs: &[Glyph],
     text: &[u8],
     end: u32,
-    hyphen16: i32,
+    (hyphens, hyphen16): (Hyphens, i32),
     width: i32,
     indent: i32,
     align: TextAlign,
@@ -428,6 +464,16 @@ fn break_lines(
                 Class::BreakAfter | Class::SoftHyphen | Class::ZeroWidthBreak | Class::Other => {}
             }
             if w16 + g.advance16 > avail16 && j > start {
+                // The word that overflows starts after the last break. Only
+                // it is hyphenated, and not when the book's own soft hyphen
+                // broke it.
+                let word = best.map_or(start, |b| b.1);
+                if hyphens == Hyphens::English && best.is_none_or(|b| !b.3) {
+                    let before16 = w16 - glyphs[word..j].iter().map(|g| g.advance16).sum::<i32>();
+                    if let Some((k, width16)) = pattern_break(glyphs, text, end, word, before16, avail16 - hyphen16) {
+                        break (k, k, width16 + hyphen16, true);
+                    }
+                }
                 match best {
                     Some(b) => break b,
                     // A word longer than the line: cut it where it overflows.
@@ -437,7 +483,7 @@ fn break_lines(
             w16 += g.advance16;
             match class(text, g.cluster) {
                 Class::BreakAfter | Class::ZeroWidthBreak => best = Some((j + 1, j + 1, w16, false)),
-                Class::SoftHyphen if w16 + hyphen16 <= avail16 => best = Some((j + 1, j + 1, w16 + hyphen16, true)),
+                Class::SoftHyphen if hyphens != Hyphens::Off && w16 + hyphen16 <= avail16 => best = Some((j + 1, j + 1, w16 + hyphen16, true)),
                 Class::Space | Class::SoftHyphen | Class::NewLine | Class::Other => {}
             }
             j += 1;
@@ -464,6 +510,46 @@ fn break_lines(
         first = false;
         start = next.max(start + 1);
     }
+}
+
+/// The last place the English patterns let the word starting at glyph
+/// `word` break with its first part fitting in `room16` (1/16 px, the
+/// hyphen's width taken off), with `before16` of the line before the word.
+/// Returns the glyph to break before and the line's width there. A place
+/// inside a ligature or a mark's cluster has no glyph of its own and is
+/// skipped.
+fn pattern_break(glyphs: &[Glyph], text: &[u8], end: u32, word: usize, before16: i32, room16: i32) -> Option<(usize, i32)> {
+    let in_word = |g: &Glyph| matches!(class(text, g.cluster), Class::Other | Class::SoftHyphen);
+    let rest = glyphs.get(word..)?;
+    // A line that starts inside a word (a word longer than a line, cut
+    // before) gives the patterns the whole word, not its rest: the points
+    // before the line are passed over below.
+    let first = glyphs.get(..word)?.iter().rposition(|g| !in_word(g)).map_or(0, |i| i + 1);
+    let from = glyphs.get(first)?.cluster;
+    // The word runs to the next space, line break, dash or slash.
+    let len = rest.iter().position(|g| !in_word(g)).unwrap_or(rest.len());
+    let to = rest.get(len).map_or(end, |g| g.cluster);
+    let s = core::str::from_utf8(text.get(from as usize..to as usize)?).ok()?;
+    // Fits: an offset in the word is an offset in the chapter's text, which
+    // `Glyph::cluster` holds as a u32.
+    let mut points = hyphen::points(s).map(|at| from + at as u32).peekable();
+    let mut width16 = before16;
+    let mut found = None;
+    for (k, g) in rest.get(..len)?.iter().enumerate() {
+        while points.next_if(|&at| at < g.cluster).is_some() {}
+        // Not before the first glyph: that's where the line starts.
+        if points.next_if_eq(&g.cluster).is_some() && k > 0 {
+            if width16 > room16 {
+                break;
+            }
+            found = Some((word + k, width16));
+        }
+        width16 += g.advance16;
+        if points.peek().is_none() || width16 > room16 {
+            break;
+        }
+    }
+    found
 }
 
 /// Draws `page` of `layout` with the text area at `area`.
@@ -635,6 +721,127 @@ mod tests {
             let s = &doc.text[line.text.start as usize..line.text.end as usize];
             assert_eq!(line.hyphen, s.ends_with('\u{AD}'), "{s:?}");
         }
+    }
+
+    const LONG: &str = "Notwithstanding the extraordinarily uncharacteristic circumstances, the representatives of the international \
+        telecommunications consortium acknowledged their responsibilities, including the institutionalization of misunderstandings. ";
+
+    /// The lines' text joined back: with a space where a line broke at one.
+    fn joined(doc: &Doc, l: &Layout) -> String {
+        let mut out = String::new();
+        let mut end = None;
+        for line in &l.lines {
+            if end.is_some_and(|e| e != line.text.start) {
+                out.push(' ');
+            }
+            out.push_str(&doc.text[line.text.start as usize..line.text.end as usize]);
+            end = Some(line.text.end);
+        }
+        out
+    }
+
+    #[test]
+    fn english_words_hyphenate_where_they_overflow() {
+        let engine = FontEngine::builtin();
+        let mut doc = para_doc(&[&LONG.repeat(4)]);
+        doc.english = true;
+        let s = Settings::default();
+        let l = layout(&doc, &engine, &s, AREA);
+        let hyphen16 = engine.hyphen(Style { face: Face::Regular, size: 32, step: 0, family: 0 }).advance16;
+        assert!(l.lines.iter().filter(|li| li.hyphen).count() >= 2);
+        for (i, line) in l.lines.iter().enumerate() {
+            let w = line_width16(&doc, line) + if line.hyphen { hyphen16 } else { 0 };
+            assert!(w <= i32::from(line.width) * 16 + 16, "line {i} overflows: {w}");
+            if i + 1 < l.lines.len() {
+                assert!(w >= (i32::from(line.width) - 8) * 16, "line {i} isn't justified: {w}");
+            }
+            if line.hyphen {
+                // Cut between two letters of one word.
+                let before = doc.text[..line.text.end as usize].chars().next_back().unwrap();
+                let after = doc.text[line.text.end as usize..].chars().next().unwrap();
+                assert!(before.is_alphabetic() && after.is_alphabetic(), "line {i}: {before:?} | {after:?}");
+            }
+        }
+        assert_eq!(joined(&doc, &l), LONG.repeat(4).trim_end(), "every character on one line");
+        // Hyphenation leaves less room to spread over the spaces.
+        let off = layout(&doc, &engine, &Settings { hyphenate: false, ..s }, AREA);
+        assert!(off.lines.iter().all(|li| !li.hyphen));
+        let gaps = |l: &Layout| l.lines.iter().map(|li| i32::from(li.gap16)).sum::<i32>();
+        assert!(gaps(&l) < gaps(&off), "{} vs {}", gaps(&l), gaps(&off));
+        // A book that isn't English (or doesn't say) gets no patterns.
+        doc.english = false;
+        assert!(layout(&doc, &engine, &s, AREA).lines.iter().all(|li| !li.hyphen));
+    }
+
+    #[test]
+    fn hyphenation_off_ignores_soft_hyphens_and_patterns_leave_them_be() {
+        let narrow = Size::new(420, 1108);
+        let mut doc = para_doc(&["extra\u{AD}ordinarily ".repeat(30).as_str()]);
+        let soft_breaks = |doc: &Doc, settings: &Settings| {
+            let l = layout(doc, &FontEngine::builtin(), settings, narrow);
+            for line in l.lines.iter().filter(|li| li.hyphen) {
+                assert!(doc.text[..line.text.end as usize].ends_with('\u{AD}'), "only at the book's soft hyphens");
+            }
+            l.lines.iter().filter(|li| li.hyphen).count()
+        };
+        assert!(soft_breaks(&doc, &Settings::default()) > 0, "on: soft hyphens break");
+        assert_eq!(soft_breaks(&doc, &Settings { hyphenate: false, ..Settings::default() }), 0, "off: they don't");
+        // In English the book's soft hyphens still decide where its words break.
+        doc.english = true;
+        assert!(soft_breaks(&doc, &Settings::default()) > 0);
+    }
+
+    #[test]
+    fn pattern_breaks_land_where_the_patterns_say() {
+        let engine = FontEngine::builtin();
+        let style = Style { face: Face::Regular, size: 32, step: 0, family: 0 };
+        let width16 = |s: &str| {
+            let mut g = Vec::new();
+            engine.shape(style, s, 0, &mut g);
+            g.iter().map(|g| g.advance16).sum::<i32>()
+        };
+        // Room for "exten-" but not "extens": ex-ten-sive breaks after "exten".
+        let room = (width16("exten") + engine.hyphen(style).advance16) / 16 + 2;
+        assert!(room * 16 < width16("extens"));
+        let mut doc = para_doc(&["extensive"]);
+        doc.english = true;
+        let l = layout(&doc, &engine, &Settings::default(), Size::new(room as u32, 1108));
+        let lines: Vec<(&str, bool)> = l.lines.iter().map(|li| (&doc.text[li.text.start as usize..li.text.end as usize], li.hyphen)).collect();
+        assert_eq!(lines, [("exten", true), ("sive", false)]);
+        // A word longer than a line breaks over several, each at a point the
+        // patterns give for the whole word, never for the rest of it.
+        let word = "Supercalifragilisticexpialidocious";
+        let mut doc = para_doc(&[word]);
+        doc.english = true;
+        let l = layout(&doc, &engine, &Settings::default(), Size::new(200, 1108));
+        assert!(l.lines.len() > 2, "{}", l.lines.len());
+        let points: Vec<usize> = hyphen::points(word).collect();
+        for line in l.lines.iter().filter(|li| li.hyphen) {
+            assert!(points.contains(&(line.text.end as usize)), "{} not in {points:?}", line.text.end);
+            assert!(line.text.start < line.text.end);
+        }
+        assert_eq!(joined(&doc, &l), word);
+        // A word the book hyphenates itself gets no pattern breaks, on its
+        // later lines either: there it's cut where it overflows.
+        let word = "extra\u{AD}incomprehensibilitiesrepresentatives";
+        let mut doc = para_doc(&[word]);
+        doc.english = true;
+        let l = layout(&doc, &engine, &Settings::default(), Size::new(200, 1108));
+        assert!(l.lines[0].hyphen, "at the soft hyphen");
+        for line in l.lines.iter().filter(|li| li.hyphen) {
+            assert!(doc.text[..line.text.end as usize].ends_with('\u{AD}'), "{:?}", &doc.text[line.text.start as usize..line.text.end as usize]);
+        }
+    }
+
+    #[test]
+    fn headings_dont_take_pattern_hyphens() {
+        let mut b = DocBuilder::new();
+        b.start_block(Block { kind: BlockKind::Heading(1), ..Block::default() });
+        b.push_text("Incomprehensibilities Notwithstanding Counterrevolutionary Telecommunications");
+        let mut doc = b.finish();
+        doc.english = true;
+        let l = layout(&doc, &FontEngine::builtin(), &Settings::default(), AREA);
+        assert!(l.lines.len() > 1 && l.lines.iter().all(|li| !li.hyphen));
     }
 
     #[test]

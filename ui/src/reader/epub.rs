@@ -70,6 +70,8 @@ pub struct Epub {
     /// The first identifier that is a UUID, the Adobe scheme's key: a book
     /// may name an ISBN as its unique identifier and carry a UUID besides.
     uuid: String,
+    /// The book's `dc:language` is English: hyphenation patterns apply.
+    english: bool,
     pub title: String,
     pub author: String,
 }
@@ -227,6 +229,7 @@ impl Epub {
         // The identifier the package names unique, else the first.
         let (mut uid_id, mut uid, mut first_id) = (None, None, None);
         let mut uuid = None;
+        let mut language = None;
         let mut tokens = Tokenizer::new(&opf);
         while let Some(t) = tokens.next() {
             let Token::Start { name, attrs, empty } = t else { continue };
@@ -244,6 +247,7 @@ impl Epub {
                         first_id = Some(text);
                     }
                 }
+                "language" if language.is_none() && !empty => language = Some(is_english(tokens.skip_element(name))),
                 "title" if title.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut title),
                 "creator" if author.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut author),
                 "item" => {
@@ -311,7 +315,8 @@ impl Epub {
 
         let uid = uid.or(first_id).unwrap_or_default();
         let uuid = uuid.unwrap_or_else(|| uid.clone());
-        Ok(Self { zip, chapters, toc, anchors, sheet, fonts, scrambled, uid, uuid, title, author })
+        let english = language.unwrap_or(false);
+        Ok(Self { zip, chapters, toc, anchors, sheet, fonts, scrambled, uid, uuid, english, title, author })
     }
 
     /// The embedded faces the book's CSS uses, loaded, within
@@ -375,8 +380,17 @@ impl Epub {
         let html = utf8(self.zip.read(storage, &chapter.path)?);
         let wanted: Vec<&str> =
             self.toc.iter().zip(&self.anchors).filter(|(e, _)| e.chapter as usize == index).filter_map(|(_, a)| a.as_deref()).collect();
-        Ok(xhtml_doc(&html, &self.sheet, &wanted))
+        let mut doc = xhtml_doc(&html, &self.sheet, &wanted);
+        doc.english = self.english;
+        Ok(doc)
     }
+}
+
+/// Whether a `dc:language` tag (`en`, `en-US`, `eng`) names English.
+fn is_english(tag: &str) -> bool {
+    let tag = tag.trim();
+    let base = tag.split(['-', '_']).next().unwrap_or("");
+    base.eq_ignore_ascii_case("en") || base.eq_ignore_ascii_case("eng")
 }
 
 /// The book's stylesheets. Every sheet's `@font-face` rules go in first, so
@@ -856,6 +870,17 @@ mod tests {
         assert!(faces.iter().any(|&(t, f)| t.starts_with("bold") && f == Face::Bold), "{faces:?}");
         // The anchor the contents point at.
         assert_eq!(doc.anchor("part"), Some(doc.blocks[10].text.start));
+    }
+
+    #[test]
+    fn the_books_language_says_whether_patterns_apply() {
+        let (mut s, e) = open(FONTS);
+        assert!(e.chapter(&mut s, 0).unwrap().english, "en-US");
+        let (mut s, e) = open(TINY3);
+        assert!(!e.chapter(&mut s, 0).unwrap().english, "no dc:language");
+        for (tag, english) in [("en", true), ("EN-gb", true), ("eng", true), (" en_US ", true), ("vi", false), ("english", false), ("", false)] {
+            assert_eq!(is_english(tag), english, "{tag:?}");
+        }
     }
 
     #[test]

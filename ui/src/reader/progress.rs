@@ -69,6 +69,9 @@ pub struct State {
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub book_fonts: Option<bool>,
+    /// Break words with a hyphen at line ends; on when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub hyphenation: Option<bool>,
     /// Text darkness, weight, hinting and edge grays; the defaults when
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]

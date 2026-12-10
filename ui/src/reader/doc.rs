@@ -106,6 +106,9 @@ pub struct Doc {
     pub anchors: Vec<(String, u32)>,
     /// Some text came from the book itself, not only image descriptions.
     pub has_text: bool,
+    /// The book is in English (EPUB `dc:language`), so the English
+    /// hyphenation patterns apply. A TXT doesn't say, so it gets none.
+    pub english: bool,
 }
 
 impl Doc {

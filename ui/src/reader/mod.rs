@@ -11,6 +11,7 @@
 mod css;
 pub mod doc;
 mod embed;
+mod hyphen;
 pub mod engine;
 pub mod epub;
 pub mod layout;

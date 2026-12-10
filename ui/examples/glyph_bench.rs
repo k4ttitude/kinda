@@ -1,7 +1,7 @@
 //! The glyph cache benchmark (exercise 4), on the PC:
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
+//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--english] [--no-hyphens] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
 //! ```
 //!
 //! Lays out a book with the runtime font engine and draws its first pages
@@ -11,6 +11,8 @@
 //! the cold pass each distinct glyph once. Defaults: built-in Literata, a
 //! built-in English and Vietnamese sample, 32 px, 10 pages. `--book-font`
 //! draws the text as a book's embedded family (Book fonts on), in that font.
+//! `--english` hyphenates by the English patterns; `--no-hyphens` turns
+//! Hyphenation off.
 
 use std::{convert::Infallible, error::Error, time::Instant};
 
@@ -58,6 +60,7 @@ rồi lại biến mất khi anh nhắm mắt lại. Anh không biết phải n�
 fn main() -> Result<(), Box<dyn Error>> {
     let mut font = None;
     let mut book_font = None;
+    let (mut english, mut hyphenate) = (false, true);
     let mut text = None;
     let mut size = 32;
     let mut pages = 10;
@@ -68,6 +71,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         match arg.as_str() {
             "--font" => font = Some(value()?),
             "--book-font" => book_font = Some(value()?),
+            "--english" => english = true,
+            "--no-hyphens" => hyphenate = false,
             "--text" => text = Some(value()?),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,
@@ -97,7 +102,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let txt = Txt::parse(bytes);
     let mut doc = txt.chapter(0);
-    let settings = Settings { size, book_fonts: book_font.is_some(), ..Settings::default() };
+    doc.english = english;
+    let settings = Settings { size, book_fonts: book_font.is_some(), hyphenate, ..Settings::default() };
     let area = settings.area(SCREEN_SIZE);
 
     let engine = FontEngine::load(&mut NoCard, &family).map_err(|e| format!("{e:?}"))?;
@@ -115,10 +121,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let layout_time = t.elapsed();
     let pages = pages.min(laid.page_count());
     println!(
-        "{}: {} px, {} pages in the chapter, layout {:.1} ms; drawing {pages} pages",
+        "{}: {} px, {} pages in the chapter, {} hyphenated lines, layout {:.1} ms; drawing {pages} pages",
         engine.family(),
         size,
         laid.page_count(),
+        laid.lines.iter().filter(|l| l.hyphen).count(),
         layout_time.as_secs_f64() * 1e3
     );
     if !glyphcache::IMPLEMENTED {
@@ -127,13 +134,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut ink = Count(0);
     for pass in ["cold", "warm"] {
-        let before = engine.rasterized();
+        let (before, shaped) = (engine.rasterized(), engine.shaped());
         let t = Instant::now();
         for page in 0..pages {
             let Ok(()) = layout::draw_page(&doc, &laid, page, &engine, &settings, area, &mut ink);
         }
         let per_page = t.elapsed().as_secs_f64() * 1e3 / pages.max(1) as f64;
-        println!("{pass}: {per_page:.3} ms a page, {} glyphs rasterized", engine.rasterized() - before);
+        println!("{pass}: {per_page:.3} ms a page, {} glyphs rasterized, {} shaping calls", engine.rasterized() - before, engine.shaped() - shaped);
     }
     println!("({} ink pixels drawn)", ink.0);
     Ok(())

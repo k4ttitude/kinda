@@ -214,6 +214,8 @@ pub enum Action {
     SetJustify(bool),
     /// Typography: draw EPUBs in their embedded fonts.
     SetBookFonts(bool),
+    /// Typography: break words at line ends with a hyphen.
+    SetHyphenation(bool),
     /// Typography: how glyphs are hinted.
     SetHinting(Hinting),
     /// A tap that lands on something with no action (a bar, a dialog's
@@ -311,6 +313,9 @@ fn restored(state: &progress::State) -> Settings {
     if let Some(book_fonts) = state.book_fonts {
         s.book_fonts = book_fonts;
     }
+    if let Some(hyphenate) = state.hyphenation {
+        s.hyphenate = hyphenate;
+    }
     if let Some(margins) = state.margins {
         for (side, px) in Side::ALL.into_iter().zip(margins) {
             s.margins.set(side, px);
@@ -335,6 +340,7 @@ fn save_settings(state: &mut progress::State, settings: &Settings, render: Rende
     state.line_height = differs(settings.line_height, d.line_height);
     state.justify = (settings.justify != d.justify).then_some(settings.justify);
     state.book_fonts = (settings.book_fonts != d.book_fonts).then_some(settings.book_fonts);
+    state.hyphenation = (settings.hyphenate != d.hyphenate).then_some(settings.hyphenate);
     state.margins = (settings.margins != d.margins).then(|| Side::ALL.map(|side| settings.margins.get(side)));
     state.paragraph_space = (settings.paragraph_space != d.paragraph_space).then_some(settings.paragraph_space);
     state.indent = (settings.indent != d.indent).then_some(settings.indent);
@@ -1181,6 +1187,7 @@ impl<S: Storage> Ui<S> {
             Action::Step(which, delta) => self.step(which, delta),
             Action::SetJustify(justify) => self.toggle_setting(Settings { justify, ..self.settings }),
             Action::SetBookFonts(book_fonts) => self.toggle_setting(Settings { book_fonts, ..self.settings }),
+            Action::SetHyphenation(hyphenate) => self.toggle_setting(Settings { hyphenate, ..self.settings }),
             Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
@@ -1851,6 +1858,23 @@ mod tests {
     }
 
     const FONTS_EPUB: &[u8] = include_bytes!("reader/testdata/fonts.epub");
+
+    #[test]
+    fn hyphenation_toggle_is_saved_and_lays_out_again() {
+        let mut ui = reading();
+        assert!(ui.settings.hyphenate, "on by default");
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        rendered(&mut ui);
+        // Hyphenation: row 1 of the Features page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 48);
+        assert!(!ui.settings.hyphenate);
+        assert!(ui.restyle);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).hyphenation, Some(false));
+        let storage = core::mem::take(&mut ui.storage);
+        assert!(!Ui::new(storage).settings.hyphenate, "restored at the next start");
+    }
 
     #[test]
     fn a_book_opened_with_book_fonts_off_never_draws_in_the_last_books_fonts() {

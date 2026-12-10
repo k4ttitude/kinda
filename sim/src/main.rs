@@ -441,9 +441,10 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     typography_shots(dir, n + 6)
 }
 
-/// Book fonts on a card of its own holding only the test book that embeds
-/// fonts (`ui/src/reader/testdata/fonts.py`): its first page in the
-/// reader's font, the Features page, then the same page in the book's fonts.
+/// Book fonts and hyphenation on a card of its own holding only the test
+/// book that embeds fonts (`ui/src/reader/testdata/fonts.py`): its first
+/// page in the reader's font, the Features page, the same page in the
+/// book's fonts, then its long words hyphenated and with Hyphenation off.
 fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     let card = std::env::temp_dir().join("kinda-sim-fonts-sd");
     if card.exists() {
@@ -453,12 +454,16 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let features_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
-    let steps: [(&str, &[Event]); 5] = [
+    let features = [tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)];
+    let hyphens_off = [features.as_slice(), &[features_row(0), tap(40, 90), tap(342, 600)]].concat();
+    let steps: [(&str, &[Event]); 7] = [
         ("fonts-reader", &[tap(300, 820), tap(300, 2 + 48 + 96 + 96 + 54)]),
-        ("fonts-features", &[tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)]),
+        ("fonts-features", &features),
         ("fonts-book-on", &[features_row(1)]),
         ("fonts-book", &[tap(40, 90), tap(342, 600)]),
         ("fonts-book-2", &[Event::Key(Key::Next)]),
+        ("hyphens-on", &[Event::Key(Key::Next), Event::Key(Key::Next)]),
+        ("hyphens-off", &hyphens_off),
     ];
     let mut ui = Ui::new(DirStorage::new(card));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));

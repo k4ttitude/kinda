@@ -20,6 +20,19 @@ ui/fonts/Literata-*.ttf
   License: ui/fonts/Literata-LICENSE.txt
 
 
+Hyphenation patterns
+--------------------
+
+hyph-en-us (English, American spelling), compiled into the `hypher` crate
+(MIT OR Apache-2.0, https://github.com/typst/hypher) and used by
+ui/src/reader/hyphen.rs
+  Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken; Knuth's patterns from
+  hyphen.tex. Part of the hyph-utf8 package (http://www.hyphenation.org/tex).
+  License: "Copying and distribution of this file, with or without
+  modification, are permitted in any medium without royalty provided the
+  copyright notice and this notice are preserved."
+
+
 Code ported from MIT projects
 -----------------------------
 

@@ -9,6 +9,10 @@ license.workspace = true
 [dependencies]
 embedded-graphics.workspace = true
 libm = "0.2"
+# English hyphenation patterns (hyph-en-us, see THIRD_PARTY) as a compiled
+# trie, about 27 KB of flash; no_std, and no allocation for words up to 45
+# bytes without its `alloc` feature.
+hypher = { version = "0.1", default-features = false, features = ["english"] }
 # Inflates EPUB (zip) entries.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 # Shapes text with the runtime fonts (kerning, ligatures, mark placement).
