@@ -212,6 +212,8 @@ pub enum Action {
     Step(Stepped, i8),
     /// Typography: justify the text (true) or align it left.
     SetJustify(bool),
+    /// Typography: draw EPUBs in their embedded fonts.
+    SetBookFonts(bool),
     /// Typography: how glyphs are hinted.
     SetHinting(Hinting),
     /// A tap that lands on something with no action (a bar, a dialog's
@@ -306,6 +308,9 @@ fn restored(state: &progress::State) -> Settings {
     if let Some(justify) = state.justify {
         s.justify = justify;
     }
+    if let Some(book_fonts) = state.book_fonts {
+        s.book_fonts = book_fonts;
+    }
     if let Some(margins) = state.margins {
         for (side, px) in Side::ALL.into_iter().zip(margins) {
             s.margins.set(side, px);
@@ -329,6 +334,7 @@ fn save_settings(state: &mut progress::State, settings: &Settings, render: Rende
     state.size = differs(settings.size, d.size);
     state.line_height = differs(settings.line_height, d.line_height);
     state.justify = (settings.justify != d.justify).then_some(settings.justify);
+    state.book_fonts = (settings.book_fonts != d.book_fonts).then_some(settings.book_fonts);
     state.margins = (settings.margins != d.margins).then(|| Side::ALL.map(|side| settings.margins.get(side)));
     state.paragraph_space = (settings.paragraph_space != d.paragraph_space).then_some(settings.paragraph_space);
     state.indent = (settings.indent != d.indent).then_some(settings.indent);
@@ -1173,16 +1179,8 @@ impl<S: Storage> Ui<S> {
                 }
             }
             Action::Step(which, delta) => self.step(which, delta),
-            Action::SetJustify(justify) => {
-                if justify != self.settings.justify {
-                    self.settings.justify = justify;
-                    self.typography_unsaved = true;
-                    self.restyle = true;
-                    // The panel's preview is gray: a gray update. One tap,
-                    // so it's saved at the next `persist`.
-                    self.mark(Refresh::Screen);
-                }
-            }
+            Action::SetJustify(justify) => self.toggle_setting(Settings { justify, ..self.settings }),
+            Action::SetBookFonts(book_fonts) => self.toggle_setting(Settings { book_fonts, ..self.settings }),
             Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
@@ -1190,6 +1188,18 @@ impl<S: Storage> Ui<S> {
                     self.after_jump(result);
                 }
             }
+        }
+    }
+
+    /// A typography panel tap that changes `settings`: saved at the next
+    /// `persist`, and the book laid out again when it shows.
+    fn toggle_setting(&mut self, settings: Settings) {
+        if settings != self.settings {
+            self.settings = settings;
+            self.typography_unsaved = true;
+            self.restyle = true;
+            // The panel's preview is gray: a gray update.
+            self.mark(Refresh::Screen);
         }
     }
 
@@ -1204,7 +1214,7 @@ impl<S: Storage> Ui<S> {
         // The pages change: a page in the last frame is stale.
         self.page_kept = false;
         if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
-            reader.restyle(self.settings, engine.clone());
+            reader.restyle(&mut self.storage, self.settings, engine.clone());
         }
     }
 
@@ -1245,7 +1255,8 @@ impl<S: Storage> Ui<S> {
                 if let Some(reader) = &mut self.reader {
                     reader.set_engine(engine.clone());
                 }
-                self.restyle |= engine.family() != old.name;
+                // The new engine lacks the book's fonts until a restyle.
+                self.restyle |= engine.family() != old.name || self.settings.book_fonts;
                 self.engine = Some(engine);
                 self.notice = String::from(s::FONT_FAILED);
                 self.notice_title = s::CANT_LOAD_FONT;
@@ -1383,6 +1394,9 @@ impl<S: Storage> Ui<S> {
                     self.restyle = false;
                 }
                 Err(e) => {
+                    // The failed book may have taken the engine's book fonts:
+                    // the open one loads its own again when it shows.
+                    self.restyle |= self.reader.as_ref().is_some_and(Reader::fonts_lost);
                     self.notice_title = s::CANT_OPEN;
                     self.notice = String::from(match e {
                         OpenError::Storage(StorageError::NoCard) => s::NO_CARD,
@@ -1802,6 +1816,94 @@ mod tests {
         assert_eq!(progress::load_state(&mut ui.storage).justify, Some(false));
         let storage = core::mem::take(&mut ui.storage);
         assert!(!Ui::new(storage).settings.justify, "restored at the next start");
+    }
+
+    #[test]
+    fn book_fonts_toggle_is_saved_and_loads_the_books_fonts() {
+        let mut ui = reading_with(&[("/f.epub", include_bytes!("reader/testdata/fonts.epub"))]);
+        ui.open_book("/f.epub");
+        rendered(&mut ui);
+        assert_eq!(ui.reader().unwrap().font_bytes(), 0, "off by default");
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        rendered(&mut ui);
+        // Book fonts: row 2 of the Features page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 96 + 48);
+        assert!(ui.settings.book_fonts);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).book_fonts, Some(true));
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        assert!(ui.reader().unwrap().font_bytes() > 0, "laid out in the book's fonts once its page shows");
+        let storage = core::mem::take(&mut ui.storage);
+        assert!(Ui::new(storage).settings.book_fonts, "restored at the next start");
+    }
+
+    /// The reader with `book`'s fonts and Book fonts on, `book` open.
+    fn reading_fonts(files: &[(&str, &[u8])], book: &str) -> Ui {
+        let mut ui = reading_with(files);
+        ui.act(Action::SetBookFonts(true));
+        ui.open_book(book);
+        rendered(&mut ui);
+        assert!(ui.reader().unwrap().font_bytes() > 0);
+        ui
+    }
+
+    const FONTS_EPUB: &[u8] = include_bytes!("reader/testdata/fonts.epub");
+
+    #[test]
+    fn a_book_opened_with_book_fonts_off_never_draws_in_the_last_books_fonts() {
+        let files: [(&str, &[u8]); 2] = [("/a.epub", FONTS_EPUB), ("/b.epub", FONTS_EPUB)];
+        let mut ui = reading_fonts(&files, "/a.epub");
+        // Turned off away from the reader: book A keeps its fonts for now.
+        ui.act(Action::SetBookFonts(false));
+        ui.open_book("/b.epub");
+        rendered(&mut ui);
+        let b = ui.reader().unwrap();
+        assert_eq!(b.font_bytes(), 0);
+        let mut fresh = reading_with(&files);
+        fresh.open_book("/b.epub");
+        rendered(&mut fresh);
+        let lines: Vec<_> = b.line_boxes().collect();
+        assert_eq!(lines, fresh.reader().unwrap().line_boxes().collect::<Vec<_>>(), "laid out in the reader's font");
+    }
+
+    #[test]
+    fn a_failed_open_gives_the_open_book_its_fonts_back() {
+        let mut ui = reading_fonts(&[("/a.epub", FONTS_EPUB)], "/a.epub");
+        // Nothing lost: a failed open doesn't lay the book out again.
+        ui.open_book("/missing.epub");
+        assert!(!ui.restyle);
+        // A book that loaded its fonts, then failed, took A's.
+        ui.engine().set_book(Vec::new());
+        ui.open_book("/missing.epub");
+        assert!(ui.restyle);
+        // Both notices.
+        ui.act(Action::Back);
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        assert_eq!(ui.screen(), Screen::Reader);
+        assert!(ui.reader().unwrap().font_bytes() > 0);
+    }
+
+    #[test]
+    fn a_font_that_fails_to_load_keeps_the_books_fonts() {
+        // A family whose regular face is over `FAMILY_BUDGET`: listed, but it
+        // won't load.
+        let mut big = include_bytes!("reader/testdata/book-sans.ttf").to_vec();
+        big.resize(7 << 20, 0);
+        let mut ui = reading_fonts(&[("/a.epub", FONTS_EPUB), ("/.kinda/fonts/Big.ttf", &big)], "/a.epub");
+        ui.act(Action::Open(Screen::Fonts { page: 0 }));
+        rendered(&mut ui);
+        let i = ui.families.iter().position(|f| f.name == "Inter").unwrap();
+        ui.act(Action::PickFont(i as u16));
+        assert_eq!(ui.screen(), Screen::Notice);
+        ui.act(Action::Back);
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        assert_eq!(ui.screen(), Screen::Reader);
+        assert!(ui.reader().unwrap().font_bytes() > 0);
     }
 
     #[test]

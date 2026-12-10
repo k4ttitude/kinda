@@ -10,6 +10,7 @@
 
 mod css;
 pub mod doc;
+mod embed;
 pub mod engine;
 pub mod epub;
 pub mod layout;
@@ -19,13 +20,13 @@ pub mod txt;
 mod xml;
 pub(crate) mod zip;
 
-use alloc::{rc::Rc, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use self::{
     doc::{Doc, DocBuilder, Face},
-    engine::FontEngine,
+    engine::{BookFace, FontEngine},
     epub::Epub,
     layout::{Layout, LineBox, Settings},
     txt::Txt,
@@ -81,7 +82,8 @@ impl From<StorageError> for OpenError {
 #[derive(Debug)]
 enum Format {
     Txt(Txt),
-    Epub(Epub),
+    /// Boxed: its stylesheet and font list make it three times a `Txt`.
+    Epub(Box<Epub>),
 }
 
 /// An open book: its metadata, chapters and contents.
@@ -110,7 +112,7 @@ impl Book {
             let mut epub = Epub::open(storage, path)?;
             let title = if epub.title.is_empty() { stem } else { core::mem::take(&mut epub.title) };
             let author = core::mem::take(&mut epub.author);
-            (Format::Epub(epub), title, author)
+            (Format::Epub(Box::new(epub)), title, author)
         } else {
             return Err(OpenError::Format("Kinda reads EPUB and TXT books."));
         };
@@ -147,6 +149,14 @@ impl Book {
         match &self.format {
             Format::Txt(t) => Ok(t.chapter(index)),
             Format::Epub(e) => e.chapter(storage, index),
+        }
+    }
+
+    /// The fonts the book embeds and its CSS uses, loaded (`Epub::load_fonts`).
+    pub fn fonts(&self, storage: &mut impl Storage) -> Vec<BookFace> {
+        match &self.format {
+            Format::Txt(_) => Vec::new(),
+            Format::Epub(e) => e.load_fonts(storage),
         }
     }
 
@@ -201,6 +211,9 @@ pub struct Reader {
     settings: Settings,
     /// Shared with the UI, which keeps it (and its glyph cache) across books.
     engine: Rc<FontEngine>,
+    /// The `FontEngine::set_book` token of the book fonts this reader put
+    /// in `engine`, if it did.
+    fonts: Option<u32>,
     chapter: usize,
     doc: Doc,
     layout: Layout,
@@ -237,6 +250,7 @@ impl Reader {
             book,
             settings,
             engine,
+            fonts: None,
             chapter: 0,
             doc: Doc::default(),
             layout: Layout::default(),
@@ -247,6 +261,7 @@ impl Reader {
             empty: vec![false; chapters],
             toc_offsets,
         };
+        reader.sync_fonts(storage);
         reader.go_to(storage, at)?;
         // A new book opens at its first text, past a cover page that holds
         // only an image (with or without a description).
@@ -490,11 +505,15 @@ impl Reader {
     }
 
     /// Lays the open chapter out again with new typography, staying on the
-    /// page that holds the current page's first character.
-    pub fn restyle(&mut self, settings: Settings, engine: Rc<FontEngine>) {
+    /// page that holds the current page's first character. Loads or drops
+    /// the book's fonts if Book fonts changed or the engine is new.
+    pub fn restyle(&mut self, storage: &mut impl Storage, settings: Settings, engine: Rc<FontEngine>) {
         let offset = self.layout.page_start(self.page);
         self.settings = settings;
-        self.engine = engine;
+        if !Rc::ptr_eq(&self.engine, &engine) {
+            self.set_engine(engine);
+        }
+        self.sync_fonts(storage);
         self.layout = layout::layout(&self.doc, &*self.engine, &self.settings, self.area().size);
         self.page = self.layout.page_of(offset);
         self.empty[self.chapter] = self.layout.lines.is_empty();
@@ -506,9 +525,53 @@ impl Reader {
     }
 
     /// Swaps the engine without laying out again, to let go of the old
-    /// fonts before loading new ones. Call `restyle` before drawing.
+    /// fonts before loading new ones. Call `restyle` before drawing: the new
+    /// engine has none of the book's fonts yet.
     pub fn set_engine(&mut self, engine: Rc<FontEngine>) {
+        if let Some(token) = self.fonts.take() {
+            self.engine.clear_book(token);
+        }
         self.engine = engine;
+    }
+
+    /// Puts the book's fonts in the engine if Book fonts is on, or takes
+    /// them out if it's off. Loading reads every embedded face the CSS uses
+    /// at once (up to `epub::BOOK_FONTS_BUDGET`), so a page turn never waits
+    /// for the card. Another book's fonts go first, so two books' fonts
+    /// never fill the heap at once; if that book's reader is still open (a
+    /// book that failed to open didn't replace it), its next `restyle`
+    /// loads them again.
+    fn sync_fonts(&mut self, storage: &mut impl Storage) {
+        let loaded = self.fonts.filter(|&token| self.engine.has_book(token));
+        match (self.settings.book_fonts, loaded) {
+            (true, None) => {
+                self.engine.set_book(Vec::new());
+                self.fonts = Some(self.engine.set_book(self.book.fonts(storage)));
+            }
+            (false, Some(token)) => {
+                self.engine.clear_book(token);
+                self.fonts = None;
+            }
+            // Another book's fonts may still be in: the engine is shared.
+            (false, None) => {
+                self.engine.set_book(Vec::new());
+                self.fonts = None;
+            }
+            (true, Some(_)) => {}
+        }
+    }
+
+    /// Book fonts is on, but another book's fonts replaced this one's in
+    /// the shared engine: the next `restyle` loads them again.
+    #[must_use]
+    pub fn fonts_lost(&self) -> bool {
+        self.settings.book_fonts && !self.fonts.is_some_and(|t| self.engine.has_book(t))
+    }
+
+    /// The heap the book's fonts take, in bytes.
+    #[must_use]
+    pub fn font_bytes(&self) -> usize {
+        if self.fonts.is_some_and(|t| self.engine.has_book(t)) { self.engine.book_bytes() } else { 0 }
     }
 
     /// Draws the page's text (not the status bar).
@@ -519,6 +582,15 @@ impl Reader {
     /// The boxes of the page's text lines, for Ruled Lines.
     pub fn line_boxes(&self) -> impl Iterator<Item = LineBox> + '_ {
         self.layout.line_boxes(self.page, self.area())
+    }
+}
+
+impl Drop for Reader {
+    /// The engine outlives the book: its fonts go with the book.
+    fn drop(&mut self) {
+        if let Some(token) = self.fonts {
+            self.engine.clear_book(token);
+        }
     }
 }
 
@@ -566,7 +638,7 @@ mod tests {
         }
         let at = r.position().offset;
         let pages = r.page_in_chapter().1;
-        r.restyle(Settings { size: 48, ..Settings::default() }, engine());
+        r.restyle(&mut s, Settings { size: 48, ..Settings::default() }, engine());
         assert!(r.page_in_chapter().1 > pages, "a bigger size makes more pages");
         // The new page holds the old page's first character.
         let start = r.position().offset;
@@ -618,6 +690,41 @@ mod tests {
         assert_eq!((r.position().chapter, r.chapter_title()), (2, Some("Two")));
         r.go_to_toc(&mut s, 1).unwrap();
         assert_eq!(r.position().chapter, 1);
+    }
+
+    #[test]
+    fn book_fonts_load_with_the_book_and_go_with_it() {
+        let mut s = MemStorage::with(&[("/f.epub", include_bytes!("testdata/fonts.epub"))]);
+        let e = engine();
+        let on = Settings { book_fonts: true, ..Settings::default() };
+        let mut r = Reader::open(&mut s, "/f.epub", on, e.clone()).unwrap();
+        // Book Sans twice (IDPF and Adobe), in PSRAM: heap, not flash.
+        assert_eq!(r.font_bytes(), 2 * include_bytes!("testdata/book-sans.ttf").len());
+        let with = r.layout.clone();
+        r.restyle(&mut s, Settings::default(), e.clone());
+        assert_eq!((r.font_bytes(), e.book_bytes()), (0, 0), "off: the fonts are dropped");
+        assert_ne!(r.layout, with, "and the chapter laid out again in the reader's font");
+        r.restyle(&mut s, on, e.clone());
+        assert_eq!(r.layout, with);
+        // A new engine (another family picked) gets the book's fonts again.
+        let other = engine();
+        r.restyle(&mut s, on, other.clone());
+        assert_eq!((e.book_bytes(), other.book_bytes() > 0), (0, true));
+        // Another book's reader takes the engine's book fonts; this one
+        // loads its own again when it's laid out next.
+        let mut s2 = MemStorage::with(&[("/g.epub", include_bytes!("testdata/fonts.epub"))]);
+        let second = Reader::open(&mut s2, "/g.epub", on, other.clone()).unwrap();
+        assert_eq!(r.font_bytes(), 0);
+        drop(second);
+        r.restyle(&mut s, on, other.clone());
+        assert!(r.font_bytes() > 0);
+        drop(r);
+        assert_eq!(other.book_bytes(), 0, "closing the book frees its fonts");
+        // A TXT has none.
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let r = Reader::open(&mut s, "/b.txt", on, e).unwrap();
+        assert_eq!(r.font_bytes(), 0);
     }
 
     #[test]

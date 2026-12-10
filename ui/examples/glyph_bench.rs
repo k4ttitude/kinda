@@ -1,7 +1,7 @@
 //! The glyph cache benchmark (exercise 4), on the PC:
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
+//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
 //! ```
 //!
 //! Lays out a book with the runtime font engine and draws its first pages
@@ -9,17 +9,19 @@
 //! cache every draw rasterizes every glyph; with it (`IMPLEMENTED = true` in
 //! `ui/src/glyphcache/mod.rs`) the warm pass should rasterize nothing and
 //! the cold pass each distinct glyph once. Defaults: built-in Literata, a
-//! built-in English and Vietnamese sample, 32 px, 10 pages.
+//! built-in English and Vietnamese sample, 32 px, 10 pages. `--book-font`
+//! draws the text as a book's embedded family (Book fonts on), in that font.
 
 use std::{convert::Infallible, error::Error, time::Instant};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 use kinda_ui::{
     SCREEN_SIZE,
-    fonts::{Family, Source},
+    fonts::{Family, Font, FontData, Source},
     glyphcache,
     reader::{
-        engine::{FontEngine, Hinting, Render},
+        doc::Face,
+        engine::{BookFace, FontEngine, Hinting, Render},
         layout::{self, Settings},
         txt::Txt,
     },
@@ -55,6 +57,7 @@ rồi lại biến mất khi anh nhắm mắt lại. Anh không biết phải n�
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut font = None;
+    let mut book_font = None;
     let mut text = None;
     let mut size = 32;
     let mut pages = 10;
@@ -64,6 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--font" => font = Some(value()?),
+            "--book-font" => book_font = Some(value()?),
             "--text" => text = Some(value()?),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,
@@ -92,12 +96,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => SAMPLE.repeat(60).into_bytes(),
     };
     let txt = Txt::parse(bytes);
-    let doc = txt.chapter(0);
-    let settings = Settings { size, ..Settings::default() };
+    let mut doc = txt.chapter(0);
+    let settings = Settings { size, book_fonts: book_font.is_some(), ..Settings::default() };
     let area = settings.area(SCREEN_SIZE);
 
     let engine = FontEngine::load(&mut NoCard, &family).map_err(|e| format!("{e:?}"))?;
     engine.set_render(Render { hinting, ..engine.render() });
+    if let Some(path) = &book_font {
+        let bytes: &'static [u8] = Box::leak(std::fs::read(path)?.into_boxed_slice());
+        let font = Font::new(FontData::Static(bytes)).map_err(|e| format!("{e:?}"))?;
+        engine.set_book(vec![BookFace { family: 1, face: Face::Regular, font }]);
+        for run in &mut doc.runs {
+            run.family = 1;
+        }
+    }
     let t = Instant::now();
     let laid = layout::layout(&doc, &engine, &settings, area.size);
     let layout_time = t.elapsed();

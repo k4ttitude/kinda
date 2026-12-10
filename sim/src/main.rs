@@ -438,6 +438,50 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
     }
+    typography_shots(dir, n + 6)
+}
+
+/// Book fonts on a card of its own holding only the test book that embeds
+/// fonts (`ui/src/reader/testdata/fonts.py`): its first page in the
+/// reader's font, the Features page, then the same page in the book's fonts.
+fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+    let card = std::env::temp_dir().join("kinda-sim-fonts-sd");
+    if card.exists() {
+        std::fs::remove_dir_all(&card)?;
+    }
+    std::fs::create_dir_all(&card)?;
+    std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    let features_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
+    let steps: [(&str, &[Event]); 5] = [
+        ("fonts-reader", &[tap(300, 820), tap(300, 2 + 48 + 96 + 96 + 54)]),
+        ("fonts-features", &[tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)]),
+        ("fonts-book-on", &[features_row(1)]),
+        ("fonts-book", &[tap(40, 90), tap(342, 600)]),
+        ("fonts-book-2", &[Event::Key(Key::Next)]),
+    ];
+    let mut ui = Ui::new(DirStorage::new(card));
+    ui.set_battery(Some(Battery { percent: 82, charging: false }));
+    let mut fb = Framebuffer::new(SCREEN_SIZE);
+    let mut ms = 0;
+    for (i, (name, events)) in steps.into_iter().enumerate() {
+        for &event in events {
+            ui.handle(event);
+            let Ok(_) = ui.render(&mut fb);
+            // The library indexes between inputs, as on the device.
+            while ui.deadline().is_some_and(|d| d <= ms) {
+                ui.tick(ms);
+                ui.work();
+                ms += 20;
+            }
+        }
+        let Ok(refresh) = ui.render(&mut fb);
+        ui.persist();
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        let fonts = ui.reader().map_or(0, kinda_ui::reader::Reader::font_bytes);
+        println!("{}: {:?} {refresh:?}, book fonts {fonts} bytes", path.display(), ui.screen());
+    }
     Ok(())
 }
 

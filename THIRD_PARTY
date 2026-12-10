@@ -10,6 +10,8 @@ Fonts (SIL Open Font License 1.1)
 ---------------------------------
 
 ui/fonts/Inter-*.ttf
+ui/src/reader/testdata/book-sans.ttf, and inside fonts.epub and sheets.epub there
+  (Inter Regular cut down to ASCII by fonts.py, for the Book fonts tests)
   Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
   License: ui/fonts/Inter-LICENSE.txt
 

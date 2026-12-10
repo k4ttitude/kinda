@@ -10,13 +10,29 @@
 use alloc::{string::String, vec::Vec};
 
 use super::{
-    OpenError, TocEntry, nfc,
-    css::{Decl, Sheet},
+    OpenError, TocEntry,
+    css::{FontFace, Sheet},
     doc::{Block, BlockKind, Doc, DocBuilder, Face, TextAlign},
+    embed::{self, Scheme},
+    engine::BookFace,
+    nfc,
     xml::{self, Token, Tokenizer, local},
     zip::{Zip, ZipError},
 };
-use crate::{gfx::text, storage::Storage};
+use crate::{
+    fonts::{Font, FontData, FontError},
+    gfx::text,
+    storage::Storage,
+};
+
+/// The largest embedded font file Kinda loads. Text faces are 30 to 700 KB;
+/// a full CJK font, which Kinda can't show anyway, runs to 10 MB.
+pub const MAX_FONT_FILE: u64 = 2 << 20;
+
+/// The most heap a book's embedded faces take together. The reader's own
+/// family takes up to `fonts::FAMILY_BUDGET` (6 MB) next to them in the
+/// 16 MB heap, with the open chapter and the caches.
+pub const BOOK_FONTS_BUDGET: u64 = 4 << 20;
 
 impl From<ZipError> for OpenError {
     fn from(e: ZipError) -> Self {
@@ -45,6 +61,15 @@ pub struct Epub {
     /// The fragment (`#id`) each contents entry points at, if any.
     anchors: Vec<Option<String>>,
     sheet: Sheet,
+    /// The embedded faces the CSS uses (`Sheet::used_faces`).
+    fonts: Vec<FontFace>,
+    /// Files `META-INF/encryption.xml` lists, by zip path.
+    scrambled: Vec<(String, Scheme)>,
+    /// The package's unique identifier, the IDPF scheme's key.
+    uid: String,
+    /// The first identifier that is a UUID, the Adobe scheme's key: a book
+    /// may name an ISBN as its unique identifier and carry a UUID besides.
+    uuid: String,
     pub title: String,
     pub author: String,
 }
@@ -199,10 +224,26 @@ impl Epub {
         let mut manifest: Vec<ManifestItem> = Vec::new();
         let mut spine_ids: Vec<String> = Vec::new();
         let mut ncx_id = None;
+        // The identifier the package names unique, else the first.
+        let (mut uid_id, mut uid, mut first_id) = (None, None, None);
+        let mut uuid = None;
         let mut tokens = Tokenizer::new(&opf);
         while let Some(t) = tokens.next() {
             let Token::Start { name, attrs, empty } = t else { continue };
             match local(name) {
+                "package" => uid_id = attrs.get("unique-identifier").map(xml::decoded),
+                "identifier" if !empty => {
+                    let id = attrs.get("id").map(xml::decoded);
+                    let text = String::from(xml::decoded(tokens.skip_element(name)).trim());
+                    if uuid.is_none() && embed::is_uuid(&text) {
+                        uuid = Some(text.clone());
+                    }
+                    if uid.is_none() && id.is_some() && id == uid_id {
+                        uid = Some(text);
+                    } else if first_id.is_none() {
+                        first_id = Some(text);
+                    }
+                }
                 "title" if title.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut title),
                 "creator" if author.is_empty() && !empty => collapse_into(tokens.skip_element(name), &mut author),
                 "item" => {
@@ -235,12 +276,13 @@ impl Epub {
             return Err(OpenError::Format("This EPUB has no chapters."));
         }
 
-        let mut sheet = Sheet::default();
-        for css in manifest.iter().filter(|m| m.media == "text/css") {
-            if let Ok(bytes) = zip.read(storage, &css.path) {
-                sheet.add(&utf8(bytes));
-            }
-        }
+        let sheet = read_sheets(&zip, storage, &manifest);
+        let fonts: Vec<FontFace> = sheet.used_faces().cloned().collect();
+        // Most books have no encryption.xml; without it nothing's scrambled.
+        let scrambled = match zip.read(storage, "META-INF/encryption.xml") {
+            Ok(bytes) => embed::listed(&utf8(bytes)).into_iter().map(|(uri, scheme)| (resolve("", &uri).0, scheme)).collect(),
+            Err(_) => Vec::new(),
+        };
 
         // Contents: EPUB 3 nav first, else the NCX. A book without either
         // still reads, with an empty contents screen.
@@ -267,7 +309,42 @@ impl Epub {
             }
         }
 
-        Ok(Self { zip, chapters, toc, anchors, sheet, title, author })
+        let uid = uid.or(first_id).unwrap_or_default();
+        let uuid = uuid.unwrap_or_else(|| uid.clone());
+        Ok(Self { zip, chapters, toc, anchors, sheet, fonts, scrambled, uid, uuid, title, author })
+    }
+
+    /// The embedded faces the book's CSS uses, loaded, within
+    /// `BOOK_FONTS_BUDGET` bytes in all: every family's regular face
+    /// first, the face most text needs, then the rest in CSS order.
+    /// A face that fails (a missing file, too big, not TTF or OTF, scrambled
+    /// with a scheme Kinda can't undo) is left out, so its text draws in the
+    /// reader's font: that is the error's handling.
+    pub fn load_fonts(&self, storage: &mut impl Storage) -> Vec<BookFace> {
+        let mut budget = BOOK_FONTS_BUDGET;
+        let mut out = Vec::new();
+        let regular = |f: &&FontFace| f.face == Face::Regular;
+        for face in self.fonts.iter().filter(regular).chain(self.fonts.iter().filter(|f| !regular(f))) {
+            if let Ok(font) = self.load_font(storage, face, budget.min(MAX_FONT_FILE)) {
+                budget = budget.saturating_sub(font.heap_bytes() as u64);
+                out.push(BookFace { family: face.family, face: face.face, font });
+            }
+        }
+        out
+    }
+
+    /// Loads one embedded face of at most `max` bytes.
+    fn load_font(&self, storage: &mut impl Storage, face: &FontFace, max: u64) -> Result<Font, FontError> {
+        let mut bytes = self.zip.read_max(storage, &face.path, max).map_err(|e| match e {
+            ZipError::Storage(e) => FontError::Storage(e),
+            ZipError::Corrupt | ZipError::Unsupported | ZipError::NotFound => FontError::Invalid,
+        })?;
+        if let Some(&(_, scheme)) = self.scrambled.iter().find(|(path, _)| path.eq_ignore_ascii_case(&face.path))
+            && !embed::unscramble(&mut bytes, scheme, if scheme == Scheme::Adobe { &self.uuid } else { &self.uid })
+        {
+            return Err(FontError::Invalid);
+        }
+        Font::new(FontData::Owned(bytes.into_boxed_slice()))
     }
 
     pub fn chapter_count(&self) -> usize {
@@ -300,6 +377,26 @@ impl Epub {
             self.toc.iter().zip(&self.anchors).filter(|(e, _)| e.chapter as usize == index).filter_map(|(_, a)| a.as_deref()).collect();
         Ok(xhtml_doc(&html, &self.sheet, &wanted))
     }
+}
+
+/// The book's stylesheets. Every sheet's `@font-face` rules go in first, so
+/// a `font-family` in one file finds a family another declares. Each file
+/// is read twice rather than all kept at once: a book may have many sheets,
+/// and fonts inlined as `data:` URLs make one sheet megabytes. A sheet that
+/// can't be read is left out; the book reads without its styles.
+fn read_sheets(zip: &Zip, storage: &mut impl Storage, manifest: &[ManifestItem]) -> Sheet {
+    let mut sheet = Sheet::default();
+    for css in manifest.iter().filter(|m| m.media == "text/css") {
+        if let Ok(bytes) = zip.read(storage, &css.path) {
+            sheet.add_font_faces(&utf8(bytes), |href| resolve(dir_of(&css.path), href).0);
+        }
+    }
+    for css in manifest.iter().filter(|m| m.media == "text/css") {
+        if let Ok(bytes) = zip.read(storage, &css.path) {
+            sheet.add(&utf8(bytes));
+        }
+    }
+    sheet
 }
 
 /// The largest chapter Kinda parses, uncompressed. The largest in the test
@@ -426,6 +523,8 @@ impl Tag {
 struct Open {
     tag: Tag,
     face: Face,
+    /// The embedded font family (`Run::family`).
+    family: u8,
     align: Option<TextAlign>,
     indent: Option<i16>,
     margin_left: u16,
@@ -444,6 +543,7 @@ struct Open {
 const ROOT: Open = Open {
     tag: Tag { bytes: [0; 12], len: 0 },
     face: Face::Regular,
+    family: 0,
     align: None,
     indent: None,
     margin_left: 0,
@@ -522,7 +622,7 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                 }
                 let mut decl = sheet.style(tag_str, attrs.get("class").unwrap_or(""));
                 if let Some(style) = attrs.get("style") {
-                    decl.merge(&Decl::parse(&xml::decoded(style)));
+                    decl.merge(&sheet.decl(&xml::decoded(style)));
                 }
                 if decl.hidden == Some(true) {
                     if !empty {
@@ -571,6 +671,9 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                     face = Face::new(bold, face.is_italic());
                 }
                 open.face = face;
+                if let Some(family) = decl.family {
+                    open.family = family;
+                }
                 if decl.align.is_some() {
                     open.align = decl.align;
                 }
@@ -615,6 +718,7 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                     }
                 }
                 b.set_face(open.face);
+                b.set_family(open.family);
                 stack.push(open);
                 top = open;
             }
@@ -641,6 +745,7 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                     b.start_block(block_style(&top, kind, 0));
                 }
                 b.set_face(top.face);
+                b.set_family(top.family);
             }
         }
     }
@@ -746,7 +851,7 @@ mod tests {
         assert!(doc.blocks[3].margin_left > 0);
         // Faces: "italic" and "bold" are their own runs.
         let faces: Vec<(&str, Face)> =
-            doc.block_runs(&doc.blocks[1]).map(|(r, f)| (&doc.text[r.start as usize..r.end as usize], f)).collect();
+            doc.block_runs(&doc.blocks[1]).map(|(r, f, _)| (&doc.text[r.start as usize..r.end as usize], f)).collect();
         assert!(faces.contains(&("italic ", Face::Italic)), "{faces:?}");
         assert!(faces.iter().any(|&(t, f)| t.starts_with("bold") && f == Face::Bold), "{faces:?}");
         // The anchor the contents point at.
@@ -789,6 +894,77 @@ mod tests {
         assert_eq!(doc.anchor("x"), Some(doc.blocks[1].text.start));
         assert_eq!(&doc.text[doc.anchor("n").unwrap() as usize..], "qux");
         assert_eq!(utf8(b"\xEF\xBB\xBF<html/>".to_vec()), "<html/>");
+    }
+
+    const FONTS: &[u8] = include_bytes!("testdata/fonts.epub");
+
+    #[test]
+    fn embedded_fonts_load_unscrambled_and_bad_ones_are_left_out() {
+        // Book Sans loads only with the key from the identifier the
+        // package names, not the ISBN before it.
+        let (mut s, e) = open(FONTS);
+        let used: Vec<(u8, Face, &str)> = e.fonts.iter().map(|f| (f.family, f.face, f.path.as_str())).collect();
+        assert_eq!(
+            used,
+            [
+                (1, Face::Regular, "OEBPS/fonts/sans.ttf"),
+                (1, Face::Bold, "OEBPS/fonts/missing-bold.ttf"),
+                (2, Face::Regular, "OEBPS/fonts/adobe.ttf"),
+                (3, Face::Regular, "OEBPS/fonts/broken.ttf"),
+                (4, Face::Regular, "OEBPS/fonts/locked.ttf"),
+            ]
+        );
+        // IDPF and Adobe unscramble; missing, garbage and encrypted don't
+        // load. Regular faces come first.
+        let loaded: Vec<(u8, Face)> = e.load_fonts(&mut s).iter().map(|f| (f.family, f.face)).collect();
+        assert_eq!(loaded, [(1, Face::Regular), (2, Face::Regular)]);
+        // A file over the cap isn't read.
+        assert_eq!(e.load_font(&mut s, &e.fonts[0], 1000).err(), Some(FontError::Storage(crate::storage::StorageError::TooBig)));
+        // Runs carry their family: body 1, the heading 2, `serif` the reader's.
+        let doc = e.chapter(&mut s, 0).unwrap();
+        let font_of = |text: &str| {
+            let at = doc.text.find(text).unwrap() as u32;
+            doc.runs.iter().rev().find(|r| r.start <= at).unwrap().family
+        };
+        assert_eq!((font_of("Embedded Fonts"), font_of("This paragraph is set"), font_of("names a font file")), (2, 1, 3));
+        assert_eq!(font_of("asks for serif"), 0);
+        assert_eq!(xhtml_doc(r#"<p style="font-family: 'Book Sans'">x</p>"#, &e.sheet, &[]).runs[0].family, 1, "style attributes too");
+    }
+
+    #[test]
+    fn fonts_resolve_across_many_large_sheets() {
+        // 30 sheets, 7.8 MB of CSS: one names the family, the last declares
+        // it. Each sheet is read alone, twice, never all at once.
+        let (mut s, e) = open(include_bytes!("testdata/sheets.epub"));
+        let loaded: Vec<(u8, Face)> = e.load_fonts(&mut s).iter().map(|f| (f.family, f.face)).collect();
+        assert_eq!(loaded, [(1, Face::Regular)]);
+        let doc = e.chapter(&mut s, 0).unwrap();
+        assert!(doc.runs.iter().any(|r| r.family == 1));
+    }
+
+    #[test]
+    fn truncated_and_garbage_fonts_fail_without_panicking() {
+        let font = include_bytes!("testdata/book-sans.ttf");
+        for len in [0, 4, 12, 100, 1000, font.len() / 2] {
+            assert!(Font::new(FontData::Owned(font[..len].into())).is_err(), "{len} bytes");
+        }
+        // Without its last byte it still parses (no table reads that far),
+        // and must shape and draw without panicking.
+        let short = Font::new(FontData::Owned(font[..font.len() - 1].into())).unwrap();
+        let engine = crate::reader::engine::FontEngine::builtin();
+        engine.set_book(alloc::vec![BookFace { family: 1, face: Face::Regular, font: short }]);
+        let doc = xhtml_doc("<p>Hello, world</p>", &Sheet::default(), &[]);
+        let mut doc = doc;
+        doc.runs[0].family = 1;
+        let settings = crate::reader::layout::Settings::default();
+        let laid = crate::reader::layout::layout(&doc, &engine, &settings, embedded_graphics::prelude::Size::new(600, 900));
+        let area = settings.area(crate::SCREEN_SIZE);
+        let Ok(()) = crate::reader::layout::draw_page(&doc, &laid, 0, &engine, &settings, area, &mut crate::view::NullTarget);
+        let mut garbage = font.to_vec();
+        for (i, b) in garbage.iter_mut().enumerate().skip(12) {
+            *b = (i * 31) as u8;
+        }
+        assert!(Font::new(FontData::Owned(garbage.into())).is_err());
     }
 
     #[test]

@@ -54,11 +54,12 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
         }
         _ => {
             frame.group(s::FEATURES, None);
-            // Soft hyphens in the book always break; the others aren't built
-            // yet. A tap opens the stub that says so.
-            for (label, on) in [(s::HYPHENATION, true), (s::BOOK_FONTS, false), (s::FOCUS_READING, false)] {
+            // Soft hyphens in the book always break, and Focus reading isn't
+            // built yet: a tap opens the stub that says so.
+            let book_fonts = Action::SetBookFonts(!settings.book_fonts);
+            for (label, on, action) in [(s::HYPHENATION, true, other), (s::BOOK_FONTS, settings.book_fonts, book_fonts), (s::FOCUS_READING, false, other)] {
                 let row = frame.setting(label, Control::Toggle(on), true);
-                frame.tappable(row, other);
+                frame.tappable(row, action);
             }
             frame.row(&Row::link(s::RULED_LINES, open(Screen::Stub(Stub::RuledLines))), true);
             let hintings = [Hinting::Off, Hinting::Light, Hinting::Full];

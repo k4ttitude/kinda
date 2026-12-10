@@ -132,8 +132,15 @@ impl Zip {
 
     /// The uncompressed content of entry `name`.
     pub fn read(&self, storage: &mut impl Storage, name: &str) -> Result<Vec<u8>, ZipError> {
+        self.read_max(storage, name, MAX_READ)
+    }
+
+    /// The uncompressed content of entry `name`, if it and its compressed
+    /// form take at most `max` bytes; else `TooBig`, before reading.
+    pub fn read_max(&self, storage: &mut impl Storage, name: &str, max: u64) -> Result<Vec<u8>, ZipError> {
         let entry = self.entry(name).ok_or(ZipError::NotFound)?;
-        if u64::from(entry.size) > MAX_READ || u64::from(entry.compressed) > MAX_READ {
+        let max = max.min(MAX_READ);
+        if u64::from(entry.size) > max || u64::from(entry.compressed) > max {
             return Err(ZipError::Storage(StorageError::TooBig));
         }
         // One read for the local header and the data: the local name and

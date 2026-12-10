@@ -91,6 +91,9 @@ pub struct Block {
 pub struct Run {
     pub start: u32,
     pub face: Face,
+    /// The book's embedded font family (`css::FontFace::family`), or 0 for
+    /// the reader's font.
+    pub family: u8,
 }
 
 /// A chapter, laid out from `blocks` over `text`.
@@ -115,13 +118,13 @@ impl Doc {
         &self.text[block.text.start as usize..block.text.end as usize]
     }
 
-    /// The runs of `block` as (byte range in `text`, face).
-    pub fn block_runs(&self, block: &Block) -> impl Iterator<Item = (Range<u32>, Face)> + '_ {
+    /// The runs of `block` as (byte range in `text`, face, font family).
+    pub fn block_runs(&self, block: &Block) -> impl Iterator<Item = (Range<u32>, Face, u8)> + '_ {
         let runs = &self.runs[block.runs.start as usize..block.runs.end as usize];
         let end = block.text.end;
         runs.iter().enumerate().map(move |(i, run)| {
             let next = runs.get(i + 1).map_or(end, |r| r.start);
-            (run.start..next, run.face)
+            (run.start..next, run.face, run.family)
         })
     }
 
@@ -142,6 +145,7 @@ pub struct DocBuilder {
     /// Style for the next block.
     next: Block,
     face: Face,
+    family: u8,
     /// The last character pushed into the open block was a space.
     space: bool,
     /// Anchors waiting for the next text, which is where they point.
@@ -168,6 +172,11 @@ impl DocBuilder {
 
     pub fn face(&self) -> Face {
         self.face
+    }
+
+    /// The font family of text pushed from now on (`Run::family`).
+    pub fn set_family(&mut self, family: u8) {
+        self.family = family;
     }
 
     /// Appends text, collapsing whitespace. Text before any `start_block`
@@ -206,8 +215,8 @@ impl DocBuilder {
             self.doc.text.push(' ');
         }
         let start = self.doc.text.len() as u32;
-        if self.doc.runs.len() as u32 == block.runs.start || self.doc.runs.last().is_none_or(|r| r.face != self.face) {
-            self.doc.runs.push(Run { start, face: self.face });
+        if self.doc.runs.len() as u32 == block.runs.start || self.doc.runs.last().is_none_or(|r| (r.face, r.family) != (self.face, self.family)) {
+            self.doc.runs.push(Run { start, face: self.face, family: self.family });
         }
         for id in self.anchors.drain(..) {
             self.doc.anchors.push((id, start));
@@ -318,7 +327,7 @@ mod tests {
         b.set_face(Face::Regular);
         b.push_text(" c");
         let doc = b.finish();
-        let runs: Vec<_> = doc.block_runs(&doc.blocks[0]).map(|(r, f)| (&doc.text[r.start as usize..r.end as usize], f)).collect();
+        let runs: Vec<_> = doc.block_runs(&doc.blocks[0]).map(|(r, f, _)| (&doc.text[r.start as usize..r.end as usize], f)).collect();
         // The space between runs ends the run before it.
         assert_eq!(runs, [("a ", Face::Regular), ("b ", Face::Italic), ("c", Face::Regular)]);
     }

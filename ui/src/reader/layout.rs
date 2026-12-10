@@ -33,6 +33,10 @@ pub struct Settings {
     /// Space between paragraphs, 1/16 line.
     pub paragraph_space: u16,
     pub margins: Margins,
+    /// Draw text in the fonts an EPUB embeds (its `@font-face` rules)
+    /// instead of the reader's font. `Reader` loads them; layout only sees
+    /// the engine.
+    pub book_fonts: bool,
 }
 
 /// Line heights the typography panel offers, in percent of the size: below
@@ -123,6 +127,7 @@ impl Default for Settings {
             indent: 22,
             paragraph_space: 0,
             margins: Margins { top: 52, bottom: 56, left: 40, right: 40 },
+            book_fonts: false,
         }
     }
 }
@@ -220,13 +225,15 @@ impl Layout {
     }
 }
 
-fn body_style(settings: &Settings, face: Face, kind: BlockKind) -> Style {
+fn body_style(settings: &Settings, face: Face, family: u8, kind: BlockKind) -> Style {
     let step = match kind {
         BlockKind::Heading(1) => 2,
         BlockKind::Heading(2 | 3) => 1,
         BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::ListItem | BlockKind::Rule => 0,
     };
-    Style { face, size: settings.size, step }
+    // With Book fonts off, the book's families are never asked for, even
+    // if another book's are still in the engine.
+    Style { face, size: settings.size, step, family: if settings.book_fonts { family } else { 0 } }
 }
 
 /// Lays out `doc` for a text area of `area` px.
@@ -243,7 +250,9 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
     let mut prev_kind = None;
 
     for (bi, block) in doc.blocks.iter().enumerate() {
-        let style = body_style(settings, Face::Regular, block.kind);
+        // Line height and baseline follow the block's first font.
+        let family = doc.block_runs(block).next().map_or(0, |(_, _, family)| family);
+        let style = body_style(settings, Face::Regular, family, block.kind);
         let m = engine.metrics(style);
         let line_h = if style.step == 0 { lh } else { lh.max((m.size * 6).div_ceil(5) as i32) };
         let baseline = (line_h - m.ascent - m.descent) / 2 + m.ascent;
@@ -286,11 +295,15 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
             });
         } else {
             glyphs.clear();
-            for (range, face) in doc.block_runs(block) {
+            // The widest hyphen of the block's faces: a line's hyphen draws in
+            // the face its last run has, so this one never runs past the edge.
+            let mut hyphen16 = 0;
+            for (range, face, family) in doc.block_runs(block) {
                 let s = &doc.text[range.start as usize..range.end as usize];
-                engine.shape(Style { face, ..style }, s, range.start, &mut glyphs);
+                let run = body_style(settings, face, family, block.kind);
+                engine.shape(run, s, range.start, &mut glyphs);
+                hyphen16 = hyphen16.max(engine.hyphen(run).advance16);
             }
-            let hyphen16 = engine.hyphen(style).advance16;
             break_lines(&glyphs, text, block.text.end, hyphen16, width, indent, align, |range, natural16, gap16, hyphen, first| {
                 let x = if first { indent } else { 0 };
                 let room = width - x;
@@ -479,7 +492,7 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
             target.fill_solid(&rule, INK)?;
             continue;
         }
-        let mut last_style = body_style(settings, Face::Regular, block.kind);
+        let mut last_style = body_style(settings, Face::Regular, 0, block.kind);
         // The engine drops ink outside its band: twice the font size above
         // the baseline to once below.
         // Fits: the engine draws at most 80 px.
@@ -488,13 +501,13 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
             continue;
         }
         let mut pen16 = (left + i32::from(line.x)) * 16;
-        for (range, face) in doc.block_runs(block) {
+        for (range, face, family) in doc.block_runs(block) {
             let start = range.start.max(line.text.start);
             let end = range.end.min(line.text.end);
             if start >= end {
                 continue;
             }
-            let style = body_style(settings, face, block.kind);
+            let style = body_style(settings, face, family, block.kind);
             last_style = style;
             glyphs.clear();
             engine.shape(style, &doc.text[start as usize..end as usize], start, &mut glyphs);
@@ -548,7 +561,7 @@ mod tests {
 
     fn line_width16(doc: &Doc, line: &Line) -> i32 {
         let mut glyphs = Vec::new();
-        let style = Style { face: Face::Regular, size: 32, step: 0 };
+        let style = Style { face: Face::Regular, size: 32, step: 0, family: 0 };
         FontEngine::builtin().shape(style, &doc.text[line.text.start as usize..line.text.end as usize], line.text.start, &mut glyphs);
         let spaces = glyphs.iter().filter(|g| doc.text.as_bytes()[g.cluster as usize] == b' ').count() as i32;
         glyphs.iter().map(|g| g.advance16).sum::<i32>() + spaces * i32::from(line.gap16)
