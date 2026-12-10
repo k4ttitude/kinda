@@ -231,7 +231,8 @@ fn bake_art(path: &Path, out: &Path, code: &mut String) {
     resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     let gray = |px: &resvg::tiny_skia::PremultipliedColorU8| {
         let luma = (u32::from(px.red()) * 3 + u32::from(px.green()) * 6 + u32::from(px.blue())) / 10;
-        (luma >> 4) as u8
+        // The nearest of 16 even steps of 17 luma, as covers round; 255 gives 15, so it fits.
+        ((luma + 8) / 17) as u8
     };
     let packed: Vec<u8> = pixmap
         .pixels()

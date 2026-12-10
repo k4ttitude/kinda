@@ -97,11 +97,15 @@ const _: () = assert!(ART_SIZE.width <= crate::SCREEN_SIZE.width && ART_SIZE.hei
 
 /// Draws the built-in art with its top-left corner at `at`, in its own grays.
 pub fn art<D: DrawTarget<Color = Gray4>>(target: &mut D, at: Point) -> Result<(), D::Error> {
-    let width = ART_SIZE.width as usize;
-    let colors = assets::ART_BITS
+    target.fill_contiguous(&Rectangle::new(at, ART_SIZE), packed_grays(assets::ART_BITS, ART_SIZE.width as usize))
+}
+
+/// The pixels of a `width`-wide picture packed two a byte, the first in the
+/// high nibble, rows padded to whole bytes: the layout of covers and the art.
+pub(crate) fn packed_grays(packed: &[u8], width: usize) -> impl Iterator<Item = Gray4> + '_ {
+    packed
         .chunks_exact(width.div_ceil(2))
-        .flat_map(|row| row.iter().flat_map(|&b| [Gray4::new(b >> 4), Gray4::new(b & 15)]).take(width));
-    target.fill_contiguous(&Rectangle::new(at, ART_SIZE), colors)
+        .flat_map(move |row| row.iter().flat_map(|&b| [Gray4::new(b >> 4), Gray4::new(b & 15)]).take(width))
 }
 
 /// Draws `icon` with its top-left corner at `at`. Only the icon's ink is drawn.
@@ -140,6 +144,7 @@ fn ink_pixels(bits: &[u8], width: usize, height: usize, at: Point, color: Gray4)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn dither_keeps_black_and_white_and_scales_grays() {
@@ -174,9 +179,22 @@ mod tests {
     }
 
     #[test]
-    fn art_is_baked_whole() {
-        let row_bytes = (ART_SIZE.width as usize).div_ceil(2);
-        assert_eq!(assets::ART_BITS.len(), row_bytes * ART_SIZE.height as usize);
+    fn art_is_baked_whole_and_black() {
+        let pixels: Vec<u8> = packed_grays(assets::ART_BITS, ART_SIZE.width as usize).map(|g| g.luma()).collect();
+        assert_eq!(pixels.len(), (ART_SIZE.width * ART_SIZE.height) as usize);
+        // The SVG's dark-mode rule turns the logo white; resvg must keep skipping
+        // it, or the lock screen is white on white.
+        let ink = pixels.iter().filter(|&&l| l < 8).count();
+        assert!(ink * 10 > pixels.len(), "only {ink} of {} pixels are dark", pixels.len());
+        assert!(pixels.contains(&0) && pixels.contains(&15));
+    }
+
+    #[test]
+    fn packed_grays_reads_high_nibble_first_and_skips_row_padding() {
+        // Two rows of 3 pixels: 2 bytes a row, the last low nibble is padding.
+        let packed = [0x12, 0x3F, 0x45, 0x6F];
+        let grays: Vec<u8> = packed_grays(&packed, 3).map(|g| g.luma()).collect();
+        assert_eq!(grays, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

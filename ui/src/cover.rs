@@ -9,6 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 use crate::{
+    gfx,
     reader::{epub, progress::fnv, zip::ZipError},
     storage::{Storage, StorageError},
 };
@@ -90,11 +91,7 @@ impl Image {
 
     /// Draws the image with its top-left corner at `at`.
     pub fn draw<D: DrawTarget<Color = Gray4>>(&self, target: &mut D, at: Point) -> Result<(), D::Error> {
-        let width = usize::from(self.width);
-        let colors = self.packed.chunks_exact(Self::row_bytes(self.width)).flat_map(|row| {
-            row.iter().flat_map(|&b| [Gray4::new(b >> 4), Gray4::new(b & 15)]).take(width)
-        });
-        target.fill_contiguous(&Rectangle::new(at, self.size()), colors)
+        target.fill_contiguous(&Rectangle::new(at, self.size()), gfx::packed_grays(&self.packed, usize::from(self.width)))
     }
 
     /// The cache file's bytes for the picture of the source hashed `hash`.
