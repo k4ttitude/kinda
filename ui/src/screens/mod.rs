@@ -138,8 +138,8 @@ pub struct Recent {
 /// Lays out `screen` on `frame`: draws it, or finds what a tap hits.
 pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame: &mut Frame<'_, D>) {
     match screen {
-        Screen::Home { page: 0 } => home::main(frame, ctx.recent),
-        Screen::Home { .. } => home::more(frame),
+        Screen::Home => home::main(frame, ctx.recent),
+        Screen::Files => home::files(frame),
         Screen::Settings => settings(frame),
         Screen::ReaderDefaults => reader_defaults(frame),
         Screen::StatusBar { page } => statusbar::build(frame, page),

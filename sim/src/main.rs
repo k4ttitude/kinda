@@ -265,8 +265,8 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let steps = [
         ("home", None),
-        ("home-more", Some(Event::Key(Key::Next))),
-        ("home-again", Some(Event::Key(Key::Prev))),
+        ("files", Some(tap(640, 1165))),
+        ("home-again", Some(tap(40, 90))),
         ("settings", Some(tap(150, 1165))),
         ("reader-defaults", Some(tap(300, 2 + 48 + 96 + 120 + 60))),
         ("statusbar", Some(tap(300, 2 + 48 + 96 + 96 + 48))),

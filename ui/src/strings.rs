@@ -12,6 +12,7 @@ pub const LIBRARY: &str = "Library";
 pub const MORE: &str = "more";
 pub const LESS: &str = "Less";
 pub const MORE_LEGEND: &str = "More";
+pub const FILES: &str = "Files";
 pub const FILE_BROWSER: &str = "File browser";
 pub const FILE_BROWSER_SUB: &str = "Every file and folder on the SD card";
 pub const FILE_TRANSFER: &str = "File transfer";

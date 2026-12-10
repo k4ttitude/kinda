@@ -41,8 +41,10 @@ use crate::screens::Status;
 /// Every screen Kinda can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
-    /// Home; page 0 is the main page, page 1 the "..." page.
-    Home { page: u8 },
+    Home,
+    /// File browser and File transfer, opened from home's "..."
+    /// (`03-files.html`).
+    Files,
     Settings,
     ReaderDefaults,
     /// Status bar settings with the exercise 1 preview; two pages.
@@ -144,25 +146,24 @@ impl Screen {
     /// How many pages the screen has.
     pub const fn pages(self) -> u8 {
         match self {
-            Screen::Home { .. } | Screen::StatusBar { .. } => 2,
+            Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
-            Screen::Home { page } | Screen::StatusBar { page } | Screen::Typography { page } => page,
-            Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::StatusBar { page } | Screen::Typography { page } => page,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
     const fn with_page(self, page: u8) -> Self {
         match self {
-            Screen::Home { .. } => Screen::Home { page },
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other @ (Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -450,7 +451,7 @@ impl<S: Storage> Ui<S> {
     /// Starts on home, with the whole screen to draw.
     pub fn new(storage: S) -> Self {
         let mut stack = Vec::with_capacity(MAX_DEPTH);
-        stack.push(Screen::Home { page: 0 });
+        stack.push(Screen::Home);
         let mut ui = Self {
             stack,
             dirty: Some(Refresh::Screen),
@@ -1048,7 +1049,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1320,7 +1321,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1338,7 +1339,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let screen = match screen {
             Screen::Typography { .. } | Screen::Step(_) => {
@@ -1353,7 +1354,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1406,7 +1407,7 @@ impl<S: Storage> Ui<S> {
     /// After going back or home: home shows fresh progress.
     fn arrived(&mut self) {
         match self.screen() {
-            Screen::Home { .. } => {
+            Screen::Home => {
                 self.flush();
                 self.load_recent();
             }
@@ -1419,12 +1420,12 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
     fn home(&mut self) {
-        let home = Screen::Home { page: 0 };
+        let home = Screen::Home;
         if self.stack != [home] {
             self.stack.clear();
             self.stack.push(home);
@@ -1495,7 +1496,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home { .. } | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -1645,7 +1646,7 @@ mod tests {
     #[test]
     fn starts_on_home_and_draws_once() {
         let mut ui = new();
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         assert_eq!(rendered(&mut ui), None);
     }
@@ -1656,7 +1657,7 @@ mod tests {
         tap(&mut ui, 150, 1165);
         assert_eq!(ui.screen(), Screen::Settings);
         tap(&mut ui, 40, 90); // the header's back button
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
     }
 
     #[test]
@@ -1667,7 +1668,7 @@ mod tests {
         assert_eq!(ui.screen(), Screen::ReaderDefaults);
         rendered(&mut ui);
         ui.handle(Event::Key(Key::Home));
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         // Already home: nothing to redraw.
         ui.handle(Event::Key(Key::Home));
@@ -1675,18 +1676,22 @@ mod tests {
     }
 
     #[test]
-    fn keys_swipes_and_more_turn_home_pages() {
+    fn more_opens_files_and_back_returns_home() {
         let mut ui = new();
+        // Home is one page: keys and swipes don't leave it.
         ui.handle(Event::Key(Key::Next));
-        assert_eq!(ui.screen(), Screen::Home { page: 1 });
-        ui.handle(Event::Key(Key::Next));
-        assert_eq!(ui.screen(), Screen::Home { page: 1 }, "no page past the last");
-        ui.handle(Event::Swipe(Swipe::Down));
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        ui.handle(Event::Swipe(Swipe::Up));
+        assert_eq!(ui.screen(), Screen::Home);
         tap(&mut ui, 640, 1165); // "..."
-        assert_eq!(ui.screen(), Screen::Home { page: 1 });
-        tap(&mut ui, 640, 1165); // "<"
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Files);
+        tap(&mut ui, 640, 1165); // no home row on Files: nothing there
+        assert_eq!(ui.screen(), Screen::Files);
+        tap(&mut ui, 300, 2 + 48 + 96 + 60); // File browser
+        assert_eq!(ui.screen(), Screen::Stub(Stub::FileBrowser));
+        tap(&mut ui, 40, 90);
+        assert_eq!(ui.screen(), Screen::Files);
+        tap(&mut ui, 40, 90); // the header's back button
+        assert_eq!(ui.screen(), Screen::Home);
     }
 
     #[test]
@@ -2168,7 +2173,7 @@ mod tests {
         // Back on the menu leaves the book.
         ui.act(Action::Menu(true));
         ui.act(Action::CloseBook);
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
     }
 
     #[test]
@@ -2209,10 +2214,10 @@ mod tests {
         ui.act(Action::Menu(true));
         ui.act(Action::Open(Screen::Library { page: 0 }));
         ui.act(Action::OpenBook(0));
-        assert_eq!(ui.stack, [Screen::Home { page: 0 }, Screen::Reader]);
+        assert_eq!(ui.stack, [Screen::Home, Screen::Reader]);
         ui.act(Action::Menu(true));
         ui.act(Action::CloseBook);
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
     }
 
     #[test]
@@ -2222,14 +2227,14 @@ mod tests {
             ui.act(Action::Open(Screen::Settings));
         }
         assert_eq!(ui.stack.len(), MAX_DEPTH);
-        assert_eq!(ui.stack[0], Screen::Home { page: 0 });
+        assert_eq!(ui.stack[0], Screen::Home);
     }
 
     #[test]
     fn every_screen_draws_and_hit_tests() {
         let screens = [
-            Screen::Home { page: 0 },
-            Screen::Home { page: 1 },
+            Screen::Home,
+            Screen::Files,
             Screen::Settings,
             Screen::ReaderDefaults,
             Screen::StatusBar { page: 0 },
@@ -2263,6 +2268,7 @@ mod tests {
         }
         // Every screen with a header goes back with its back button.
         let with_header = [
+            Screen::Files,
             Screen::Settings,
             Screen::ReaderDefaults,
             Screen::StatusBar { page: 1 },
@@ -2281,7 +2287,7 @@ mod tests {
             let mut ui = new();
             ui.act(Action::Open(screen));
             tap(&mut ui, 40, 90);
-            assert_eq!(ui.screen(), Screen::Home { page: 0 }, "{screen:?}");
+            assert_eq!(ui.screen(), Screen::Home, "{screen:?}");
         }
     }
 
@@ -2298,11 +2304,11 @@ mod tests {
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
         // The library row on home is under the dialog's background.
         tap(&mut ui, 300, 820);
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
         assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)));
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.overlay(), None, "a key closes it");
-        assert_eq!(ui.screen(), Screen::Home { page: 0 }, "and does nothing else");
+        assert_eq!(ui.screen(), Screen::Home, "and does nothing else");
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
     }
 
@@ -2384,7 +2390,7 @@ mod tests {
         // A tap below closes it and doesn't reach home.
         tap(&mut ui, 300, 820);
         assert_eq!(ui.overlay(), None);
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
         assert_eq!(Device::load(&mut ui.storage).unwrap().light, Light { on: true, brightness: 45, warmth: 30 });
         // Restored at the next start.
         let storage = core::mem::take(&mut ui.storage);
@@ -2436,7 +2442,7 @@ mod tests {
         let mut ui = new();
         ui.handle(Event::Key(Key::Next));
         ui.handle(Event::Swipe(Swipe::Down));
-        assert_eq!(ui.screen(), Screen::Home { page: 0 });
+        assert_eq!(ui.screen(), Screen::Home);
         assert_eq!(ui.overlay(), None);
     }
 

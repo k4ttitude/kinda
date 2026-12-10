@@ -79,9 +79,9 @@ def pager(cur, total):
             f'<div class="mid">Page {cur} of {total}</div><div class="iconbtn{n}">{icon("next")}</div></div>')
 
 
-def homebar(more_open):
+def homebar():
     return (f'<div class="homebar"><div class="set">{icon("gear")}<span>Settings</span></div>'
-            f'<div class="iconbtn">{icon("back" if more_open else "more")}</div></div>')
+            f'<div class="iconbtn">{icon("more")}</div></div>')
 
 
 def rows(*items):
@@ -352,14 +352,14 @@ def home():
     <div class="spacer"></div><div class="s">Chapter 22 of 61</div>{progress(38)}<div class="s">38% · 3 h 12 min left</div></div></div>""",
                   group("Reading, last 18 weeks", go=""), heatmap(),
                   group("Library", go=""), f'<div class="recent">{recent_covers(BOOKS[1:5])}</div>',
-                  homebar(False), css=HOME_CSS)
+                  homebar(), css=HOME_CSS)
 
 
-@page("03-home-more.html", "Home, more")
-def home_more():
-    return screen(strip(), rows(row("File browser", "folder", sub="Every file and folder on the SD card", kind="tall"),
-                                row("File transfer", "transfer", sub="Send books from a browser", kind="tall")),
-                  homebar(True))
+@page("03-files.html", "Files")
+def files():
+    return screen(strip(), header("Files"),
+                  rows(row("File browser", "folder", sub="Every file and folder on the SD card", kind="tall"),
+                       row("File transfer", "transfer", sub="Send books from a browser", kind="tall")))
 
 
 @page("03-home-no-book.html", "Home, nothing read yet")
@@ -368,7 +368,7 @@ def home_no_book():
                   empty("book", "Pick a book to start", "Your progress and reading time show up here once you open one.",
                         btn("Open library", primary=True)), "</div>",
                   group("Library", go=""), f'<div class="recent">{recent_covers(BOOKS[5:9])}</div>',
-                  homebar(False), css=HOME_CSS)
+                  homebar(), css=HOME_CSS)
 
 
 # ================================================================ 04 library

@@ -1,8 +1,8 @@
 //! Home: continue reading, the reading heatmap, recent books, and the last
-//! row (`03-home.html`); page 2 holds File browser and File transfer
-//! (`03-home-more.html`). The current and recent books are real once a book
-//! has been opened; covers, the heatmap and the book count are placeholders
-//! until M4 and exercise 3.
+//! row (`03-home.html`), whose "..." opens Files: File browser and File
+//! transfer under a header with a back button (`03-files.html`). The current
+//! and recent books are real once a book has been opened; covers, the heatmap
+//! and the book count are placeholders until M4 and exercise 3.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -30,16 +30,16 @@ pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Rec
     heatmap(frame);
     frame.group(s::LIBRARY, Some(open(Screen::Library { page: 0 })));
     recent(frame, books.get(1..).unwrap_or(&[]));
-    frame.homebar(open(Screen::Settings), false);
+    frame.homebar(open(Screen::Settings), open(Screen::Files));
 }
 
-pub fn more<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+pub fn files<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     strip(frame, false);
+    frame.header(s::FILES, true);
     frame.rows(&[
         Row::link(s::FILE_BROWSER, open(Screen::Stub(Stub::FileBrowser))).sub(s::FILE_BROWSER_SUB).lead(Icon::Folder),
         Row::link(s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))).sub(s::FILE_TRANSFER_SUB).lead(Icon::Transfer),
     ]);
-    frame.homebar(open(Screen::Settings), true);
 }
 
 /// The current book: big cover, title, author, chapter and progress. Sample

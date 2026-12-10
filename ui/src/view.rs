@@ -368,8 +368,8 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
     }
 
-    /// Home's last row: Settings left, "..." (or "<" on page 2) right (`homebar`).
-    pub fn homebar(&mut self, settings: Action, more_open: bool) {
+    /// Home's last row: Settings left, "..." right (`homebar`).
+    pub fn homebar(&mut self, settings: Action, more: Action) {
         let area = self.take_bottom(FOOTER);
         let y = area.top_left.y;
         let side = IconSize::M as i32;
@@ -377,9 +377,9 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let font = &text::REGULAR_30;
         let label_left = LEFT + side + ROW_GAP;
         self.text(font, crate::strings::SETTINGS, Point::new(label_left, y + (FOOTER as i32 - font.line_height()) / 2), 300, Align::Left, INK);
-        let more = Rectangle::new(Point::new(SAFE.top_left.x + (SAFE.size.width - ICON_BUTTON) as i32, y), Size::new(ICON_BUTTON, FOOTER));
-        self.icon_in(if more_open { Icon::Back } else { Icon::More }, IconSize::M, more);
-        self.tappable(more, if more_open { Action::PrevPage } else { Action::NextPage });
+        let button = Rectangle::new(Point::new(SAFE.top_left.x + (SAFE.size.width - ICON_BUTTON) as i32, y), Size::new(ICON_BUTTON, FOOTER));
+        self.icon_in(Icon::More, IconSize::M, button);
+        self.tappable(button, more);
         self.tappable(Rectangle::new(area.top_left, Size::new(area.size.width - ICON_BUTTON, FOOTER)), settings);
     }
 
