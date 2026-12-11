@@ -350,3 +350,61 @@ fn frame_rows_needs_a_whole_aligned_frame() {
     assert!(frame_rows(&mut bytes[1..=FRAME_BYTES]).is_none(), "misaligned");
     assert!(frame_rows(&mut bytes[..FRAME_BYTES - 4]).is_none(), "short");
 }
+
+/// A page turn of black text on white: lines of glyph-sized black bars,
+/// the old page shifted by 20 px so every black and white pair occurs.
+fn black_text_pages() -> (Gray, Gray) {
+    let (mut old, mut new) = (Gray::new(), Gray::new());
+    for (image, shift) in [(&mut new, 0), (&mut old, 20)] {
+        for y in (60 + shift..1150).step_by(40) {
+            for x in (40..640).step_by(9) {
+                image.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(5, 24)), Gray4::BLACK).unwrap();
+            }
+        }
+    }
+    (old, new)
+}
+
+#[test]
+fn driven_phases_skip_the_no_op_lead_in_and_tail() {
+    let fast = &waveform::GC16_FAST[..];
+    let all = || (0..GATE_ROWS, 0..CHUNKS);
+    // Black text: black to white starts at phase 16; phase 35 drives nothing.
+    let (old, new) = black_text_pages();
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 0), 16..35);
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 1), 15..35);
+    // A lead past phase 0 stops there.
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 20), 0..35);
+    // An empty box drives nothing.
+    assert_eq!(driven_phases(fast, &old, &new, 0..0, 0..CHUNKS, 1), 36..36);
+    assert_eq!(driven_phases(fast, &old, &new, 0..GATE_ROWS, 5..5, 1), 36..36);
+    // The same page again: only the reinforcement of black and white.
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &new, &new, rows, chunks, 1), 32..35);
+    // All white, nothing changes: white is reinforced in phases 33 and 34.
+    let white = Gray::new();
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &white, &white, rows, chunks, 0), 33..35);
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &white, &white, rows, chunks, 1), 32..35);
+    // Every gray: a pixel going to a light gray drives phase 1, so the lead
+    // reaches phase 0. The scan stops early here and must still find the end.
+    let (old, new) = text_pages();
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 0), 1..35);
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 1), 0..35);
+    // A gray that stays the same is never driven: nothing to do.
+    let mut flat = Gray::new();
+    flat.fill_solid(&Rectangle::new(Point::zero(), Size::new(WIDTH, HEIGHT)), Gray4::new(1)).unwrap();
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &flat, &flat, rows, chunks, 1), 36..36);
+    // Only the box counts: a small change in a white box.
+    let mut dot = Gray::new();
+    dot.fill_solid(&Rectangle::new(Point::new(5, 5), Size::new(9, 9)), Gray4::BLACK).unwrap();
+    assert_eq!(driven_phases(fast, &white, &dot, 670..679, 0..1, 1), 20..35);
+    assert_eq!(driven_phases(fast, &white, &dot, 0..600, 0..CHUNKS, 1), 32..35);
+}

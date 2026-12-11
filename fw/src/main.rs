@@ -453,6 +453,13 @@ const SCAN_US: u32 = 11_800;
 /// for the update to end (see `Updating`).
 const POLL_SPARE_US: u32 = 1_500;
 
+/// No-op phases a `Fast` update scans before the first phase that drives a
+/// pixel. Each costs one phase period, about 18 ms. A guess from the page
+/// turn plan, with no datasheet reason behind it: taps start at the first
+/// driven phase and look right. Set it to 0 once a device test shows the
+/// first driven phase lands the same.
+const FAST_LEAD_PHASES: usize = 1;
+
 /// Waits until `at`: yields to the input poller while there's room for a
 /// poll, then spins, so a poll never pushes a phase late.
 async fn wait_until(at: Instant) {
@@ -475,9 +482,10 @@ struct Screen {
 impl Screen {
     /// Powers the panel, turns `shown` into `next` in gate rows `rows` and
     /// chunks `chunks` with `drive`, and powers it off again. A tap starts at
-    /// the first phase a pixel in its region needs. Returns whether the
-    /// panel shows `next` now. Pixels outside `chunks` must be the same in
-    /// both images.
+    /// the first phase a pixel in its region needs; a fast update also starts
+    /// there (less `FAST_LEAD_PHASES`) and ends at the last phase that
+    /// drives one. Returns whether the panel shows `next` now. Pixels
+    /// outside `chunks` must be the same in both images.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -497,12 +505,21 @@ impl Screen {
         let _running = updating.start();
         let started = Instant::now();
         let (all_phases, skip) = drive.waveform();
-        // Every phase before `from_phase` leaves each pixel of the region alone.
-        let from_phase = match drive {
-            Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone()),
-            Drive::Full | Drive::Gc16 | Drive::Fast => 0,
+        // The phases before `phases` leave each pixel of the region alone,
+        // and so do those after it for `Fast`. `Fast` also scans
+        // `FAST_LEAD_PHASES` no-op phases first.
+        let phases = match drive {
+            Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
+            Drive::Fast => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
+            Drive::Full | Drive::Gc16 => 0..all_phases.len(),
         };
-        let waveform = &all_phases[from_phase..];
+        let from_phase = phases.start;
+        // Both helpers return a range inside the waveform. If one ever
+        // didn't, the whole waveform still shows `next`.
+        let waveform = all_phases.get(phases.clone()).unwrap_or_else(|| {
+            log::error!("phases {phases:?} outside the {} of the waveform", all_phases.len());
+            all_phases
+        });
         // A region that holds a change always has a phase (the trimmed GC16
         // drives every change); with none, there's nothing to show.
         let Some(first_frame) = waveform.first() else {
