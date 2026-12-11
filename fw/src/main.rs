@@ -528,10 +528,10 @@ impl Screen {
         });
         // A region that holds a change always has a phase (the trimmed GC16
         // drives every change); with none, there's nothing to show.
-        let Some(first_frame) = waveform.first() else {
+        if waveform.is_empty() {
             self.shown.copy_rows(&self.next, rows);
             return true;
-        };
+        }
         let powered = {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;
@@ -547,56 +547,8 @@ impl Screen {
                     panel.clear().await;
                     self.shown.clear_white();
                 }
-                let active = self.shown.active(&self.next, rows.clone(), chunks.clone(), skip);
-                let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
-                // The first frame, timing each row: the period between phases
-                // follows from how the rewrite behind a scan will go.
-                let built = Instant::now();
-                pairs.build(first_frame, skip);
-                times.first_table = built.elapsed();
-                let mut row_done = Vec::with_capacity(rows.len());
-                for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
-                    old.phase_row(new, pairs, &active, rows.start, row, words);
-                    row_done.push(built.elapsed().as_micros() as u32);
-                }
-                times.first = built.elapsed();
-                let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
-                period = Duration::from_micros(u64::from(period_us));
-                let mut start = Instant::now();
-                let mut late = Duration::from_ticks(0);
-                for (i, phase) in waveform.iter().enumerate() {
-                    wait_until(start).await;
-                    // From the phase's planned start: a late start eats the slack too.
-                    let planned = start;
-                    late = late.max(Instant::now() - start);
-                    start += period;
-                    match waveform.get(i + 1) {
-                        Some(next) if next != phase => {
-                            panel.scan_rewriting(rows.clone(), |row, words| {
-                                if row == rows.start {
-                                    let t = Instant::now();
-                                    pairs.build(next, skip);
-                                    times.table_max = times.table_max.max(t.elapsed());
-                                }
-                                old.phase_row(new, pairs, &active, rows.start, row, words);
-                            });
-                            times.rewritten_max = times.rewritten_max.max(planned.elapsed());
-                        }
-                        _ => panel.scan(),
-                    }
-                }
-                // End the last phase's drive if it drives.
-                if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
-                    wait_until(start).await;
-                    panel.scan_noop();
-                }
-                if late > Duration::from_micros(500) {
-                    log::warn!("a phase started {} us late", late.as_micros());
-                }
+                period = self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;
                 panel.output_off();
-                // Counted after the phases: inside the first frame it would
-                // lengthen the period it explains (16 KB of PSRAM masks).
-                (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
                 // Back to all no-ops, so the next update writes only its own rows.
                 panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
                 self.shown.copy_rows(&self.next, rows.clone());
@@ -625,6 +577,73 @@ impl Screen {
             rewritten_max.as_micros()
         );
         shown
+    }
+
+    /// The phases of `update` with the panel powered and the gate driver
+    /// on: the first frame, timed row by row to set the period between
+    /// phases, then every phase in `waveform`, each next frame rebuilt
+    /// behind the scan. Fills the frame parts of `times` and returns the
+    /// period.
+    async fn drive_phases(
+        &mut self,
+        panel: &mut Epd<'_>,
+        waveform: &[waveform::Phase],
+        skip: Skip,
+        rows: Range<usize>,
+        chunks: Range<usize>,
+        times: &mut BuildTimes,
+    ) -> Duration {
+        let Some(first_frame) = waveform.first() else { return Duration::from_ticks(0) };
+        let active = self.shown.active(&self.next, rows.clone(), chunks.clone(), skip);
+        let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
+        // The first frame, timing each row: the period between phases
+        // follows from how the rewrite behind a scan will go.
+        let built = Instant::now();
+        pairs.build(first_frame, skip);
+        times.first_table = built.elapsed();
+        let mut row_done = Vec::with_capacity(rows.len());
+        for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
+            old.phase_row(new, pairs, &active, rows.start, row, words);
+            row_done.push(built.elapsed().as_micros() as u32);
+        }
+        times.first = built.elapsed();
+        let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
+        let period = Duration::from_micros(u64::from(period_us));
+        let mut start = Instant::now();
+        let mut late = Duration::from_ticks(0);
+        for (i, phase) in waveform.iter().enumerate() {
+            wait_until(start).await;
+            // From the phase's planned start: a late start eats the slack too.
+            let planned = start;
+            late = late.max(Instant::now() - start);
+            start += period;
+            match waveform.get(i + 1) {
+                Some(next) if next != phase => {
+                    panel.scan_rewriting(rows.clone(), |row, words| {
+                        if row == rows.start {
+                            let t = Instant::now();
+                            pairs.build(next, skip);
+                            times.table_max = times.table_max.max(t.elapsed());
+                        }
+                        old.phase_row(new, pairs, &active, rows.start, row, words);
+                    });
+                    times.rewritten_max = times.rewritten_max.max(planned.elapsed());
+                }
+                _ => panel.scan(),
+            }
+        }
+        // End the last phase's drive if it drives.
+        if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
+            wait_until(start).await;
+            panel.scan_noop();
+        }
+        if late > Duration::from_micros(500) {
+            log::warn!("a phase started {} us late", late.as_micros());
+        }
+        // Counted after the phases: inside the first frame it would
+        // lengthen the period it explains (16 KB of PSRAM masks).
+        (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
+        period
     }
 }
 
