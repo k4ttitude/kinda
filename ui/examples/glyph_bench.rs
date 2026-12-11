@@ -13,7 +13,7 @@
 //! draws the text as a book's embedded family (Book fonts on), in that font.
 //! `--english` hyphenates by the English patterns; `--no-hyphens` turns
 //! Hyphenation off. `--no-anti-aliasing` draws black and white, as the
-//! Anti-aliasing setting's Off does.
+//! Anti-aliasing toggle does when off.
 
 use std::{convert::Infallible, error::Error, time::Instant};
 
@@ -24,7 +24,7 @@ use kinda_ui::{
     glyphcache,
     reader::{
         doc::Face,
-        engine::{AntiAlias, BookFace, FontEngine, Hinting, Render},
+        engine::{BookFace, FontEngine, Hinting, Render},
         layout::{self, Settings},
         txt::Txt,
     },
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--book-font" => book_font = Some(value()?),
             "--english" => english = true,
             "--no-hyphens" => hyphenate = false,
-            "--no-anti-aliasing" => antialias = AntiAlias::Off,
+            "--no-anti-aliasing" => antialias = false,
             "--text" => text = Some(value()?),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,

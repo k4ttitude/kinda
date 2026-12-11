@@ -104,9 +104,9 @@ pub enum Stepped {
     ParagraphSpacing,
     /// First-line indent, in tenths of an em.
     Indent,
-    /// Anti-aliasing: off, or on at a darkness in % (`engine::DARKNESS`, 10
-    /// to 100).
-    AntiAlias,
+    /// Text darkness in % (`engine::DARKNESS`), shown while anti-aliasing
+    /// is on.
+    Darkness,
     /// Text weight in 1/16 px.
     Weight,
 }
@@ -219,6 +219,9 @@ pub enum Action {
     SetHyphenation(bool),
     /// Typography: how glyphs are hinted.
     SetHinting(Hinting),
+    /// Typography: smooth letter edges with grays (true), or draw text in
+    /// black and white.
+    SetAntiAlias(bool),
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
@@ -390,8 +393,14 @@ pub struct Ui<S: Storage> {
     /// The font or size changed: the open book is laid out again when its
     /// page next shows, not on every step of the size.
     restyle: bool,
-    /// How text turns into ink (anti-aliasing, weight, hinting).
+    /// How text turns into ink (anti-aliasing, darkness, weight, hinting).
     render: Render,
+    /// Whether the last frame drew with anti-aliasing on, and so showed the
+    /// Text darkness row. A tap is hit-tested against the settings as they
+    /// are now, so without this a tap queued behind one on the toggle would
+    /// land on a row the panel hasn't shown yet. Any other row that a
+    /// toggle makes appear on its own screen needs the same.
+    darkness_row_drawn: bool,
     /// The size or `render` changed since they were saved; saved on leaving
     /// the screen that steps them.
     typography_unsaved: bool,
@@ -471,6 +480,7 @@ impl<S: Storage> Ui<S> {
             families: Vec::new(),
             restyle: false,
             render: Render::default(),
+            darkness_row_drawn: Render::default().antialias,
             typography_unsaved: false,
             reader: None,
             library: None,
@@ -502,6 +512,7 @@ impl<S: Storage> Ui<S> {
         ui.settings = restored(&state);
         if let Some(render) = state.render {
             ui.render = render.clamped();
+            ui.darkness_row_drawn = ui.render.antialias;
         }
         ui.load_stats();
         ui.recent_from(state);
@@ -572,13 +583,14 @@ impl<S: Storage> Ui<S> {
     }
 
     /// A stepper's - or +: changes `which` by `delta` of its units, within
-    /// its range. Anti-aliasing and weight change how text inks; the others
-    /// lay the book out again when its page next shows.
+    /// its range. Darkness and weight change how text inks; the others lay
+    /// the book out again when its page next shows.
     fn step(&mut self, which: Stepped, delta: i8) {
         let d = i32::from(delta);
         let mut s = self.settings;
         match which {
-            Stepped::AntiAlias => return self.set_render(Render { antialias: self.render.antialias.stepped(delta), ..self.render }),
+            // `set_render` clamps: plus at 100% and minus at 0% change nothing.
+            Stepped::Darkness => return self.set_render(Render { darkness: self.render.darkness.saturating_add_signed(delta), ..self.render }),
             Stepped::Weight => return self.set_render(Render { weight16: self.render.weight16.saturating_add(delta), ..self.render }),
             Stepped::Size => s.size = clamp(s.size.saturating_add_signed(d), &engine::SIZES),
             Stepped::LineSpacing => s.line_height = clamp(s.line_height.saturating_add_signed(d), &layout::LINE_HEIGHTS),
@@ -1011,7 +1023,11 @@ impl<S: Storage> Ui<S> {
             Event::Tap(point) => {
                 let mut frame = Frame::hit_test(point).with_battery(self.battery());
                 screens::build(self.screen(), &self.ctx(), &mut frame);
-                if let Some(action) = frame.hit() {
+                // The Text darkness row appears when anti-aliasing turns on.
+                // Until a frame has shown it, a tap there is one the user
+                // aimed at blank space: dropped.
+                let unseen = Action::Open(Screen::Step(Stepped::Darkness));
+                if let Some(action) = frame.hit().filter(|&action| action != unseen || self.darkness_row_drawn) {
                     self.act(action);
                 }
             }
@@ -1174,6 +1190,7 @@ impl<S: Storage> Ui<S> {
             Action::SetBookFonts(book_fonts) => self.toggle_setting(Settings { book_fonts, ..self.settings }),
             Action::SetHyphenation(hyphenate) => self.toggle_setting(Settings { hyphenate, ..self.settings }),
             Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
+            Action::SetAntiAlias(antialias) => self.set_render(Render { antialias, ..self.render }),
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
                     let result = reader.go_to_toc(&mut self.storage, usize::from(i));
@@ -1309,6 +1326,12 @@ impl<S: Storage> Ui<S> {
     }
 
     fn open(&mut self, screen: Screen) {
+        // Darkness only shows in gray edges, and its row is gone while
+        // anti-aliasing is off: a tap that still asks for its stepper (one
+        // queued before the toggle) opens nothing.
+        if screen == Screen::Step(Stepped::Darkness) && !self.render.antialias {
+            return;
+        }
         // Go to and the contents start where the reader is; go to appears
         // over the menu with a fast update.
         let screen = match screen {
@@ -1594,6 +1617,8 @@ impl<S: Storage> Ui<S> {
             frame.finish()?;
         }
         self.drawn = covered;
+        // Only now: a draw that failed above showed nothing.
+        self.darkness_row_drawn = self.render.antialias;
         if let Some(overlay) = self.overlay {
             let mut frame = Frame::over(target).with_battery(battery);
             screens::overlay::build(&mut frame, overlay, self.device.light);
@@ -1608,7 +1633,7 @@ mod tests {
     use embedded_graphics::prelude::Point;
 
     use super::*;
-    use crate::{reader::engine::AntiAlias, storage::MemStorage, view::NullTarget};
+    use crate::{storage::MemStorage, view::NullTarget};
 
     type Ui = super::Ui<MemStorage>;
 
@@ -1794,10 +1819,11 @@ mod tests {
     fn alignment_is_set_saved_and_lays_out_again() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Typography { page: 1 }));
         rendered(&mut ui);
-        // The Left button: row 4 of page 1, under the preview and the heading.
-        tap(&mut ui, 466, 2 + 48 + 96 + 274 + 64 + 3 * 96 + 48);
+        // The Left button: the first row of the Layout page, under the
+        // preview and the heading.
+        tap(&mut ui, 466, 2 + 48 + 96 + 236 + 64 + 48);
         assert!(!ui.settings.justify);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         assert!(ui.restyle, "the book is laid out again when it shows");
@@ -1817,7 +1843,7 @@ mod tests {
         ui.act(Action::Open(Screen::Typography { page: 2 }));
         rendered(&mut ui);
         // Book fonts: row 2 of the Features page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 96 + 48);
+        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 96 + 48);
         assert!(ui.settings.book_fonts);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         ui.persist();
@@ -1849,7 +1875,7 @@ mod tests {
         ui.act(Action::Open(Screen::Typography { page: 2 }));
         rendered(&mut ui);
         // Hyphenation: row 1 of the Features page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 48);
+        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 48);
         assert!(!ui.settings.hyphenate);
         assert!(ui.restyle);
         ui.persist();
@@ -1919,8 +1945,8 @@ mod tests {
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 1 }));
         rendered(&mut ui);
-        // The Left margin row: row 5 of the Layout page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48);
+        // The Left margin row: row 6 of the Layout page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48);
         assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(Side::Left)));
         rendered(&mut ui);
         for _ in 0..5 {
@@ -1949,8 +1975,8 @@ mod tests {
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 1 }));
         rendered(&mut ui);
-        // The first row of the Layout page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 48);
+        // The second row of the Layout page, under Alignment.
+        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 96 + 48);
         assert_eq!(ui.screen(), Screen::Step(Stepped::ParagraphSpacing));
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
@@ -1979,8 +2005,8 @@ mod tests {
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 1 }));
         rendered(&mut ui);
-        // The second row of the Layout page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 274 + 64 + 96 + 48);
+        // The third row of the Layout page.
+        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 2 * 96 + 48);
         assert_eq!(ui.screen(), Screen::Step(Stepped::Indent));
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::Indent, 2));
@@ -2004,21 +2030,49 @@ mod tests {
 
     #[test]
     fn panel_rows_and_cells_open_and_set_what_they_show() {
-        /// The center of row `i` under the preview and the page heading.
+        /// The center of row `i` under the panel's preview (38 px shorter
+        /// than a stepper's 274) and the page heading.
         const fn row(i: i32) -> i32 {
-            2 + 48 + 96 + 274 + 64 + i * 96 + 48
+            2 + 48 + 96 + 236 + 64 + i * 96 + 48
         }
         let mut ui = Ui::new(MemStorage::default());
         ui.act(Action::Open(Screen::Typography { page: 0 }));
+        // The last three rows: Text weight, Anti-aliasing, Text darkness.
         rendered(&mut ui);
         tap(&mut ui, 300, row(5));
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        tap(&mut ui, 300, row(4));
+        assert_eq!((ui.screen(), ui.render.antialias), (Screen::Typography { page: 0 }, false), "the toggle's whole row takes the tap");
+        // Off: the darkness row is gone, and a tap where it was does nothing.
+        rendered(&mut ui);
+        tap(&mut ui, 300, row(5));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        // Back on, with a second tap queued before the redraw, where the
+        // darkness row is about to appear: the panel hasn't shown that row,
+        // so the tap is dropped. After the redraw the row takes taps.
+        tap(&mut ui, 300, row(4));
+        assert!(ui.render.antialias);
+        tap(&mut ui, 300, row(5));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0 }, "a tap on a row not yet drawn");
+        rendered(&mut ui);
+        tap(&mut ui, 300, row(5));
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        tap(&mut ui, 300, row(3));
         assert_eq!(ui.screen(), Screen::Step(Stepped::Weight));
         rendered(&mut ui);
         tap(&mut ui, 544, 2 + 48 + 96 + 274 + 48 + 48); // +
         assert_eq!(ui.render.weight16, 4);
         ui.act(Action::Back);
         ui.act(Action::Open(Screen::Typography { page: 1 }));
-        for (i, side) in [(3, Side::Bottom), (5, Side::Right)] {
+        // Alignment leads the Layout page: its Left button, then the rows.
+        rendered(&mut ui);
+        tap(&mut ui, 466, row(0));
+        assert!(!ui.settings.justify);
+        for (i, side) in [(4, Side::Bottom), (6, Side::Right)] {
             rendered(&mut ui);
             tap(&mut ui, 300, row(i));
             assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(side)));
@@ -2060,28 +2114,30 @@ mod tests {
     }
 
     #[test]
-    fn anti_aliasing_weight_and_hinting_apply_and_are_saved() {
+    fn darkness_weight_and_hinting_apply_and_are_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::AntiAlias)));
+        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
         rendered(&mut ui);
-        ui.act(Action::Step(Stepped::AntiAlias, 10));
+        ui.act(Action::Step(Stepped::Darkness, 10));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
-        assert_eq!(ui.engine().render().antialias, AntiAlias::On(60), "the engine draws with it at once");
-        for _ in 0..5 {
-            ui.act(Action::Step(Stepped::AntiAlias, -10));
+        assert_eq!(ui.engine().render().darkness, 60, "the engine draws with it at once");
+        // Both ends stop, and a step past one redraws nothing.
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::Darkness, 10));
         }
-        assert_eq!(ui.render.antialias, AntiAlias::On(10), "10% is the lowest darkness");
+        assert_eq!(ui.render.darkness, 100);
         rendered(&mut ui);
-        // One more minus turns it off, and the engine follows: the screen
-        // was drawn in grays, so it takes a gray update.
-        ui.act(Action::Step(Stepped::AntiAlias, -10));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
-        assert_eq!((ui.render.antialias, ui.engine().render().antialias), (AntiAlias::Off, AntiAlias::Off));
-        // Off is the bottom: another minus changes and redraws nothing.
-        ui.act(Action::Step(Stepped::AntiAlias, -10));
-        assert_eq!((ui.render.antialias, rendered(&mut ui)), (AntiAlias::Off, None));
+        ui.act(Action::Step(Stepped::Darkness, 10));
+        assert_eq!((ui.render.darkness, rendered(&mut ui)), (100, None));
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::Darkness, -10));
+        }
+        assert_eq!(ui.render.darkness, 0);
+        rendered(&mut ui);
+        ui.act(Action::Step(Stepped::Darkness, -10));
+        assert_eq!((ui.render.darkness, rendered(&mut ui)), (0, None));
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).render, None, "not saved while stepping");
         ui.act(Action::Back);
@@ -2091,31 +2147,61 @@ mod tests {
         ui.act(Action::Step(Stepped::Weight, 4));
         ui.persist();
         let saved = progress::load_state(&mut ui.storage).render.unwrap();
-        assert_eq!(saved, Render { antialias: AntiAlias::Off, weight16: 4, hinting: Hinting::Off });
+        assert_eq!(saved, Render { antialias: true, darkness: 0, weight16: 4, hinting: Hinting::Off });
         let storage = core::mem::take(&mut ui.storage);
         let mut ui = Ui::new(storage);
         assert_eq!(ui.engine().render(), saved, "restored at the next start");
-        // Plus from Off is 10%.
-        ui.act(Action::Step(Stepped::AntiAlias, 10));
-        assert_eq!(ui.engine().render().antialias, AntiAlias::On(10));
     }
 
     #[test]
-    fn a_saved_darkness_outside_the_range_is_clamped_at_start() {
-        // A hand-edited file: still on, at the nearest of the steps from 10
-        // to 100.
-        let files = [(&br#"{"render":{"antialias":{"On":0}}}"#[..], 10), (br#"{"render":{"antialias":{"On":250},"weight16":4}}"#, 100), (br#"{"render":{"antialias":{"On":37}}}"#, 40)];
-        for (state, want) in files {
+    fn anti_aliasing_toggles_and_keeps_the_darkness() {
+        let mut ui = reading();
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        ui.act(Action::Step(Stepped::Darkness, 20));
+        ui.act(Action::Back);
+        rendered(&mut ui);
+        // Off: the engine follows at once, and the screen takes a gray
+        // update, since it was drawn with gray edges.
+        ui.act(Action::SetAntiAlias(false));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(ui.engine().render(), Render { antialias: false, darkness: 70, ..Render::default() });
+        // The same value again changes and redraws nothing.
+        ui.act(Action::SetAntiAlias(false));
+        assert_eq!(rendered(&mut ui), None);
+        // Its stepper doesn't open while off: the row isn't there.
+        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        // Saved off with its darkness, and restored so.
+        ui.persist();
+        let saved = progress::load_state(&mut ui.storage).render.unwrap();
+        assert_eq!(saved, Render { antialias: false, darkness: 70, ..Render::default() });
+        let storage = core::mem::take(&mut ui.storage);
+        let mut ui = Ui::new(storage);
+        assert_eq!(ui.engine().render(), saved);
+        // Back on: a gray update again, at the darkness from before.
+        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        rendered(&mut ui);
+        ui.act(Action::SetAntiAlias(true));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(ui.engine().render(), Render { darkness: 70, ..Render::default() });
+        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
+    }
+
+    #[test]
+    fn saved_render_values_are_clamped_at_start() {
+        // A hand-edited file: the nearest step from 0 to 100, on or off.
+        let files = [(&br#"{"render":{"darkness":250,"weight16":4}}"#[..], true, 100), (br#"{"render":{"darkness":37}}"#, true, 40), (br#"{"render":{"antialias":false,"darkness":104}}"#, false, 100)];
+        for (state, antialias, darkness) in files {
             let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", state)]));
-            assert_eq!(ui.render.antialias, AntiAlias::On(want));
-            assert_eq!(ui.engine().render().antialias, AntiAlias::On(want));
+            assert_eq!((ui.render.antialias, ui.render.darkness), (antialias, darkness));
+            assert_eq!(ui.engine().render(), ui.render);
         }
-    }
-
-    #[test]
-    fn a_render_block_from_before_anti_aliasing_starts_as_the_default() {
-        // On at 50%, whatever its old `darkness` said.
-        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"darkness":0}}"#)]));
+        // A block this firmware can't read (the one-stepper form this
+        // setting had for a day) is the default: on at 50%.
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"antialias":{"On":20}}}"#)]));
         assert_eq!(ui.engine().render(), Render::default());
     }
 
@@ -2394,7 +2480,7 @@ mod tests {
             Screen::Step(Stepped::Margin(Side::Left)),
             Screen::Step(Stepped::ParagraphSpacing),
             Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::AntiAlias),
+            Screen::Step(Stepped::Darkness),
             Screen::Step(Stepped::Weight),
         ];
         for screen in screens {
@@ -2419,7 +2505,7 @@ mod tests {
             Screen::Step(Stepped::Margin(Side::Bottom)),
             Screen::Step(Stepped::ParagraphSpacing),
             Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::AntiAlias),
+            Screen::Step(Stepped::Darkness),
             Screen::Step(Stepped::Weight),
         ];
         for screen in with_header {

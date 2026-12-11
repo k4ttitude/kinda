@@ -18,17 +18,24 @@ use crate::{
     nav::{Action, FONT_ROWS, Screen, Stepped, Stub},
     reader::{
         doc::{Block, DocBuilder},
-        engine::{AntiAlias, FontEngine, Hinting, Render},
+        engine::{DARKNESS_STEP, FontEngine, Hinting, Render},
         layout::{self, Settings, Side},
     },
     strings as s,
-    view::{Control, Frame, Row},
+    view::{self, Control, Frame, Row},
 };
+
+/// Height of the panel's preview box. 38 px under `view::PREVIEW` is what
+/// the Layout page's seven rows overflowed by: they now end exactly where
+/// the pager starts. At the default size the box shows three lines of sample
+/// text where the steppers' shows four. The same on all three pages, so the
+/// box doesn't change height as the pages turn.
+const PANEL_PREVIEW: u32 = view::PREVIEW - 38;
 
 pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, page: u8) {
     strip(frame, false);
     frame.header(s::TYPOGRAPHY, true);
-    let inner = frame.preview();
+    let inner = frame.preview_of(PANEL_PREVIEW);
     // A new screen comes with a full update, so the preview may be gray.
     preview(frame, inner, engine, settings, Preview::AsSet);
     let other = open(Screen::Stub(Stub::TypographyOption));
@@ -41,12 +48,19 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
             value_row(frame, Stepped::Size, settings, render, true);
             // Line spacing stays here, not under Layout: it's the one I change often.
             value_row(frame, Stepped::LineSpacing, settings, render, true);
-            frame.choice(s::ALIGNMENT, &s::ALIGNMENTS, usize::from(settings.justify), &[Action::SetJustify(false), Action::SetJustify(true)], true);
-            value_row(frame, Stepped::AntiAlias, settings, render, true);
-            value_row(frame, Stepped::Weight, settings, render, false);
+            value_row(frame, Stepped::Weight, settings, render, true);
+            // Darkness only shows in gray edges, so its row is there only
+            // while anti-aliasing is on; off, the toggle ends the page.
+            let row = frame.setting(s::ANTI_ALIASING, Control::Toggle(render.antialias), render.antialias);
+            frame.tappable(row, Action::SetAntiAlias(!render.antialias));
+            if render.antialias {
+                value_row(frame, Stepped::Darkness, settings, render, false);
+            }
         }
         1 => {
             frame.group(s::LAYOUT, None);
+            // Alignment leads: it's the one of these changed most.
+            frame.choice(s::ALIGNMENT, &s::ALIGNMENTS, usize::from(settings.justify), &[Action::SetJustify(false), Action::SetJustify(true)], true);
             let rows = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin));
             for (i, which) in rows.enumerate() {
                 value_row(frame, which, settings, render, i < 5);
@@ -145,15 +159,14 @@ struct Spec {
 enum Preview {
     /// As the Anti-aliasing setting says, so the sample looks like the
     /// book's page: grays when it's on, black and white when it's off.
-    /// Anti-aliasing and weight need it, since they only show in the edges.
+    /// Darkness and weight need it, since they only show in the edges.
     AsSet,
     /// Black and white whatever the setting: the steppers that move text
     /// update the panel the fast way, which shows no grays.
     Fast,
 }
 
-/// `render`: the unit depends on it, since "Off" has none.
-fn spec(which: Stepped, render: Render) -> Spec {
+fn spec(which: Stepped) -> Spec {
     let plain = |title, unit, note, by| Spec { title, unit, note, by, preview: Preview::Fast };
     match which {
         Stepped::Size => plain(s::SIZE, s::PX, s::SIZE_NOTE, 1),
@@ -165,19 +178,16 @@ fn spec(which: Stepped, render: Render) -> Spec {
         Stepped::ParagraphSpacing => plain(s::PARAGRAPH_SPACING, s::LINES, s::PARAGRAPH_SPACING_NOTE, 4),
         // 0.2 em: tenths round-trip through `Settings::indent`'s 1/16 em.
         Stepped::Indent => plain(s::FIRST_LINE_INDENT, s::EM, s::INDENT_NOTE, 2),
-        Stepped::AntiAlias => {
-            let unit = match render.antialias {
-                AntiAlias::Off => "",
-                AntiAlias::On(_) => s::PERCENT_SIGN,
-            };
-            Spec { title: s::ANTI_ALIASING, unit, note: s::ANTI_ALIASING_NOTE, by: 10, preview: Preview::AsSet }
-        }
+        // Its row is only there while anti-aliasing is on, so "as set" is
+        // a gray preview.
+        // The step is 10: it fits an `i8`.
+        Stepped::Darkness => Spec { title: s::TEXT_DARKNESS, unit: s::PERCENT_SIGN, note: s::DARKNESS_NOTE, by: DARKNESS_STEP as i8, preview: Preview::AsSet },
         Stepped::Weight => Spec { title: s::TEXT_WEIGHT, unit: s::PX, note: s::WEIGHT_NOTE, by: 4, preview: Preview::AsSet },
     }
 }
 
-/// `which`'s current value as a number (or "Off"), without its unit: the
-/// one place each value is formatted, for its row and its stepper alike.
+/// `which`'s current value as a number, without its unit: the one place
+/// each value is formatted, for its row and its stepper alike.
 fn number(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
     let mut b = Buf::new();
     // Short numbers: they fit.
@@ -187,10 +197,7 @@ fn number(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
         Stepped::Margin(side) => drop(write!(b, "{}", settings.margins.get(side))),
         Stepped::ParagraphSpacing => sixteenths(&mut b, i32::from(settings.paragraph_space), false),
         Stepped::Indent => decimal(&mut b, layout::tenths(settings.indent).max(0) as u32),
-        Stepped::AntiAlias => match render.antialias {
-            AntiAlias::Off => drop(b.write_str(s::OFF)),
-            AntiAlias::On(darkness) => drop(write!(b, "{darkness}")),
-        },
+        Stepped::Darkness => drop(write!(b, "{}", render.darkness)),
         Stepped::Weight => sixteenths(&mut b, i32::from(render.weight16), true),
     }
     b
@@ -206,12 +213,12 @@ fn unit_gap(unit: &str) -> &'static str {
 /// stepper.
 fn value_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, which: Stepped, settings: &Settings, render: Render, divider: bool) {
     let value = row_value(which, settings, render);
-    frame.row(&Row::link(spec(which, render).title, open(Screen::Step(which))).value(value.as_str()), divider);
+    frame.row(&Row::link(spec(which).title, open(Screen::Step(which))).value(value.as_str()), divider);
 }
 
-/// What `which`'s panel row shows on the right: "32 px", "50%", "Off".
+/// What `which`'s panel row shows on the right: "32 px", "50%".
 fn row_value(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
-    let sp = spec(which, render);
+    let sp = spec(which);
     let mut value = number(which, settings, render);
     // Short: fits.
     value.write_cut(format_args!("{}{}", unit_gap(sp.unit), sp.unit));
@@ -221,8 +228,8 @@ fn row_value(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
 /// The stepper screen for `which`: the preview, its value with - and +, and
 /// a note. Changes apply as they're made.
 pub fn stepper<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, which: Stepped) {
+    let sp = spec(which);
     let render = engine.map_or(Render::default(), FontEngine::render);
-    let sp = spec(which, render);
     let number = number(which, settings, render);
     let number = number.as_str();
     strip(frame, false);
@@ -301,35 +308,100 @@ mod tests {
     }
 
     #[test]
-    fn anti_aliasing_shows_off_or_its_percentage() {
+    fn darkness_shows_its_percentage() {
         use alloc::string::String;
         let settings = Settings::default();
-        let with = |antialias| Render { antialias, ..Render::default() };
-        // The panel row.
-        let row = |antialias| String::from(row_value(Stepped::AntiAlias, &settings, with(antialias)).as_str());
-        assert_eq!(row(AntiAlias::Off), "Off");
-        assert_eq!(row(AntiAlias::On(10)), "10%");
-        assert_eq!(row(AntiAlias::On(50)), "50%");
-        assert_eq!(row(AntiAlias::On(100)), "100%");
-        // The stepper screen: the big value and the unit after it.
-        let screen = |antialias| {
-            let render = with(antialias);
-            (String::from(number(Stepped::AntiAlias, &settings, render).as_str()), spec(Stepped::AntiAlias, render).unit)
-        };
-        assert_eq!(screen(AntiAlias::Off), (String::from("Off"), ""));
-        assert_eq!(screen(AntiAlias::On(70)), (String::from("70"), "%"));
-        assert_eq!(spec(Stepped::AntiAlias, Render::default()).title, "Anti-aliasing");
+        let row = |darkness| String::from(row_value(Stepped::Darkness, &settings, Render { darkness, ..Render::default() }).as_str());
+        assert_eq!([row(0), row(50), row(100)], ["0%", "50%", "100%"]);
+        let sp = spec(Stepped::Darkness);
+        assert_eq!((sp.title, sp.unit, sp.by), ("Text darkness", "%", 10));
     }
 
     #[test]
     fn every_stepper_note_fits_its_line() {
         // The note is one centered line; a longer one would be cut.
         let width = (SCREEN_SIZE.width - 64) as i32;
-        let all = [Stepped::Size, Stepped::LineSpacing, Stepped::ParagraphSpacing, Stepped::Indent, Stepped::AntiAlias, Stepped::Weight];
+        let all = [Stepped::Size, Stepped::LineSpacing, Stepped::ParagraphSpacing, Stepped::Indent, Stepped::Darkness, Stepped::Weight];
         for which in all.into_iter().chain(Side::ALL.map(Stepped::Margin)) {
-            let note = spec(which, Render::default()).note;
+            let note = spec(which).note;
             assert!(text::REGULAR_26.width(note) <= width, "{note:?} is {} px wide", text::REGULAR_26.width(note));
         }
+    }
+
+    type Taps = alloc::vec::Vec<(Action, core::ops::Range<i32>)>;
+
+    /// What a tap at `x` does down panel page `page`: each action with the
+    /// rows (y) it covers, top to bottom.
+    fn page_taps(page: u8, x: i32, antialias: bool) -> Taps {
+        let engine = FontEngine::builtin();
+        engine.set_render(Render { antialias, ..Render::default() });
+        let mut runs = Taps::new();
+        for y in 0..SCREEN_SIZE.height as i32 {
+            let mut frame = Frame::hit_test(Point::new(x, y));
+            panel(&mut frame, Some(&engine), &Settings::default(), page);
+            let Some(action) = frame.hit() else { continue };
+            match runs.last_mut() {
+                Some((last, rows)) if *last == action && rows.end == y => rows.end = y + 1,
+                _ => runs.push((action, y..y + 1)),
+            }
+        }
+        runs
+    }
+
+    /// `taps` are 96 px rows that touch, one after the other.
+    fn stacked(taps: &[(Action, core::ops::Range<i32>)]) -> bool {
+        taps.iter().all(|(_, rows)| rows.len() == 96) && taps.windows(2).all(|w| w[0].1.end == w[1].1.start)
+    }
+
+    /// Where the pager's 96 px start: rows must end by here.
+    const PAGER_TOP: i32 = view::SAFE.top_left.y + view::SAFE.size.height as i32 - 96;
+    /// A column inside the row labels, left of every control.
+    const LABELS: i32 = 200;
+
+    fn step(which: Stepped) -> Action {
+        open(Screen::Step(which))
+    }
+
+    fn actions(taps: &[(Action, core::ops::Range<i32>)]) -> alloc::vec::Vec<Action> {
+        taps.iter().map(|(action, _)| *action).collect()
+    }
+
+    #[test]
+    fn the_text_page_ends_with_anti_aliasing_and_darkness() {
+        let on = page_taps(0, LABELS, true);
+        let above = [open(Screen::Fonts { page: 0 }), step(Stepped::Size), step(Stepped::LineSpacing), step(Stepped::Weight)];
+        assert_eq!(actions(&on), [&above[..], &[Action::SetAntiAlias(false), step(Stepped::Darkness)]].concat());
+        assert!(stacked(&on), "{on:?}");
+        assert!(on[5].1.end <= PAGER_TOP);
+        // Off: the toggle is the last row, in the same place, and nothing
+        // under it takes a tap.
+        let off = page_taps(0, LABELS, false);
+        assert_eq!(actions(&off), [&above[..], &[Action::SetAntiAlias(true)]].concat());
+        // The switch itself, at the right margin, flips it too, in both states.
+        let switch = view::LEFT + view::CONTENT_WIDTH as i32 - 20;
+        for (antialias, taps) in [(true, &on), (false, &off)] {
+            let at_switch = page_taps(0, switch, antialias);
+            let toggle = at_switch.iter().find(|(action, _)| *action == Action::SetAntiAlias(!antialias));
+            assert_eq!(toggle.map(|(_, rows)| rows), Some(&taps[4].1), "anti-aliasing {antialias}");
+        }
+        assert_eq!(off[..5].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>(), on[..5].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>());
+    }
+
+    #[test]
+    fn the_layout_page_starts_with_alignment_and_fits_seven_rows() {
+        let labels = page_taps(1, LABELS, true);
+        let rows = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin)).map(step);
+        assert_eq!(actions(&labels), rows.collect::<alloc::vec::Vec<_>>());
+        assert!(stacked(&labels), "{labels:?}");
+        assert!(labels[5].1.end <= PAGER_TOP, "the seventh row ends above the pager: {:?}", labels[5].1);
+        // Alignment is the row right above them: its label takes no tap, its
+        // two buttons do. The last button is at the right margin.
+        let right = page_taps(1, view::LEFT + view::CONTENT_WIDTH as i32 - 40, true);
+        assert_eq!(right[0].0, Action::SetJustify(true));
+        let alignment = right[0].1.clone();
+        assert!(alignment.start >= labels[0].1.start - 96 && alignment.end <= labels[0].1.start, "{alignment:?} above {:?}", labels[0].1);
+        // The page is the same with anti-aliasing off.
+        assert_eq!(page_taps(1, LABELS, false), labels);
     }
 
     /// Counts the black and the gray pixels drawn (paper isn't counted).
@@ -362,27 +434,27 @@ mod tests {
     }
 
     /// The ink in the sample text of `which`'s stepper screen.
-    fn preview_ink(which: Stepped, antialias: AntiAlias) -> Ink {
+    fn preview_ink(which: Stepped, antialias: bool) -> Ink {
         let engine = FontEngine::builtin();
         engine.set_render(Render { antialias, ..Render::default() });
         let mut ink = Ink::default();
         let mut frame = Frame::draw(&mut ink);
         let area = Rectangle::new(Point::new(40, 200), Size::new(600, 240));
-        preview(&mut frame, area, Some(&engine), &Settings::default(), spec(which, engine.render()).preview);
+        preview(&mut frame, area, Some(&engine), &Settings::default(), spec(which).preview);
         ink
     }
 
     #[test]
     fn previews_follow_anti_aliasing_where_it_shows() {
-        // Anti-aliasing and weight show the sample as the book will look.
-        for which in [Stepped::AntiAlias, Stepped::Weight] {
-            let on = preview_ink(which, AntiAlias::On(50));
+        // Darkness and weight show the sample as the book will look.
+        for which in [Stepped::Darkness, Stepped::Weight] {
+            let on = preview_ink(which, true);
             assert!(on.black > 0 && on.gray > 0, "{which:?} on: grays");
-            let off = preview_ink(which, AntiAlias::Off);
+            let off = preview_ink(which, false);
             assert!(off.black > 0 && off.gray == 0, "{which:?} off: black and white only");
         }
         // The others update the fast way: black and white even when it's on.
-        let size = preview_ink(Stepped::Size, AntiAlias::On(50));
+        let size = preview_ink(Stepped::Size, true);
         assert!(size.black > 0 && size.gray == 0);
     }
 }

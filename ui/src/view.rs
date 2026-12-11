@@ -35,6 +35,8 @@ const STRIP: u32 = 48;
 const HEADER: u32 = 96;
 const FOOTER: u32 = 96;
 const GROUP: u32 = 64;
+/// Height of a preview box (`.preview`).
+pub const PREVIEW: u32 = 250;
 /// Control outlines and the header line (`--line`).
 const LINE: u32 = 2;
 /// Squircle radius of controls and dialogs (`--radius`).
@@ -539,10 +541,15 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
     }
 
-    /// A preview box on settings screens: light outline, 250 px tall
+    /// A preview box on settings screens: light outline, `PREVIEW` tall
     /// (`preview`). Returns the area inside its padding.
     pub fn preview(&mut self) -> Rectangle {
-        let height = 250;
+        self.preview_of(PREVIEW)
+    }
+
+    /// A preview box `height` px tall, for a screen whose rows leave less
+    /// room than `preview` takes.
+    pub fn preview_of(&mut self, height: u32) -> Rectangle {
         let area = self.take(16 + height + 8);
         let outer = Rectangle::new(Point::new(LEFT, area.top_left.y + 16), Size::new(CONTENT_WIDTH, height));
         self.paint(|t| gfx::outline_rounded(t, outer, RADIUS, LINE, STROKE, PAPER));

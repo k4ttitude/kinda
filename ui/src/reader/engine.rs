@@ -153,46 +153,25 @@ pub enum Hinting {
     Full,
 }
 
-/// The typography panel's Anti-aliasing setting. One enum and not an on/off
-/// flag next to a darkness: off has no darkness, so there is no "off at 70%"
-/// to store or to draw wrongly. `state.json` holds it as serde writes an
-/// enum: `"Off"` or `{"On":50}`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AntiAlias {
-    /// Text in black and white only, cut at `THRESHOLD`.
-    Off,
-    /// Letter edges in the 16 grays, at this darkness: `DARKNESS`, 10 to
-    /// 100 (%). Coverage `c` becomes ink `1 - (1 - c)^k`, with
-    /// `k = 1 + darkness / 50`, so from 1.2 (10%) to 3 (100%): edges darken,
-    /// solid stems and paper stay. 50% is `k = 2`, dpReader's "text
-    /// contrast" curve.
-    On(u8),
-}
-
-impl AntiAlias {
-    /// One - (`delta` below 0) or + on its stepper, which runs Off, 10%, 20%
-    /// ... 100%: Off is the step under 10%, and both ends stop.
-    #[must_use]
-    pub fn stepped(self, delta: i8) -> Self {
-        let (lowest, highest) = (*DARKNESS.start(), *DARKNESS.end());
-        match self {
-            Self::Off if delta > 0 => Self::On(lowest),
-            Self::Off => Self::Off,
-            Self::On(darkness) if delta < 0 && darkness <= lowest => Self::Off,
-            // A value outside the range (callers clamp, but this is `pub`)
-            // steps from the nearest end, so the result is always in range.
-            Self::On(darkness) => Self::On(darkness.clamp(lowest, highest).saturating_add_signed(delta).clamp(lowest, highest)),
-        }
-    }
-}
-
-/// How text turns into ink: the typography panel's anti-aliasing, weight
-/// and hinting. Edges use all 16 grays (dpReader's way, which I preferred on
-/// the panel to CrossPoint's 4 tones on 2026-12-08).
+/// How text turns into ink: the typography panel's anti-aliasing, text
+/// darkness, weight and hinting. Edges use all 16 grays (dpReader's way,
+/// which I preferred on the panel to CrossPoint's 4 tones on 2026-12-08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Render {
-    pub antialias: AntiAlias,
+    /// Smooth letter edges with the 16 grays (true), or draw text in black
+    /// and white only, cut at `THRESHOLD`. A `bool` like the other
+    /// typography toggles (`Settings::hyphenate`, `book_fonts`): it is an
+    /// on/off switch with nothing else to say, and both values are valid
+    /// with any darkness.
+    pub antialias: bool,
+    /// Text darkness, `DARKNESS` (0 to 100 %). Coverage `c` becomes ink
+    /// `1 - (1 - c)^k`, with `k = 1 + darkness / 50`, so from 1 (0%,
+    /// coverage as is) to 3 (100%): edges darken, solid stems and paper
+    /// stay. 50% is `k = 2`, dpReader's "text contrast" curve. It only
+    /// shows while `antialias` is on, and is kept while it's off, so
+    /// turning anti-aliasing back on brings the same look back.
+    pub darkness: u8,
     /// Stroke weight change in 1/16 px (`WEIGHTS`).
     pub weight16: i8,
     pub hinting: Hinting,
@@ -200,58 +179,53 @@ pub struct Render {
 
 impl Default for Render {
     fn default() -> Self {
-        Self { antialias: AntiAlias::On(50), weight16: 0, hinting: Hinting::Off }
+        Self { antialias: true, darkness: 50, weight16: 0, hinting: Hinting::Off }
     }
 }
 
-/// The anti-aliasing darkness range, in %. It starts at 10 and not 0: the
-/// stepper's bottom step is Off, and a "0%" right above it read as a second
-/// off. The curve didn't move for it: 50% is still `k = 2`, and only the
-/// old 0% look (plain coverage, `k = 1`) is gone.
-pub const DARKNESS: core::ops::RangeInclusive<u8> = 10..=100;
-/// One step of the anti-aliasing stepper, in % of darkness.
+/// The text darkness range, in %.
+pub const DARKNESS: core::ops::RangeInclusive<u8> = 0..=100;
+/// One step of the text darkness stepper, in %.
 pub const DARKNESS_STEP: u8 = 10;
 /// The weight range, in 1/16 px: from 1 px thinner to 2 px heavier.
 pub const WEIGHTS: core::ops::RangeInclusive<i8> = -16..=32;
 
 impl Render {
     /// Clamped to the ranges: a saved value is outside data, and a hand
-    /// edit can hold any number. A darkness under the range becomes the
-    /// lowest one and stays on, since the file said on; one between two
-    /// steps goes to the nearest, as the other hand-edited settings do, so
-    /// the stepper only ever shows its 10 steps.
+    /// edit can hold any number. A darkness between two steps goes to the
+    /// nearest, as the other hand-edited settings do, so the stepper only
+    /// ever shows its own steps.
     #[must_use]
     pub fn clamped(self) -> Self {
-        let antialias = match self.antialias {
-            AntiAlias::Off => AntiAlias::Off,
-            AntiAlias::On(darkness) => {
-                let in_range = darkness.clamp(*DARKNESS.start(), *DARKNESS.end());
-                // At most 100 + 5: fits a `u8`. Both ends are on the grid.
-                AntiAlias::On((in_range + DARKNESS_STEP / 2) / DARKNESS_STEP * DARKNESS_STEP)
-            }
-        };
-        Self { antialias, weight16: self.weight16.clamp(*WEIGHTS.start(), *WEIGHTS.end()), ..self }
+        let in_range = self.darkness.clamp(*DARKNESS.start(), *DARKNESS.end());
+        // At most 100 + 5: fits a `u8`. Both ends are on the grid.
+        let darkness = (in_range + DARKNESS_STEP / 2) / DARKNESS_STEP * DARKNESS_STEP;
+        Self { darkness, weight16: self.weight16.clamp(*WEIGHTS.start(), *WEIGHTS.end()), ..self }
+    }
+
+    /// The darkness the letter edges draw with: `None` while anti-aliasing
+    /// is off, since text is then black and white and has no gray edges.
+    fn edge_darkness(self) -> Option<u8> {
+        self.antialias.then_some(self.darkness)
     }
 }
 
-/// Luma for each coverage value (255 is ink, 0 paper): thresholded to black
-/// and white when anti-aliasing is off, or one of the 16 grays after the
-/// darkness curve. Darkness only changes grays, so black-and-white text
-/// keeps its weight.
-fn luma_table(antialias: AntiAlias) -> [u8; 256] {
-    match antialias {
+/// Luma for each coverage value (255 is ink, 0 paper): one of the 16 grays
+/// after the darkness curve, or with no `darkness` (anti-aliasing off)
+/// thresholded to black and white. Darkness only changes grays, so
+/// black-and-white text keeps its weight.
+fn luma_table(darkness: Option<u8>) -> [u8; 256] {
+    let Some(darkness) = darkness else {
         // `c` is a table index, 0 to 255: exact as an `f32`.
-        AntiAlias::Off => core::array::from_fn(|c| if c as f32 >= THRESHOLD { 0 } else { 15 }),
-        AntiAlias::On(darkness) => {
-            let k = 1.0 + f32::from(darkness.clamp(*DARKNESS.start(), *DARKNESS.end())) / 50.0;
-            core::array::from_fn(|c| {
-                let ink = 1.0 - libm::powf(1.0 - c as f32 / 255.0, k);
-                // The panel maps this luma (paper share) to its measured level.
-                // `ink` is within 0 to 1, so the cast gets 0 to 15.
-                libm::roundf(15.0 * (1.0 - ink)) as u8
-            })
-        }
-    }
+        return core::array::from_fn(|c| if c as f32 >= THRESHOLD { 0 } else { 15 });
+    };
+    let k = 1.0 + f32::from(darkness.clamp(*DARKNESS.start(), *DARKNESS.end())) / 50.0;
+    core::array::from_fn(|c| {
+        let ink = 1.0 - libm::powf(1.0 - c as f32 / 255.0, k);
+        // The panel maps this luma (paper share) to its measured level.
+        // `ink` is within 0 to 1, so the cast gets 0 to 15.
+        libm::roundf(15.0 * (1.0 - ink)) as u8
+    })
 }
 
 /// One of the four faces: a loaded font, or another face drawn instead.
@@ -477,8 +451,8 @@ pub struct FontEngine {
     /// says.
     plain: Cell<bool>,
     render: Cell<Render>,
-    /// `luma_table` for black and white, then for `render.antialias` (the
-    /// same table twice when that is off).
+    /// `luma_table` for black and white, then for `render` (the same table
+    /// twice while its anti-aliasing is off).
     lumas: RefCell<[[u8; 256]; 2]>,
     /// Hinters by (font, px), for `render.hinting`. Making one costs more
     /// than a glyph, so they're kept; a few sizes at most are in use.
@@ -544,7 +518,7 @@ impl FontEngine {
             band: RefCell::new(Band::default()),
             plain: Cell::new(false),
             render: Cell::new(Render::default()),
-            lumas: RefCell::new([luma_table(AntiAlias::Off), luma_table(Render::default().antialias)]),
+            lumas: RefCell::new([luma_table(None), luma_table(Render::default().edge_darkness())]),
             hinters: RefCell::new(Vec::new()),
             rasterized: Cell::new(0),
             shaped: Cell::new(0),
@@ -572,19 +546,19 @@ impl FontEngine {
         out
     }
 
-    /// Draws with `render`. Anti-aliasing applies at once (glyphs are kept
-    /// as coverage, and it only picks the table that turns coverage into
-    /// ink); a hinting or weight change drops the glyphs made under the old
-    /// one.
+    /// Draws with `render`. Anti-aliasing and darkness apply at once
+    /// (glyphs are kept as coverage, and these only pick the table that
+    /// turns coverage into ink); a hinting or weight change drops the glyphs
+    /// made under the old one.
     pub fn set_render(&self, render: Render) {
         let render = render.clamped();
         let old = self.render.replace(render);
         if old == render {
             return;
         }
-        if old.antialias != render.antialias {
+        if old.edge_darkness() != render.edge_darkness() {
             let [_, set] = &mut *self.lumas.borrow_mut();
-            *set = luma_table(render.antialias);
+            *set = luma_table(render.edge_darkness());
         }
         if old.hinting != render.hinting {
             self.hinters.borrow_mut().clear();
@@ -1076,23 +1050,22 @@ mod tests {
 
     #[test]
     fn darkness_darkens_edges_but_keeps_ends() {
-        let table = |darkness| luma_table(AntiAlias::On(darkness));
-        let (light, mid, dark) = (table(*DARKNESS.start()), table(50), table(*DARKNESS.end()));
+        let table = |darkness| luma_table(Some(darkness));
+        let (light, mid, dark) = (table(0), table(50), table(100));
+        assert_eq!(light[128], 7, "linear at 0%");
         // 50% is dpReader's curve, k = 2: half coverage is 3/4 ink.
         assert_eq!(mid[128], 4);
-        // The lightest table is pinned too, and a darkness under the range
-        // draws as that one.
-        assert_eq!(light[128], 6);
-        assert_eq!(table(0), light);
         for t in [&light, &mid, &dark] {
             assert_eq!((t[0], t[255]), (15, 0));
             assert!(t.windows(2).all(|w| w[0] >= w[1]), "more coverage is never lighter");
         }
         assert!((1..255).all(|c| light[c] >= mid[c] && mid[c] >= dark[c]));
         assert!(dark[64] < light[64]);
-        // Off is only black or white, and cuts where coverage reaches the
-        // threshold.
-        let off = luma_table(AntiAlias::Off);
+        // A darkness past the range draws as the darkest.
+        assert_eq!(table(250), dark);
+        // Anti-aliasing off is only black or white, and cuts where coverage
+        // reaches the threshold.
+        let off = luma_table(None);
         assert!(off.iter().all(|&l| l == 0 || l == 15));
         assert_eq!((off[0], off[255]), (15, 0));
         assert!(off.windows(2).all(|w| w[0] >= w[1]));
@@ -1103,53 +1076,26 @@ mod tests {
     }
 
     #[test]
-    fn anti_aliasing_steps_through_off_and_stops_at_both_ends() {
-        use AntiAlias::{Off, On};
-        assert_eq!(On(10).stepped(-10), Off, "minus from 10% is Off");
-        assert_eq!(Off.stepped(10), On(10), "plus from Off is 10%");
-        assert_eq!(Off.stepped(-10), Off, "Off is the bottom");
-        assert_eq!(On(100).stepped(10), On(100), "100% is the top");
-        assert_eq!((On(50).stepped(10), On(50).stepped(-10)), (On(60), On(40)));
-        // A hand-edited value off the grid lands on 10% before Off, and no
-        // step ever gives a 0%.
-        assert_eq!(On(15).stepped(-10), On(10));
-        assert_eq!(On(20).stepped(-10), On(10));
-        // A value under the range steps as 10% does.
-        assert_eq!((On(5).stepped(-10), On(5).stepped(10)), (Off, On(20)));
-        assert_eq!(On(100).stepped(i8::MIN), On(10), "a huge minus stops at 10%, not Off");
-        // The whole walk up: Off, then the 10 steps, then 100% again.
-        let up: Vec<AntiAlias> = core::iter::successors(Some(Off), |a| Some(a.stepped(10))).take(12).collect();
-        let steps: Vec<AntiAlias> = core::iter::once(Off).chain((1..=10).map(|i| On(i * 10))).chain([On(100)]).collect();
-        assert_eq!(up, steps);
-        // And down: ten minuses from 100% reach Off.
-        assert_eq!((0..9).fold(On(100), |a, _| a.stepped(-10)), On(10));
-        assert_eq!((0..10).fold(On(100), |a, _| a.stepped(-10)), Off);
-    }
-
-    #[test]
     fn render_round_trips_and_clamps_what_it_reads() {
         let read = |json: &str| serde_json::from_str::<Render>(json).unwrap();
-        // Off and on round-trip, in the form the comment on `AntiAlias` names.
-        let off = Render { antialias: AntiAlias::Off, ..Render::default() };
-        let on = Render { antialias: AntiAlias::On(30), weight16: -8, hinting: Hinting::Full };
+        // Off keeps its darkness, and both round-trip.
+        let off = Render { antialias: false, darkness: 70, ..Render::default() };
+        let on = Render { antialias: true, darkness: 30, weight16: -8, hinting: Hinting::Full };
         for render in [off, on] {
             assert_eq!(read(&serde_json::to_string(&render).unwrap()), render);
         }
-        assert_eq!(read(r#"{"antialias":"Off"}"#), off);
-        assert_eq!(read(r#"{"antialias":{"On":30},"weight16":-8,"hinting":"Full"}"#), on);
-        // Missing fields take their defaults. `darkness` is the field from
-        // before the setting: it is ignored, so that block is the default.
+        assert_eq!(read(r#"{"antialias":false,"darkness":70}"#), off);
+        // Missing fields take their defaults.
         assert_eq!(read("{}"), Render::default());
-        assert_eq!(read(r#"{"darkness":70}"#), Render::default());
-        // A darkness outside the range reads, and `clamped` brings it in:
-        // still on, at the nearest end.
-        assert_eq!(read(r#"{"antialias":{"On":250}}"#).clamped().antialias, AntiAlias::On(100));
-        assert_eq!(read(r#"{"antialias":{"On":0}}"#).clamped().antialias, AntiAlias::On(10));
-        // Between two steps: the nearest one.
-        let snapped = |d| Render { antialias: AntiAlias::On(d), ..Render::default() }.clamped().antialias;
-        assert_eq!((snapped(37), snapped(34), snapped(95), snapped(14), snapped(50)), (AntiAlias::On(40), AntiAlias::On(30), AntiAlias::On(100), AntiAlias::On(10), AntiAlias::On(50)));
+        assert_eq!(read(r#"{"antialias":false}"#), Render { antialias: false, ..Render::default() });
+        // A darkness outside the range reads, and `clamped` brings it in.
+        assert_eq!(read(r#"{"darkness":250}"#).clamped().darkness, 100);
+        // Between two steps: the nearest one. Anti-aliasing is left alone.
+        let snapped = |darkness| Render { darkness, ..off }.clamped();
+        assert_eq!([37, 34, 95, 4, 5, 50, 0, 100].map(|d| snapped(d).darkness), [40, 30, 100, 0, 10, 50, 0, 100]);
+        assert!(!snapped(37).antialias);
         // Garbage is an error, which `progress::lenient` turns into unset.
-        for bad in [r#"{"antialias":{"On":300}}"#, r#"{"antialias":{"On":-1}}"#, r#"{"antialias":"On"}"#, r#"{"antialias":true}"#, r#"{"antialias":{"Dim":5}}"#, r#"{"antialias":{"On":"dark"}}"#] {
+        for bad in [r#"{"darkness":300}"#, r#"{"darkness":-1}"#, r#"{"darkness":"dark"}"#, r#"{"antialias":"yes"}"#, r#"{"antialias":3}"#, r#"{"antialias":{"On":50}}"#] {
             assert!(serde_json::from_str::<Render>(bad).is_err(), "{bad}");
         }
     }
@@ -1160,7 +1106,7 @@ mod tests {
         let s = style(Face::Regular, 32);
         let ink = |e: &FontEngine| draw(e, s, "o", 10).0.iter().map(|&(_, l)| 15 - u32::from(l)).sum::<u32>();
         let base = ink(&e);
-        e.set_render(Render { antialias: AntiAlias::On(100), ..e.render() });
+        e.set_render(Render { darkness: 100, ..e.render() });
         let darker = ink(&e);
         e.set_render(Render { weight16: 16, ..e.render() });
         let heavier = ink(&e);
@@ -1169,10 +1115,21 @@ mod tests {
             e.set_render(Render { hinting, ..e.render() });
             assert!(ink(&e) > 0);
         }
-        e.set_render(Render { antialias: AntiAlias::On(250), weight16: 100, ..e.render() });
-        assert_eq!((e.render().antialias, e.render().weight16), (AntiAlias::On(100), 32), "clamped");
-        e.set_render(Render { antialias: AntiAlias::On(0), ..e.render() });
-        assert_eq!(e.render().antialias, AntiAlias::On(10), "clamped at the low end too");
+        e.set_render(Render { darkness: 250, weight16: 100, ..e.render() });
+        assert_eq!((e.render().darkness, e.render().weight16), (100, 32), "clamped");
+        e.set_render(Render { weight16: -100, ..e.render() });
+        assert_eq!(e.render().weight16, -16, "clamped at the low end too");
+        // With anti-aliasing off, darkness changes nothing on the page, and
+        // it is still there when anti-aliasing comes back.
+        e.set_render(Render::default());
+        let on = ink(&e);
+        e.set_render(Render { antialias: false, ..e.render() });
+        let off = ink(&e);
+        e.set_render(Render { darkness: 100, ..e.render() });
+        assert_eq!(ink(&e), off, "black and white whatever the darkness");
+        e.set_render(Render { antialias: true, ..e.render() });
+        assert_eq!(e.render().darkness, 100);
+        assert!(ink(&e) > on, "back on, at the darkness set while off");
     }
 
     #[test]
@@ -1315,7 +1272,7 @@ mod tests {
         // Anti-aliasing off: the same glyph in black only, with fewer
         // pixels, since the light edge pixels fall to paper.
         let mono_engine = FontEngine::builtin();
-        mono_engine.set_render(Render { antialias: AntiAlias::Off, ..mono_engine.render() });
+        mono_engine.set_render(Render { antialias: false, ..mono_engine.render() });
         let mono = draw(&mono_engine, s, "o", 10);
         assert!(!mono.0.is_empty() && mono.0.iter().all(|&(_, l)| l == 0));
         assert!(mono.0.len() < gray.0.len());

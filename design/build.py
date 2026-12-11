@@ -525,17 +525,17 @@ def toc():
 # ================================================================ 09 typography
 @page("09-typography.html", "Typography panel")
 def typography():
-    return screen(strip(), header("Typography"), preview(SAMPLE),
+    return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
                   rows(row("Font", value="Literata"), row("Size", value="32 px"), row("Line spacing", value="1.5"),
-                       setting("Alignment", seg(["Left", "Justified"], "Justified")), row("Anti-aliasing", value="70%"),
-                       setting("Hyphenation", toggle(True))),
+                       row("Text weight", value="0 px"), setting("Anti-aliasing", toggle(True)),
+                       row("Text darkness", value="50%")),
                   pager(1, 2))
 
 
 @page("09-typography-2.html", "Typography panel, page 2")
 def typography2():
-    return screen(strip(), header("Typography"), preview(SAMPLE),
-                  rows(row("Paragraph spacing", value="0"), row("First-line indent", value="1.4 em"),
+    return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
+                  rows(setting("Alignment", seg(["Left", "Justified"], "Justified")), row("Paragraph spacing", value="0"), row("First-line indent", value="1.4 em"),
                        row("Top margin", value="52 px"), row("Bottom margin", value="56 px"),
                        row("Left margin", value="40 px"), row("Right margin", value="40 px")),
                   pager(2, 2))

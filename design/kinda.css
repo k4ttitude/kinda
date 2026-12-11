@@ -191,6 +191,8 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
   border: var(--line) solid var(--stroke); border-radius: var(--radius); overflow: hidden;
   font-family: var(--font-read); font-size: var(--read-size); line-height: calc(var(--read-size) * var(--read-lh));
   text-align: justify; }
+/* The typography panel's box: one line shorter, so the Layout page's seven rows fit above the pager. */
+.preview.short { height: 212px; }
 .preview.ruled .txt { background: var(--rule-dashed); padding-bottom: 96px; text-align: left; }
 .preview .sbar { position: static; margin-top: var(--sp-2); }
 .preview .bar { height: 4px; margin-top: var(--sp-1); position: relative; }

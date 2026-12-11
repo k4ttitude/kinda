@@ -316,26 +316,28 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("typography", Some(tap(300, 2 + 48 + 96 + 48))),
         ("typography-2", Some(Event::Key(Key::Next))),
         ("typography-1", Some(Event::Key(Key::Prev))),
-        ("fonts", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 48))),
+        ("fonts", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 48))),
         ("fonts-picked", Some(tap(300, 2 + 48 + 96 + 4 * 120 + 60))),
-        ("size", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 96 + 48))),
+        ("size", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 96 + 48))),
         ("size-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("size-plus-2", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("size-minus", Some(tap(140, 2 + 48 + 96 + 274 + 48 + 48))),
         ("typography-after-size", Some(tap(40, 90))),
-        ("line-spacing", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 2 * 96 + 48))),
+        ("line-spacing", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 2 * 96 + 48))),
         ("line-spacing-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("typography-after-line-spacing", Some(tap(40, 90))),
-        ("anti-aliasing", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
-        ("anti-aliasing-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("typography-after-anti-aliasing", Some(tap(40, 90))),
+        ("darkness", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48))),
+        ("darkness-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
+        ("typography-after-darkness", Some(tap(40, 90))),
+        ("anti-aliasing-off", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
+        ("anti-aliasing-on", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
         ("typography-2-again", Some(Event::Key(Key::Next))),
-        ("left-margin", Some(tap(300, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
+        ("left-margin", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48))),
         ("left-margin-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
         ("layout-after-margin", Some(tap(40, 90))),
         ("typography-3", Some(Event::Key(Key::Next))),
-        ("hinting-light", Some(tap(466, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
-        ("hinting-full", Some(tap(600, 2 + 48 + 96 + 274 + 64 + 4 * 96 + 48))),
+        ("hinting-light", Some(tap(466, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
+        ("hinting-full", Some(tap(600, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
         ("home-after-typography", Some(Event::Key(Key::Home))),
         ("library-restyled", Some(tap(300, 820))),
         ("library-restyled-2", Some(Event::Key(Key::Next))),
@@ -453,7 +455,7 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&card)?;
     std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
     let tap = |x, y| Event::Tap(Point::new(x, y));
-    let features_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
+    let features_row = |row: i32| tap(300, 2 + 48 + 96 + 236 + 64 + row * 96 + 48);
     let features = [tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)];
     let hyphens_off = [features.as_slice(), &[features_row(0), tap(40, 90), tap(342, 600)]].concat();
     let steps: [(&str, &[Event]); 7] = [

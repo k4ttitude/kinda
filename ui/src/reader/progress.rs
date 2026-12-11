@@ -171,7 +171,7 @@ pub fn save_state(storage: &mut impl Storage, state: &State) -> Result<(), Stora
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{reader::engine::AntiAlias, storage::MemStorage};
+    use crate::storage::MemStorage;
 
     #[test]
     fn progress_round_trips_per_book() {
@@ -202,31 +202,36 @@ mod tests {
 
     #[test]
     fn render_settings_from_a_newer_firmware_keep_the_rest() {
-        let json = br#"{"recent":["/a.txt"],"render":{"antialias":{"On":70},"hinting":"Wobbly"}}"#;
+        let json = br#"{"recent":["/a.txt"],"render":{"darkness":70,"hinting":"Wobbly"}}"#;
         let mut s = MemStorage::with(&[("/.kinda/state.json", json)]);
         let state = load_state(&mut s);
         assert_eq!((state.recent.as_slice(), state.render), (&[String::from("/a.txt")][..], None));
-        // Missing fields take their defaults; dropped ones are ignored. This
-        // block is from before the Anti-aliasing setting (`darkness`,
-        // `grays16`): the default render, and the rest of the state stays.
+        // Missing fields take their defaults; dropped ones (grays16) are ignored.
         let mut s = MemStorage::with(&[("/.kinda/state.json", br#"{"recent":["/a.txt"],"render":{"darkness":70,"grays16":false}}"#)]);
         let state = load_state(&mut s);
-        assert_eq!((state.recent.len(), state.render), (1, Some(Render::default())));
-        // Off, and on at a value, are saved and read back next to the rest.
-        for antialias in [AntiAlias::Off, AntiAlias::On(80)] {
-            let saved = State { recent: alloc::vec![String::from("/a.txt")], render: Some(Render { antialias, ..Render::default() }), ..State::default() };
+        assert_eq!((state.recent.len(), state.render), (1, Some(Render { darkness: 70, ..Render::default() })));
+        // Anti-aliasing off (with its darkness) and on are saved and read
+        // back next to the rest.
+        for antialias in [false, true] {
+            let saved = State { recent: alloc::vec![String::from("/a.txt")], render: Some(Render { antialias, darkness: 80, ..Render::default() }), ..State::default() };
             save_state(&mut s, &saved).unwrap();
             assert_eq!(load_state(&mut s), saved);
         }
-        // An `antialias` of the wrong shape or past a `u8`: the render is
-        // unset, the rest stays.
-        for bad in [&br#"{"recent":["/a.txt"],"render":{"antialias":"yes"}}"#[..], br#"{"recent":["/a.txt"],"render":{"antialias":3}}"#, br#"{"recent":["/a.txt"],"render":{"antialias":{"On":999}}}"#] {
+        // An `antialias` or `darkness` of the wrong shape or past a `u8`:
+        // the render is unset, the rest stays.
+        let bad_blocks: [&[u8]; 4] = [
+            br#"{"recent":["/a.txt"],"render":{"antialias":"yes"}}"#,
+            br#"{"recent":["/a.txt"],"render":{"antialias":3}}"#,
+            br#"{"recent":["/a.txt"],"render":{"antialias":{"On":50}}}"#,
+            br#"{"recent":["/a.txt"],"render":{"darkness":999}}"#,
+        ];
+        for bad in bad_blocks {
             let state = load_state(&mut MemStorage::with(&[("/.kinda/state.json", bad)]));
             assert_eq!((state.recent.len(), state.render), (1, None));
         }
-        // A file cut short in the render block (a power cut mid-write on a
-        // card without the rename): nothing reads, and nothing panics.
-        let mut s = MemStorage::with(&[("/.kinda/state.json", br#"{"recent":["/a.txt"],"render":{"antialias":{"On":"#)]);
+        // A file cut short in the render block: nothing reads, and nothing
+        // panics.
+        let mut s = MemStorage::with(&[("/.kinda/state.json", br#"{"recent":["/a.txt"],"render":{"antialias":fal"#)]);
         assert_eq!(load_state(&mut s), State::default());
         // Any typography field of the wrong shape reads as unset, the rest stays.
         let json = br#"{"recent":["/a.txt"],"margins":[1,2,3,4,5],"indent":1.5,"size":"big","line_height":160}"#;
