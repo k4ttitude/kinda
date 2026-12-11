@@ -45,7 +45,7 @@ pub enum Sweep {
     /// From the right edge to the left: a page turned forward.
     Forward,
     /// From the left edge to the right: a page turned back.
-    Backward,
+    Back,
 }
 
 /// The band gate row `row` is in, counted in scan order (gate row 0 first).
@@ -68,7 +68,7 @@ pub fn band_rows(band: usize) -> Range<usize> {
 pub fn start_tick(band: usize, sweep: Sweep) -> usize {
     let order = match sweep {
         Sweep::Forward => band,
-        Sweep::Backward => BANDS - 1 - band.min(BANDS - 1),
+        Sweep::Back => BANDS - 1 - band.min(BANDS - 1),
     };
     order.min(LAST_START) * STEP_TICKS
 }
@@ -80,14 +80,6 @@ pub const fn ticks(phases: usize) -> usize {
     if phases == 0 { 0 } else { phases + LAST_START * STEP_TICKS }
 }
 
-/// The tick on which every band runs a phase, if any does: the last band's
-/// start. Its frame rebuilds the most tables, so the period between ticks
-/// is timed on it.
-#[must_use]
-pub const fn busiest_tick(phases: usize) -> usize {
-    let last = LAST_START * STEP_TICKS;
-    if phases == 0 { 0 } else if last < phases { last } else { phases - 1 }
-}
 
 /// Each band's phase on one tick, in scan order; `None`: its rows are
 /// no-ops.
@@ -145,22 +137,49 @@ impl<'w> Ripple<'w> {
         ticks(self.waveform.len())
     }
 
-    /// The tick on which every band runs (see `busiest_tick`).
+    /// The tick whose frame builds the most tables, so the period between
+    /// ticks is timed on it; of those, the one with the most bands running.
+    /// A frame builds a table for its first running band (the table may
+    /// hold anything), then for each running band whose phase differs from
+    /// the band before it in scan order. Both sweeps count the same.
     #[must_use]
-    pub fn busiest_tick(&self) -> usize {
-        busiest_tick(self.waveform.len())
+    pub fn costliest_tick(&self) -> usize {
+        let cost = |tick: usize| {
+            let plan = self.plan(tick, Sweep::Forward);
+            let phases = (0..BANDS).filter_map(|b| plan.phase(b).and_then(|p| self.waveform.get(p)));
+            let (mut tables, mut running, mut last) = (0, 0, None);
+            for phase in phases {
+                running += 1;
+                if last != Some(phase) {
+                    tables += 1;
+                }
+                last = Some(phase);
+            }
+            (tables, running)
+        };
+        (0..self.ticks()).max_by_key(|&t| (cost(t), core::cmp::Reverse(t))).unwrap_or(0)
+    }
+
+    /// After the scan of tick `tick`: the plan of the next tick if its frame
+    /// must be rebuilt behind that scan, `None` if the frame stays (the next
+    /// tick sends the same rows in `rows`, or `tick` is the last).
+    #[must_use]
+    pub fn next_frame(&self, tick: usize, sweep: Sweep, rows: Range<usize>) -> Option<Plan> {
+        let next = tick.checked_add(1).filter(|&n| n < self.ticks())?;
+        let (now, next) = (self.plan(tick, sweep), self.plan(next, sweep));
+        (!now.same_frame(&next, self.waveform, rows)).then_some(next)
+    }
+
+    /// Whether the last tick drives a pixel, so a no-op scan must end it.
+    #[must_use]
+    pub fn ends_driving(&self) -> bool {
+        self.waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0))
     }
 
     /// The plan of tick `tick`.
     #[must_use]
     pub fn plan(&self, tick: usize, sweep: Sweep) -> Plan {
         Plan::at(tick, self.waveform.len(), sweep)
-    }
-
-    /// Whether ticks `a` and `b` send the same frame for `rows`.
-    #[must_use]
-    pub fn same_frame(&self, a: &Plan, b: &Plan, rows: Range<usize>) -> bool {
-        a.same_frame(b, self.waveform, rows)
     }
 
     /// `PairTable` builds so far.

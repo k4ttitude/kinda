@@ -672,19 +672,19 @@ impl Screen {
         let active = self.shown.active(&self.next, rows.clone(), chunks, skip);
         let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
         let mut ripple = Ripple::new(waveform, skip);
-        // The period from the busiest frame, where every band runs and most
-        // build their table: the first tick's frame runs one band, and its
-        // time would make the later ticks start late. The first tick's frame
-        // is built after it, one band of phase rows and no-ops elsewhere,
-        // about a sixth of a frame more than a plain update before its
-        // first scan.
-        let busiest = ripple.plan(ripple.busiest_tick(), sweep);
+        // The period comes from the frame that builds the most tables. The
+        // first tick runs one band, so timing it would start later ticks
+        // late.
+        let costliest = ripple.plan(ripple.costliest_tick(), sweep);
         let period = timed_frame(panel, rows.clone(), Instant::now(), times, |row, words| {
-            ripple.row(&busiest, old, new, pairs, &active, rows.start, row, words);
+            ripple.row(&costliest, old, new, pairs, &active, rows.start, row, words);
         });
-        let mut plan = ripple.plan(0, sweep);
+        // Then the first tick's frame: one band of rows, no-ops elsewhere.
+        // Before the first scan that adds about a sixth of a frame to what
+        // a plain update builds.
+        let first = ripple.plan(0, sweep);
         for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
-            ripple.row(&plan, old, new, pairs, &active, rows.start, row, words);
+            ripple.row(&first, old, new, pairs, &active, rows.start, row, words);
         }
         let ticks = ripple.ticks();
         let mut start = Instant::now();
@@ -695,17 +695,16 @@ impl Screen {
             let planned = start;
             late = late.max(Instant::now() - start);
             start += period;
-            let next = ripple.plan(tick + 1, sweep);
-            if tick + 1 < ticks && !ripple.same_frame(&plan, &next, rows.clone()) {
-                panel.scan_rewriting(rows.clone(), |row, words| ripple.row(&next, old, new, pairs, &active, rows.start, row, words));
-                times.rewritten_max = times.rewritten_max.max(planned.elapsed());
-            } else {
-                panel.scan();
+            match ripple.next_frame(tick, sweep, rows.clone()) {
+                Some(next) => {
+                    panel.scan_rewriting(rows.clone(), |row, words| ripple.row(&next, old, new, pairs, &active, rows.start, row, words));
+                    times.rewritten_max = times.rewritten_max.max(planned.elapsed());
+                }
+                None => panel.scan(),
             }
-            plan = next;
         }
         // End the last tick's drive if it drives (the last bands' last phase).
-        if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
+        if ripple.ends_driving() {
             wait_until(start).await;
             panel.scan_noop();
         }
@@ -1026,7 +1025,7 @@ async fn ui_loop<S: Storage>(
 fn sweep_of(turn: Turn) -> Sweep {
     match turn {
         Turn::Forward => Sweep::Forward,
-        Turn::Back => Sweep::Backward,
+        Turn::Back => Sweep::Back,
     }
 }
 

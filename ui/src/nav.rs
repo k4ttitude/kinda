@@ -297,7 +297,9 @@ pub enum Refresh {
 /// Which way a reader page turned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
+    /// To the next page. A sweep runs from the right edge to the left.
     Forward,
+    /// To the page before. A sweep runs from the left edge to the right.
     Back,
 }
 

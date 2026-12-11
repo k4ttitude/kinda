@@ -14,7 +14,7 @@ use crate::{
     waveform::{CLEAR_DRAW, GC16_FAST},
 };
 
-const SWEEPS: [Sweep; 2] = [Sweep::Forward, Sweep::Backward];
+const SWEEPS: [Sweep; 2] = [Sweep::Forward, Sweep::Back];
 
 #[test]
 fn every_row_gets_every_phase_once_in_order() {
@@ -41,7 +41,7 @@ fn the_turn_takes_the_phases_and_four_ticks() {
         let running: Vec<usize> = (0..BANDS).filter(|&b| last.phase(b).is_some()).collect();
         let expected = match sweep {
             Sweep::Forward => [4, 5],
-            Sweep::Backward => [0, 1],
+            Sweep::Back => [0, 1],
         };
         assert_eq!(running, expected);
         assert!(Plan::at(ticks(31), 31, sweep).0.iter().all(Option::is_none), "nothing after the last tick");
@@ -51,7 +51,7 @@ fn the_turn_takes_the_phases_and_four_ticks() {
 #[test]
 fn a_forward_turn_sweeps_from_gate_row_0_and_a_backward_one_from_the_last() {
     let forward: Vec<usize> = (0..BANDS).map(|b| start_tick(b, Sweep::Forward)).collect();
-    let backward: Vec<usize> = (0..BANDS).map(|b| start_tick(b, Sweep::Backward)).collect();
+    let backward: Vec<usize> = (0..BANDS).map(|b| start_tick(b, Sweep::Back)).collect();
     assert_eq!(forward, [0, 1, 2, 3, 4, 4]);
     assert_eq!(backward, [4, 4, 3, 2, 1, 0]);
     // Gate row 0 is the right edge in portrait: forward starts there.
@@ -72,15 +72,64 @@ fn the_bands_cover_the_panel() {
     assert_eq!(next, GATE_ROWS);
 }
 
+/// The tick the period is timed on builds at least as many tables as any
+/// other, counted by building each tick's frame from a table holding
+/// something else.
 #[test]
-fn the_busiest_tick_runs_every_band() {
-    for sweep in SWEEPS {
-        let plan = Plan::at(busiest_tick(31), 31, sweep);
-        assert!((0..BANDS).all(|b| plan.phase(b).is_some()));
+fn the_costliest_tick_builds_the_most_tables() {
+    let (old, new) = (Gray::new(), Gray::new());
+    #[expect(clippy::large_stack_arrays, reason = "host test: the thread stack holds the table before it moves to the heap")]
+    let mut pairs = Box::new(PairTable([0; 65536]));
+    let active = old.active(&new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
+    let mut dst = [0u32; crate::ROW_WORDS];
+    for (waveform, sweep) in [(&CLEAR_DRAW[..], Sweep::Forward), (&CLEAR_DRAW[..], Sweep::Back), (&GC16_FAST[..], Sweep::Forward)] {
+        let ripple = Ripple::new(waveform, Skip::Nothing);
+        let mut builds = |tick: usize, pairs: &mut PairTable| {
+            let mut fresh = Ripple::new(waveform, Skip::Nothing);
+            let plan = fresh.plan(tick, sweep);
+            for row in 0..GATE_ROWS {
+                fresh.row(&plan, &old, &new, pairs, &active, 0, row, &mut dst);
+            }
+            fresh.builds()
+        };
+        let timed = builds(ripple.costliest_tick(), &mut pairs);
+        let most = (0..ripple.ticks()).map(|t| builds(t, &mut pairs)).max();
+        assert_eq!(Some(timed), most);
     }
-    // Fewer phases than starts: the last tick of the first band.
-    assert_eq!(busiest_tick(3), 2);
-    assert_eq!(busiest_tick(0), 0);
+    // In clear-then-draw that is a tick past the last band's start, where
+    // five bands run five different clear phases.
+    let ripple = Ripple::new(&CLEAR_DRAW, Skip::Nothing);
+    let tick = ripple.costliest_tick();
+    assert!(tick > 4, "tick {tick}");
+    assert_eq!(Ripple::new(&[], Skip::Nothing).costliest_tick(), 0);
+}
+
+#[test]
+fn the_frame_is_rebuilt_only_when_the_next_tick_differs() {
+    let rows = 0..GATE_ROWS;
+    for sweep in SWEEPS {
+        for waveform in [&CLEAR_DRAW[..], &[CLEAR_DRAW[0]; 31][..]] {
+            let ripple = Ripple::new(waveform, Skip::Nothing);
+            let ticks = ripple.ticks();
+            for tick in 0..ticks {
+                let (now, next) = (ripple.plan(tick, sweep), ripple.plan(tick + 1, sweep));
+                match ripple.next_frame(tick, sweep, rows.clone()) {
+                    Some(plan) => {
+                        assert_eq!(plan, next, "the next tick's plan");
+                        assert!(!now.same_frame(&next, waveform, rows.clone()));
+                    }
+                    None => assert!(tick + 1 == ticks || now.same_frame(&next, waveform, rows.clone()), "{sweep:?} tick {tick}"),
+                }
+            }
+            assert_eq!(ripple.next_frame(ticks - 1, sweep, rows.clone()), None, "nothing after the last tick");
+        }
+    }
+    // A band starting is a new frame even when its phase repeats.
+    let flat = [CLEAR_DRAW[0]; 31];
+    assert!(Ripple::new(&flat, Skip::Nothing).next_frame(0, Sweep::Forward, rows).is_some());
+    // Clear-then-draw ends on its hold phases, which drive.
+    assert!(Ripple::new(&CLEAR_DRAW, Skip::Nothing).ends_driving());
+    assert!(!Ripple::new(&[], Skip::Nothing).ends_driving());
 }
 
 #[test]
@@ -150,7 +199,7 @@ fn every_pixel_gets_its_transition_in_its_bands_ticks() {
     let rows: Vec<usize> = (0..BANDS).flat_map(|b| [band_rows(b).start, band_rows(b).start + 57, band_rows(b).end - 1]).collect();
     let active = old.active(&new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
     // The whole table, and the part `driven_phases` might leave.
-    for (waveform, sweep) in [(&CLEAR_DRAW[..], Sweep::Forward), (&CLEAR_DRAW[1..29], Sweep::Backward)] {
+    for (waveform, sweep) in [(&CLEAR_DRAW[..], Sweep::Forward), (&CLEAR_DRAW[1..29], Sweep::Back)] {
         let mut ripple = Ripple::new(waveform, Skip::Nothing);
         // Per sampled row and pixel, the codes it got on ticks its band ran.
         let mut got = vec_of(rows.len() * ROW_PIXELS);
@@ -194,7 +243,7 @@ fn a_frame_builds_a_table_per_band_at_most() {
     let mut pairs = Box::new(PairTable([0; 65536]));
     let active = old.active(&new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
     let mut ripple = Ripple::new(&CLEAR_DRAW, Skip::Nothing);
-    let plan = ripple.plan(ripple.busiest_tick(), Sweep::Forward);
+    let plan = ripple.plan(4, Sweep::Forward);
     let mut dst = [0u32; crate::ROW_WORDS];
     for row in 0..GATE_ROWS {
         ripple.row(&plan, &old, &new, &mut pairs, &active, 0, row, &mut dst);

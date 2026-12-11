@@ -17,8 +17,8 @@
 //!
 //! The sweep columns time the same turns through the ripple of
 //! clear-then-draw (`kinda_panel::ripple`, `waveform::CLEAR_DRAW`): "busiest"
-//! is the frame the device times for the period (every band running, a
-//! table per band where phases differ), "tick mean" a rebuild over every
+//! is the frame the device times for the period (the tick that builds the
+//! most tables), "tick mean" a rebuild over every
 //! tick, and "tables" the `PairTable` builds a whole sweep makes. `--dump` writes each
 //! page's `Gray` bytes, so another commit's frame code can time the same
 //! pages.
@@ -177,7 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// frame's build and the mean tick's, in µs, and the tables it builds.
 fn time_sweep(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, frame: &mut [FrameRow]) -> (f64, f64, u32) {
     let sweep = Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing);
-    let busiest_us = time_us(|| ripple_frame(old, new, pairs, active, frame, &mut Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing), sweep.busiest_tick()));
+    let busiest_us = time_us(|| ripple_frame(old, new, pairs, active, frame, &mut Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing), sweep.costliest_tick()));
     let mut tables = 0;
     let tick_us = time_us(|| {
         let mut ripple = Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing);
