@@ -30,6 +30,10 @@ zune-png = { version = "0.5", default-features = false }
 # Rasterizes glyph outlines with anti-aliasing.
 zeno = { version = "0.3", default-features = false, features = ["eval", "libm"] }
 
+[dev-dependencies]
+# The device's heap (esp-alloc's first-fit list), for `reader_bench`.
+linked_list_allocator = { version = "0.10.6", default-features = false, features = ["const_mut_refs", "use_spin"] }
+
 # build.rs bakes the UI font (Inter) and the design's icons into 1-bit bitmaps.
 # These run on the build machine only, never on the device.
 [build-dependencies]
