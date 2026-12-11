@@ -2,6 +2,17 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.2.0
+
+- Pages draw about five times faster. Kinda keeps the letters it has drawn, so a page turn no longer redraws each one.
+- EPUBs can use their own embedded fonts, with the Book fonts setting.
+- English books are hyphenated. The Hyphenation setting turns it off.
+- Anti-aliasing is a setting, with a Text darkness control beside it.
+- Home shows books from your library and a real count of the rest.
+- Files is its own screen, with a back button in the header and in the bottom corner.
+- About shows the firmware version.
+- Screens for features that aren't built yet say what the feature will do.
+
 ## v0.1.1
 
 - The lock screen's built-in art is now the Kinda logo.

@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "kinda-fw"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "critical-section",
  "embassy-executor",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "kinda-panel"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "embedded-graphics",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "kinda-ui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "embedded-graphics",
  "fontdue",
