@@ -255,7 +255,29 @@ pub fn tap_region(rows: Range<usize>, chunks: Range<usize>) -> (Range<usize>, Ra
 /// black at 21; a pixel going to or from a gray may need earlier phases.
 #[must_use]
 pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>) -> usize {
-    driven_phases(waveform, old, new, rows, chunks, 0).start
+    // The first phase that drives each (from, to), `from << 4 | to`.
+    let first: [usize; 256] = core::array::from_fn(|i| {
+        let (from, to) = (i >> 4, i & 15);
+        waveform.iter().position(|p| (p[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11 != 0).unwrap_or(waveform.len())
+    });
+    let mut best = waveform.len();
+    for (o, n) in old.word_rows()[rows.clone()].iter().zip(&new.word_rows()[rows]) {
+        for (o, n) in o[chunks.clone()].iter().zip(&n[chunks.clone()]) {
+            // Paper that stays white, most of a page: one lookup for the chunk.
+            if o[0] & o[1] & n[0] & n[1] == u32::MAX {
+                best = best.min(first[0xFF]);
+                continue;
+            }
+            // Byte order doesn't matter for the minimum.
+            for (o, n) in o.iter().zip(n) {
+                for (o, n) in o.to_ne_bytes().into_iter().zip(n.to_ne_bytes()) {
+                    let (o, n) = (usize::from(o), usize::from(n));
+                    best = best.min(first[(o & 0xF0) | n >> 4]).min(first[(o & 0x0F) << 4 | (n & 0x0F)]);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The phases of `waveform` an update of the box `rows` × `chunks` from
@@ -269,9 +291,11 @@ pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize
 /// or white. A pixel going to a light gray needs phase 1, so an
 /// anti-aliased page drives phases 1 to 34.
 ///
-/// The scan stops once the range can't grow: it starts at 0 and ends where
-/// the widest pair ends. On an anti-aliased page that is within the first
-/// lines of text, so the update doesn't wait for a read of both images.
+/// The scan stops once the range can't grow: once the start, less `lead`,
+/// reaches 0 and the end reaches the widest pair's end. On an anti-aliased
+/// page that is within the first lines of text, so the update doesn't wait
+/// for a read of both images. Taps use `first_phase`, which tracks only the
+/// start.
 #[must_use]
 pub fn driven_phases(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>, lead: usize) -> Range<usize> {
     let len = waveform.len();
@@ -284,7 +308,9 @@ pub fn driven_phases(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usi
     let first: [usize; 256] = core::array::from_fn(|i| waveform.iter().position(|p| drives(p, i)).unwrap_or(len));
     let end: [usize; 256] = core::array::from_fn(|i| waveform.iter().rposition(|p| drives(p, i)).map_or(0, |l| l + 1));
     let widest_end = end.iter().copied().max().unwrap_or(0);
-    // The range so far, as (first phase, end).
+    // The range so far, as (first phase, end). `add` takes it as a
+    // parameter: a closure that captured it mutably would hold the borrow
+    // until its last call, and the early exit reads it between calls.
     let mut span = (len, 0);
     let add = |span: &mut (usize, usize), i: usize| {
         if let (Some(&f), Some(&e)) = (first.get(i), end.get(i)) {

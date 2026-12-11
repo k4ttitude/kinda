@@ -375,6 +375,12 @@ fn driven_phases_skip_the_no_op_lead_in_and_tail() {
     assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 0), 16..35);
     let (rows, chunks) = all();
     assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 1), 15..35);
+    // A lead past phase 0 stops there.
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(fast, &old, &new, rows, chunks, 20), 0..35);
+    // An empty box drives nothing.
+    assert_eq!(driven_phases(fast, &old, &new, 0..0, 0..CHUNKS, 1), 36..36);
+    assert_eq!(driven_phases(fast, &old, &new, 0..GATE_ROWS, 5..5, 1), 36..36);
     // The same page again: only the reinforcement of black and white.
     let (rows, chunks) = all();
     assert_eq!(driven_phases(fast, &new, &new, rows, chunks, 1), 32..35);

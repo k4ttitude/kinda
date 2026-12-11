@@ -454,8 +454,10 @@ const SCAN_US: u32 = 11_800;
 const POLL_SPARE_US: u32 = 1_500;
 
 /// No-op phases a `Fast` update scans before the first phase that drives a
-/// pixel, as a margin. Each costs one phase period, about 18 ms. Taps start
-/// at the first driven phase.
+/// pixel. Each costs one phase period, about 18 ms. A guess from the page
+/// turn plan, with no datasheet reason behind it: taps start at the first
+/// driven phase and look right. Set it to 0 once a device test shows the
+/// first driven phase lands the same.
 const FAST_LEAD_PHASES: usize = 1;
 
 /// Waits until `at`: yields to the input poller while there's room for a
@@ -482,9 +484,8 @@ impl Screen {
     /// chunks `chunks` with `drive`, and powers it off again. A tap starts at
     /// the first phase a pixel in its region needs; a fast update also starts
     /// there (less `FAST_LEAD_PHASES`) and ends at the last phase that
-    /// drives one. Returns whether the
-    /// panel shows `next` now. Pixels outside `chunks` must be the same in
-    /// both images.
+    /// drives one. Returns whether the panel shows `next` now. Pixels
+    /// outside `chunks` must be the same in both images.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -513,8 +514,12 @@ impl Screen {
             Drive::Full | Drive::Gc16 => 0..all_phases.len(),
         };
         let from_phase = phases.start;
-        // Both helpers return a range inside the waveform; empty otherwise.
-        let waveform = all_phases.get(phases).unwrap_or_default();
+        // Both helpers return a range inside the waveform. If one ever
+        // didn't, the whole waveform still shows `next`.
+        let waveform = all_phases.get(phases.clone()).unwrap_or_else(|| {
+            log::error!("phases {phases:?} outside the {} of the waveform", all_phases.len());
+            all_phases
+        });
         // A region that holds a change always has a phase (the trimmed GC16
         // drives every change); with none, there's nothing to show.
         let Some(first_frame) = waveform.first() else {
