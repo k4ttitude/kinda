@@ -6,10 +6,14 @@
 //! cargo run -p kinda-ui --release --example frame_bench -- BOOK.epub [--toc I] [--size PX] [--line-height PCT] [--margins T B L R] [--pages N] [--aa on|off] [--dump DIR]
 //! ```
 //!
-//! On the device a phase lasts as long as the first frame takes to build
-//! (`image::phase_period`), and that build costs about the same per driven
-//! chunk on every page. So the number to watch is the driven chunks a turn
-//! has: this prints them with the host's build time. `--dump` writes each
+//! On the device `image::phase_period` sets a phase's length from the first
+//! frame's build: once that build runs past the 13.3 ms scan floor, as at
+//! 15 to 18 ms, a slower build is a longer phase. The build costs about the
+//! same per driven chunk on every page, so the number to watch is the driven
+//! chunks a turn has. "phase mean" is the cost of one rebuild, over every
+//! phase of the table (the device skips a rebuild when a phase repeats).
+//! Times are the fastest of 20 warm runs: good for comparing commits and
+//! pages, not as device times, where the first frame reads cold PSRAM. `--dump` writes each
 //! page's `Gray` bytes, so another commit's frame code can time the same
 //! pages.
 
@@ -82,7 +86,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 settings.margins = Margins { top, bottom, left, right };
             }
             "--pages" => pages = value()?.parse()?,
-            "--aa" => antialias = value()? == "on",
+            "--aa" => {
+                antialias = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--aa takes on or off, not {other:?}").into()),
+                }
+            }
             "--dump" => dump = Some(value()?),
             other => return Err(format!("unknown argument {other:?}").into()),
         }
@@ -115,7 +125,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut pairs = pair_table();
     let mut frame = vec![[0u32; ROW_WORDS]; GATE_ROWS];
-    println!("turn  driven  white   first frame  phase mean   ns/driven");
+    println!("turn  driven  white   first frame  rebuild mean ns/driven");
     let (mut sum_driven, mut sum_phase, mut turns) = (0usize, 0.0, 0u32);
     for (i, w) in images.windows(2).enumerate() {
         let [old, new] = w else { continue };
