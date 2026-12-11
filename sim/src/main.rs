@@ -136,16 +136,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         if ui.deadline().is_some_and(|d| d <= now_ms) {
             ui.work();
         }
-        let refresh = match ui.take_prerendered() {
-            Some(refresh) => {
-                std::mem::swap(&mut framebuffer, &mut ahead);
-                println!("drawn ahead");
-                Some(refresh)
-            }
-            None => {
-                let Ok(refresh) = ui.render(&mut framebuffer);
-                refresh
-            }
+        let refresh = if let Some(refresh) = ui.take_prerendered() {
+            std::mem::swap(&mut framebuffer, &mut ahead);
+            println!("drawn ahead");
+            Some(refresh)
+        } else {
+            let Ok(refresh) = ui.render(&mut framebuffer);
+            refresh
         };
         if let Some(refresh) = refresh {
             println!("refresh: {refresh:?}");

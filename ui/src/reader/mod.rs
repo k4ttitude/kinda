@@ -418,6 +418,7 @@ impl Reader {
 
     /// The page a forward turn shows, if it stays in this chapter: then the
     /// turn reads nothing from the card and lays nothing out.
+    #[must_use]
     pub fn next_in_chapter(&self) -> Option<usize> {
         let next = self.page.checked_add(1)?;
         (next < self.layout.page_count()).then_some(next)

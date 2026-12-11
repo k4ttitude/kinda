@@ -74,6 +74,10 @@ impl<S: Storage> Ui<S> {
     /// whether it drew. Draws nothing when `target` already holds that page
     /// from an earlier call, so call it whenever the UI is idle. Keep
     /// `target` as it is until `take_prerendered` or the next call.
+    ///
+    /// # Errors
+    ///
+    /// The target's draw error. The page isn't recorded as drawn then.
     pub fn prerender<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<bool, D::Error> {
         if self.dirty.is_some() {
             return Ok(false);
@@ -110,10 +114,12 @@ impl<S: Storage> Ui<S> {
     /// `prerender` drew last, marks it drawn and returns its refresh: the
     /// caller shows that buffer (swaps it in for the one `render` draws on)
     /// instead of calling `render`. Otherwise returns `None` and changes
-    /// nothing. Either way the spare buffer is free afterwards.
+    /// nothing. Once something waits to be drawn, the spare buffer is free
+    /// afterwards whatever the answer; with nothing waiting it stays valid.
     pub fn take_prerendered(&mut self) -> Option<Refresh> {
-        let prerendered = self.prerendered.take()?;
+        // Nothing to draw (a gauge reading, a deadline): the page stays valid.
         let refresh = self.dirty?;
+        let prerendered = self.prerendered.take()?;
         let page = self.reader.as_ref()?.page_in_chapter().0;
         // A turn marks a screen change; a partial one (a battery reading
         // alone) draws less than a whole frame.
@@ -166,6 +172,20 @@ mod tests {
         // The next page's turn works the same way.
         assert!(prerender(&mut ui, &mut spare));
         ui.handle(Event::Key(Key::VolumeDown));
+        assert_takes(&mut ui, &spare);
+    }
+
+    #[test]
+    fn a_wake_with_nothing_to_draw_keeps_the_page_drawn_ahead() {
+        // A gauge reading or a deadline wakes the loop: it asks, finds
+        // nothing to draw, and the page drawn ahead must stay valid.
+        let mut ui = reading();
+        let mut spare = Pixels::new();
+        assert!(prerender(&mut ui, &mut spare));
+        assert_eq!(ui.take_prerendered(), None);
+        assert_eq!(rendered(&mut ui), None);
+        assert!(!prerender(&mut ui, &mut spare), "drawn again though nothing changed");
+        ui.handle(Event::Key(Key::Next));
         assert_takes(&mut ui, &spare);
     }
 
