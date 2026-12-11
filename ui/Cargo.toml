@@ -8,6 +8,10 @@ license.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
+# The glyph cache's key-to-slot map. It asks for no features: the cache brings
+# its own hasher. 0.15 is the copy `fontdue` (build.rs) already puts in the
+# lock files, so the firmware links one hashbrown for it, not two.
+hashbrown = { version = "0.15", default-features = false }
 libm = "0.2"
 # English hyphenation patterns (hyph-en-us, see THIRD_PARTY) as a compiled
 # trie, about 27 KB of flash; no_std, and no allocation for words up to 45

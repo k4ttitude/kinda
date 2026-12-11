@@ -1,4 +1,4 @@
-//! The glyph cache benchmark (exercise 4), on the PC:
+//! The glyph cache benchmark, on the PC:
 //!
 //! ```text
 //! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--english] [--no-hyphens] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full] [--no-anti-aliasing]

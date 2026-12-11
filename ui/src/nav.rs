@@ -2768,6 +2768,8 @@ mod tests {
         ui.set_battery(Some(Battery { percent: 50, charging: false }));
         let mut kept = Pixels::new();
         let _ = ui.render(&mut kept);
+        // Every glyph drawn is rasterized, so the count below is the draw's size.
+        ui.engine().without_glyph_cache();
         let steps: [(&str, Step, Glyphs); 12] = [
             ("menu opens", |ui| ui.act(Action::Menu(true)), Glyphs::None),
             ("go to opens", |ui| ui.act(Action::Open(Screen::GoTo { mode: GoMode::Chapter, value: 0 })), Glyphs::None),

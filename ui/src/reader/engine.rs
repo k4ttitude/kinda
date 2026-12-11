@@ -8,7 +8,7 @@
 //!
 //! `FontEngine` is the one Kinda uses: a family of runtime fonts
 //! (`crate::fonts`), shaped with `rustybuzz` and drawn anti-aliased,
-//! through the glyph cache once exercise 4 is done.
+//! through the glyph cache (`crate::glyphcache`).
 
 use alloc::{
     boxed::Box,
@@ -457,7 +457,7 @@ pub struct FontEngine {
     /// Counts `set_book` calls, so a reader clears only the fonts it set.
     book_token: Cell<u32>,
     raster: RefCell<Rasterizer>,
-    /// The exercise 4 cache, once `glyphcache::IMPLEMENTED`.
+    /// Rasterized glyphs, if `glyphcache::IMPLEMENTED`.
     cache: RefCell<Option<GlyphCache>>,
     /// Reused between `shape` calls.
     buffer: Cell<Option<UnicodeBuffer>>,
@@ -586,12 +586,12 @@ impl FontEngine {
         }
     }
 
-    /// Empties the glyph cache. The old one goes first, so the two never
-    /// hold `CACHE_BUDGET` each at once.
+    /// Empties the glyph cache. It keeps its tables, so the next page
+    /// doesn't grow them again glyph by glyph.
     fn reset_cache(&self) {
-        let mut cache = self.cache.borrow_mut();
-        *cache = None;
-        *cache = glyphcache::IMPLEMENTED.then(|| GlyphCache::new(CACHE_BUDGET));
+        if let Some(cache) = self.cache.borrow_mut().as_mut() {
+            cache.clear();
+        }
     }
 
     pub fn render(&self) -> Render {
@@ -620,7 +620,16 @@ impl FontEngine {
         ok.then_some(hinters.len() - 1)
     }
 
-    /// Glyphs rasterized since the engine was made.
+    /// Draws without the glyph cache from here on, so `rasterized` counts
+    /// every glyph drawn. For tests that measure how
+    /// much of a page a redraw draws.
+    #[cfg(test)]
+    pub(crate) fn without_glyph_cache(&self) {
+        *self.cache.borrow_mut() = None;
+    }
+
+    /// Glyphs rasterized since the engine was made. With the glyph cache,
+    /// that's the cache's misses, not the glyphs drawn.
     pub fn rasterized(&self) -> u32 {
         self.rasterized.get()
     }
@@ -1334,6 +1343,55 @@ mod tests {
         }
         e.flush(&mut canvas).unwrap();
         canvas
+    }
+
+    /// `draw`, but of glyphs already shaped, whatever font shaped them.
+    fn draw_glyphs(e: &FontEngine, s: Style, glyphs: &[Glyph]) -> Canvas {
+        let mut canvas = Canvas(Vec::new());
+        let mut pen = 10 * 16;
+        for g in glyphs {
+            e.draw(s, g, pen, 60, &mut canvas).unwrap();
+            pen += g.advance16;
+        }
+        e.flush(&mut canvas).unwrap();
+        canvas
+    }
+
+    #[test]
+    fn a_new_books_font_never_draws_the_old_books_glyphs() {
+        // Two books give their fonts the same family number, so the same
+        // font id in the glyph cache. The second must not get the first's.
+        let serif = || BookFace { family: 2, face: Face::Regular, font: Font::new(fonts::FontData::Static(include_bytes!("../../fonts/Literata-Regular.ttf"))).unwrap() };
+        let s = Style { family: 2, ..style(Face::Regular, 32) };
+        let alone = FontEngine::builtin();
+        alone.set_book(vec![serif()]);
+        let glyphs = shape(&alone, s, "Hello");
+        assert!(glyphs.iter().all(|g| g.family == 2));
+        let expected = draw_glyphs(&alone, s, &glyphs);
+
+        let e = FontEngine::builtin();
+        e.set_book(vec![book_sans(2)]);
+        // The same glyph ids mean other shapes in Book Sans: now cached.
+        let sans = draw_glyphs(&e, s, &glyphs);
+        assert!(sans.0 != expected.0, "the two fonts draw these ids alike: the test proves nothing");
+        e.set_book(vec![serif()]);
+        assert!(draw_glyphs(&e, s, &glyphs).0 == expected.0, "glyphs of the old book's font");
+    }
+
+    #[test]
+    fn a_hinting_change_never_draws_glyphs_hinted_the_old_way() {
+        let s = style(Face::Regular, 31);
+        let full = Render { hinting: Hinting::Full, ..Render::default() };
+        let fresh = FontEngine::builtin();
+        fresh.set_render(full);
+        let expected = draw(&fresh, s, "Hamburg", 10);
+
+        let e = FontEngine::builtin();
+        e.set_render(Render { hinting: Hinting::Off, ..Render::default() });
+        let unhinted = draw(&e, s, "Hamburg", 10);
+        assert!(unhinted.0 != expected.0, "hinting changes nothing here: the test proves nothing");
+        e.set_render(full);
+        assert!(draw(&e, s, "Hamburg", 10).0 == expected.0, "glyphs from before the change");
     }
 
     #[test]
