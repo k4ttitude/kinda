@@ -104,8 +104,8 @@ pub enum Stepped {
     ParagraphSpacing,
     /// First-line indent, in tenths of an em.
     Indent,
-    /// Text darkness in %.
-    Darkness,
+    /// Anti-aliasing: off, or on at a darkness in %.
+    AntiAlias,
     /// Text weight in 1/16 px.
     Weight,
 }
@@ -384,15 +384,12 @@ pub struct Ui<S: Storage> {
     /// The reader's fonts, loaded when the first book opens and kept
     /// (with their glyph cache) across books.
     engine: Option<Rc<FontEngine>>,
-    /// Draw the reader's text anti-aliased; off while the panel can only
-    /// show black and white.
-    gray_text: bool,
     /// The font families, listed when the font list opens.
     families: Vec<fonts::Family>,
     /// The font or size changed: the open book is laid out again when its
     /// page next shows, not on every step of the size.
     restyle: bool,
-    /// How text turns into ink (darkness, weight, hinting, grays).
+    /// How text turns into ink (anti-aliasing, weight, hinting).
     render: Render,
     /// The size or `render` changed since they were saved; saved on leaving
     /// the screen that steps them.
@@ -470,7 +467,6 @@ impl<S: Storage> Ui<S> {
             storage,
             settings: Settings::default(),
             engine: None,
-            gray_text: true,
             families: Vec::new(),
             restyle: false,
             render: Render::default(),
@@ -575,13 +571,13 @@ impl<S: Storage> Ui<S> {
     }
 
     /// A stepper's - or +: changes `which` by `delta` of its units, within
-    /// its range. Darkness and weight change how text inks; the others lay
-    /// the book out again when its page next shows.
+    /// its range. Anti-aliasing and weight change how text inks; the others
+    /// lay the book out again when its page next shows.
     fn step(&mut self, which: Stepped, delta: i8) {
         let d = i32::from(delta);
         let mut s = self.settings;
         match which {
-            Stepped::Darkness => return self.set_render(Render { darkness: self.render.darkness.saturating_add_signed(delta), ..self.render }),
+            Stepped::AntiAlias => return self.set_render(Render { antialias: self.render.antialias.stepped(delta), ..self.render }),
             Stepped::Weight => return self.set_render(Render { weight16: self.render.weight16.saturating_add(delta), ..self.render }),
             Stepped::Size => s.size = clamp(s.size.saturating_add_signed(d), &engine::SIZES),
             Stepped::LineSpacing => s.line_height = clamp(s.line_height.saturating_add_signed(d), &layout::LINE_HEIGHTS),
@@ -609,7 +605,10 @@ impl<S: Storage> Ui<S> {
                 engine.set_render(render);
             }
             // Grays change: the trimmed GC16, not the fast black-and-white
-            // update a size step gets, so the preview shows them.
+            // update a size step gets, so the preview shows them. Turning
+            // anti-aliasing off or on needs it too: the text on screen was
+            // drawn in the other mode, and a fast update would leave its
+            // gray edges next to the new black-and-white ones.
             self.mark(Refresh::Screen);
         }
     }
@@ -888,20 +887,6 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Whether the reader draws anti-aliased text (16 grays) or black and
-    /// white, for a panel without gray updates.
-    pub fn set_gray_text(&mut self, gray: bool) {
-        // The page shows the new mode at once, and a kept page drawn in the
-        // old one can't mix with rows drawn in the new.
-        if gray != self.gray_text {
-            self.mark(Refresh::Screen);
-        }
-        self.gray_text = gray;
-        if let Some(engine) = &self.engine {
-            engine.set_gray(gray);
-        }
-    }
-
     /// The reader's font engine: the family saved in the state, or the
     /// built-in one if that's unset or doesn't load. The saved files load
     /// directly; only if they fail does Kinda list the card's fonts to find
@@ -911,7 +896,6 @@ impl<S: Storage> Ui<S> {
             return engine.clone();
         }
         let engine = self.load_engine().unwrap_or_else(FontEngine::builtin);
-        engine.set_gray(self.gray_text);
         engine.set_render(self.render);
         let engine = Rc::new(engine);
         self.engine = Some(engine.clone());
@@ -1234,7 +1218,6 @@ impl<S: Storage> Ui<S> {
             return;
         }
         let builtin = Rc::new(FontEngine::builtin());
-        builtin.set_gray(self.gray_text);
         builtin.set_render(self.render);
         if let Some(reader) = &mut self.reader {
             reader.set_engine(builtin.clone());
@@ -1242,7 +1225,6 @@ impl<S: Storage> Ui<S> {
         self.engine = Some(builtin);
         match FontEngine::load(&mut self.storage, family) {
             Ok(engine) => {
-                engine.set_gray(self.gray_text);
                 engine.set_render(self.render);
                 self.engine = Some(Rc::new(engine));
                 self.restyle = true;
@@ -1257,7 +1239,6 @@ impl<S: Storage> Ui<S> {
                 // Back to the family that was there: the same fonts, so the
                 // book's layout still holds.
                 let engine = Rc::new(FontEngine::load(&mut self.storage, &old).unwrap_or_else(|_| FontEngine::builtin()));
-                engine.set_gray(self.gray_text);
                 engine.set_render(self.render);
                 if let Some(reader) = &mut self.reader {
                     reader.set_engine(engine.clone());
@@ -1626,7 +1607,7 @@ mod tests {
     use embedded_graphics::prelude::Point;
 
     use super::*;
-    use crate::{storage::MemStorage, view::NullTarget};
+    use crate::{reader::engine::AntiAlias, storage::MemStorage, view::NullTarget};
 
     type Ui = super::Ui<MemStorage>;
 
@@ -2078,19 +2059,28 @@ mod tests {
     }
 
     #[test]
-    fn darkness_weight_and_hinting_apply_and_are_saved() {
+    fn anti_aliasing_weight_and_hinting_apply_and_are_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        ui.act(Action::Open(Screen::Step(Stepped::AntiAlias)));
         rendered(&mut ui);
-        ui.act(Action::Step(Stepped::Darkness, 10));
+        ui.act(Action::Step(Stepped::AntiAlias, 10));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
-        assert_eq!(ui.engine().render().darkness, 60, "the engine draws with it at once");
-        for _ in 0..20 {
-            ui.act(Action::Step(Stepped::Darkness, -10));
+        assert_eq!(ui.engine().render().antialias, AntiAlias::On(60), "the engine draws with it at once");
+        for _ in 0..6 {
+            ui.act(Action::Step(Stepped::AntiAlias, -10));
         }
-        assert_eq!(ui.render.darkness, 0);
+        assert_eq!(ui.render.antialias, AntiAlias::On(0));
+        rendered(&mut ui);
+        // One more minus turns it off, and the engine follows: the screen
+        // was drawn in grays, so it takes a gray update.
+        ui.act(Action::Step(Stepped::AntiAlias, -10));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!((ui.render.antialias, ui.engine().render().antialias), (AntiAlias::Off, AntiAlias::Off));
+        // Off is the bottom: another minus changes and redraws nothing.
+        ui.act(Action::Step(Stepped::AntiAlias, -10));
+        assert_eq!((ui.render.antialias, rendered(&mut ui)), (AntiAlias::Off, None));
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).render, None, "not saved while stepping");
         ui.act(Action::Back);
@@ -2100,10 +2090,13 @@ mod tests {
         ui.act(Action::Step(Stepped::Weight, 4));
         ui.persist();
         let saved = progress::load_state(&mut ui.storage).render.unwrap();
-        assert_eq!(saved, Render { darkness: 0, weight16: 4, hinting: Hinting::Off });
+        assert_eq!(saved, Render { antialias: AntiAlias::Off, weight16: 4, hinting: Hinting::Off });
         let storage = core::mem::take(&mut ui.storage);
         let mut ui = Ui::new(storage);
         assert_eq!(ui.engine().render(), saved, "restored at the next start");
+        // Plus from Off is 0%.
+        ui.act(Action::Step(Stepped::AntiAlias, 10));
+        assert_eq!(ui.engine().render().antialias, AntiAlias::On(0));
     }
 
     #[test]
@@ -2381,7 +2374,7 @@ mod tests {
             Screen::Step(Stepped::Margin(Side::Left)),
             Screen::Step(Stepped::ParagraphSpacing),
             Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::Darkness),
+            Screen::Step(Stepped::AntiAlias),
             Screen::Step(Stepped::Weight),
         ];
         for screen in screens {
@@ -2406,7 +2399,7 @@ mod tests {
             Screen::Step(Stepped::Margin(Side::Bottom)),
             Screen::Step(Stepped::ParagraphSpacing),
             Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::Darkness),
+            Screen::Step(Stepped::AntiAlias),
             Screen::Step(Stepped::Weight),
         ];
         for screen in with_header {

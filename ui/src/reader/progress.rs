@@ -72,8 +72,7 @@ pub struct State {
     /// Break words with a hyphen at line ends; on when unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub hyphenation: Option<bool>,
-    /// Text darkness, weight, hinting and edge grays; the defaults when
-    /// unset.
+    /// Anti-aliasing, text weight and hinting; the defaults when unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub render: Option<Render>,
 }
@@ -172,7 +171,7 @@ pub fn save_state(storage: &mut impl Storage, state: &State) -> Result<(), Stora
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::MemStorage;
+    use crate::{reader::engine::AntiAlias, storage::MemStorage};
 
     #[test]
     fn progress_round_trips_per_book() {
@@ -209,7 +208,17 @@ mod tests {
         assert_eq!((state.recent.as_slice(), state.render), (&[String::from("/a.txt")][..], None));
         // Missing fields take their defaults; dropped ones (grays16) are ignored.
         let mut s = MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"darkness":70,"grays16":false}}"#)]);
-        assert_eq!(load_state(&mut s).render, Some(Render { darkness: 70, ..Render::default() }));
+        // That file is from before the Anti-aliasing setting: on, at its darkness.
+        assert_eq!(load_state(&mut s).render, Some(Render { antialias: AntiAlias::On(70), ..Render::default() }));
+        // Off is saved and read back, next to the rest of the state.
+        let off = State { render: Some(Render { antialias: AntiAlias::Off, ..Render::default() }), ..State::default() };
+        save_state(&mut s, &off).unwrap();
+        assert_eq!(load_state(&mut s), off);
+        // An `antialias` of the wrong shape: the render is unset, the rest stays.
+        for bad in [&br#"{"recent":["/a.txt"],"render":{"antialias":"yes","darkness":70}}"#[..], br#"{"recent":["/a.txt"],"render":{"antialias":3}}"#] {
+            let state = load_state(&mut MemStorage::with(&[("/.kinda/state.json", bad)]));
+            assert_eq!((state.recent.len(), state.render), (1, None));
+        }
         // Any typography field of the wrong shape reads as unset, the rest stays.
         let json = br#"{"recent":["/a.txt"],"margins":[1,2,3,4,5],"indent":1.5,"size":"big","line_height":160}"#;
         let mut s = MemStorage::with(&[("/.kinda/state.json", json)]);

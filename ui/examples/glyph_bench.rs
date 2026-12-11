@@ -1,7 +1,7 @@
 //! The glyph cache benchmark (exercise 4), on the PC:
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--english] [--no-hyphens] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full]
+//! cargo run -p kinda-ui --release --example glyph_bench -- [--font FILE] [--book-font FILE] [--english] [--no-hyphens] [--text FILE.txt] [--size PX] [--pages N] [--hinting off|light|full] [--no-anti-aliasing]
 //! ```
 //!
 //! Lays out a book with the runtime font engine and draws its first pages
@@ -12,7 +12,8 @@
 //! built-in English and Vietnamese sample, 32 px, 10 pages. `--book-font`
 //! draws the text as a book's embedded family (Book fonts on), in that font.
 //! `--english` hyphenates by the English patterns; `--no-hyphens` turns
-//! Hyphenation off.
+//! Hyphenation off. `--no-anti-aliasing` draws black and white, as the
+//! Anti-aliasing setting's Off does.
 
 use std::{convert::Infallible, error::Error, time::Instant};
 
@@ -23,7 +24,7 @@ use kinda_ui::{
     glyphcache,
     reader::{
         doc::Face,
-        engine::{BookFace, FontEngine, Hinting, Render},
+        engine::{AntiAlias, BookFace, FontEngine, Hinting, Render},
         layout::{self, Settings},
         txt::Txt,
     },
@@ -65,6 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut size = 32;
     let mut pages = 10;
     let mut hinting = Hinting::default();
+    let mut antialias = Render::default().antialias;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -73,6 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--book-font" => book_font = Some(value()?),
             "--english" => english = true,
             "--no-hyphens" => hyphenate = false,
+            "--no-anti-aliasing" => antialias = AntiAlias::Off,
             "--text" => text = Some(value()?),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,
@@ -107,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let area = settings.area(SCREEN_SIZE);
 
     let engine = FontEngine::load(&mut NoCard, &family).map_err(|e| format!("{e:?}"))?;
-    engine.set_render(Render { hinting, ..engine.render() });
+    engine.set_render(Render { hinting, antialias, ..engine.render() });
     if let Some(path) = &book_font {
         let bytes: &'static [u8] = Box::leak(std::fs::read(path)?.into_boxed_slice());
         let font = Font::new(FontData::Static(bytes)).map_err(|e| format!("{e:?}"))?;

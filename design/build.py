@@ -527,7 +527,7 @@ def toc():
 def typography():
     return screen(strip(), header("Typography"), preview(SAMPLE),
                   rows(row("Font", value="Literata"), row("Size", value="32 px"), row("Line spacing", value="1.5"),
-                       setting("Alignment", seg(["Left", "Justified"], "Justified")), row("Text darkness", value="70%"),
+                       setting("Alignment", seg(["Left", "Justified"], "Justified")), row("Anti-aliasing", value="70%"),
                        setting("Hyphenation", toggle(True))),
                   pager(1, 2))
 
