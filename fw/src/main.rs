@@ -34,7 +34,9 @@ use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
 use epd::Epd;
 use kinda_panel::{
+    FrameRow,
     image::{self, Gray, PairTable, Skip},
+    ripple::{Ripple, Sweep},
     waveform,
 };
 use embassy_futures::{
@@ -49,7 +51,8 @@ use embassy_sync::{
     signal::Signal,
 };
 use kinda_ui::{
-    Event, Gestures, Inputs, Key, Refresh, Ui,
+    Event, Gestures, Inputs, Key, Refresh, Turn, Ui,
+    device::PageTurn,
     light::Light,
     power::Battery,
     storage::{NoCard, Storage, StorageError},
@@ -407,6 +410,10 @@ enum Drive {
     /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
     /// change from black to white, 21 to 35 for white to black only.
     Tap,
+    /// Clear-then-draw on every pixel, in bands that start one tick after
+    /// another the way `Sweep` says (`kinda_panel::ripple`): a reader page
+    /// turn with the sweep style (`PageTurn::Sweep`).
+    Sweep(Sweep),
 }
 
 impl Drive {
@@ -415,7 +422,7 @@ impl Drive {
     fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast => before.saturating_add(1),
+            Drive::Fast | Drive::Sweep(_) => before.saturating_add(1),
             Drive::Tap => before,
         }
     }
@@ -426,6 +433,7 @@ impl Drive {
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Fast | Drive::Tap => (&waveform::GC16_FAST, Skip::Nothing),
+            Drive::Sweep(_) => (&waveform::CLEAR_DRAW, Skip::Nothing),
         }
     }
 }
@@ -516,7 +524,7 @@ impl Screen {
         // `FAST_LEAD_PHASES` no-op phases first.
         let phases = match drive {
             Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
-            Drive::Fast => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
+            Drive::Fast | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
             Drive::Full | Drive::Gc16 => 0..all_phases.len(),
         };
         let from_phase = phases.start;
@@ -547,7 +555,10 @@ impl Screen {
                     panel.clear().await;
                     self.shown.clear_white();
                 }
-                period = self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;
+                period = match drive {
+                    Drive::Sweep(sweep) => self.drive_ripple(panel, waveform, sweep, rows.clone(), chunks.clone(), &mut times).await,
+                    Drive::Full | Drive::Gc16 | Drive::Fast | Drive::Tap => self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await,
+                };
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
                 panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
@@ -563,11 +574,12 @@ impl Screen {
         }
         // One line per update: the old text first, so greps for it still match.
         // The build fields are zero when the panel didn't power on.
-        let BuildTimes { driven, white, first_table, first, table_max, rewritten_max } = times;
+        let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, scans, tables } = times;
         log::info!(
             "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us); \
              frames: {driven} driven and {white} white chunks, first frame {} us (table {} us), \
-             later tables up to {} us, rows rewritten up to {} us after the planned phase start",
+             later tables up to {} us, rows rewritten up to {} us after the planned phase start; \
+             {scans} scans, {tables} tables",
             started.elapsed().as_millis(),
             waveform.len(),
             period.as_micros(),
@@ -601,14 +613,8 @@ impl Screen {
         let built = Instant::now();
         pairs.build(first_frame, skip);
         times.first_table = built.elapsed();
-        let mut row_done = Vec::with_capacity(rows.len());
-        for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
-            old.phase_row(new, pairs, &active, rows.start, row, words);
-            row_done.push(built.elapsed().as_micros() as u32);
-        }
-        times.first = built.elapsed();
-        let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
-        let period = Duration::from_micros(u64::from(period_us));
+        times.tables = 1;
+        let period = timed_frame(panel, rows.clone(), built, times, |row, words| old.phase_row(new, pairs, &active, rows.start, row, words));
         let mut start = Instant::now();
         let mut late = Duration::from_ticks(0);
         for (i, phase) in waveform.iter().enumerate() {
@@ -619,6 +625,7 @@ impl Screen {
             start += period;
             match waveform.get(i + 1) {
                 Some(next) if next != phase => {
+                    times.tables = times.tables.saturating_add(1);
                     panel.scan_rewriting(rows.clone(), |row, words| {
                         if row == rows.start {
                             let t = Instant::now();
@@ -640,11 +647,90 @@ impl Screen {
         if late > Duration::from_micros(500) {
             log::warn!("a phase started {} us late", late.as_micros());
         }
+        times.scans = waveform.len();
         // Counted after the phases: inside the first frame it would
         // lengthen the period it explains (16 KB of PSRAM masks).
         (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
         period
     }
+
+    /// `drive_phases` for `Drive::Sweep`: the ticks of a ripple through
+    /// `waveform`, each band of gate rows running its own phase
+    /// (`kinda_panel::ripple`). A tick is a scan, as a phase is there, and
+    /// the next tick's frame is rebuilt behind it the same way; the table is
+    /// rebuilt where a band starts whose phase it doesn't hold.
+    async fn drive_ripple(
+        &mut self,
+        panel: &mut Epd<'_>,
+        waveform: &[waveform::Phase],
+        sweep: Sweep,
+        rows: Range<usize>,
+        chunks: Range<usize>,
+        times: &mut BuildTimes,
+    ) -> Duration {
+        let skip = Skip::Nothing;
+        let active = self.shown.active(&self.next, rows.clone(), chunks, skip);
+        let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
+        let mut ripple = Ripple::new(waveform, skip);
+        // The period from the busiest frame, where every band runs and most
+        // build their table: the first tick's frame runs one band, and its
+        // time would make the later ticks start late. The first tick's frame
+        // is built after it, one band of phase rows and no-ops elsewhere,
+        // about a sixth of a frame more than a plain update before its
+        // first scan.
+        let busiest = ripple.plan(ripple.busiest_tick(), sweep);
+        let period = timed_frame(panel, rows.clone(), Instant::now(), times, |row, words| {
+            ripple.row(&busiest, old, new, pairs, &active, rows.start, row, words);
+        });
+        let mut plan = ripple.plan(0, sweep);
+        for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
+            ripple.row(&plan, old, new, pairs, &active, rows.start, row, words);
+        }
+        let ticks = ripple.ticks();
+        let mut start = Instant::now();
+        let mut late = Duration::from_ticks(0);
+        for tick in 0..ticks {
+            wait_until(start).await;
+            // From the tick's planned start: a late start eats the slack too.
+            let planned = start;
+            late = late.max(Instant::now() - start);
+            start += period;
+            let next = ripple.plan(tick + 1, sweep);
+            if tick + 1 < ticks && !ripple.same_frame(&plan, &next, rows.clone()) {
+                panel.scan_rewriting(rows.clone(), |row, words| ripple.row(&next, old, new, pairs, &active, rows.start, row, words));
+                times.rewritten_max = times.rewritten_max.max(planned.elapsed());
+            } else {
+                panel.scan();
+            }
+            plan = next;
+        }
+        // End the last tick's drive if it drives (the last bands' last phase).
+        if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
+            wait_until(start).await;
+            panel.scan_noop();
+        }
+        if late > Duration::from_micros(500) {
+            log::warn!("a tick started {} us late", late.as_micros());
+        }
+        (times.scans, times.tables) = (ticks, ripple.builds());
+        (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
+        period
+    }
+}
+
+/// Builds frame rows `rows` with `build(row, words)`, timing each row from
+/// `built`, and returns the period between phases that lets a rewrite
+/// like it follow the scan (`image::phase_period`). Sets `times.first` to
+/// the whole build.
+fn timed_frame(panel: &mut Epd<'_>, rows: Range<usize>, built: Instant, times: &mut BuildTimes, mut build: impl FnMut(usize, &mut FrameRow)) -> Duration {
+    let mut row_done = Vec::with_capacity(rows.len());
+    for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
+        build(row, words);
+        row_done.push(built.elapsed().as_micros() as u32);
+    }
+    times.first = built.elapsed();
+    let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
+    Duration::from_micros(u64::from(period_us))
 }
 
 /// Where one update's frame building goes, for its update log line: the
@@ -667,6 +753,11 @@ struct BuildTimes {
     /// the scan (about 11.6 ms) or the rows behind it, whichever ends last.
     /// Above the period, the next phase started late.
     rewritten_max: Duration,
+    /// Scans that drove the panel (phases, or a sweep's ticks), and
+    /// `PairTable` builds: one per phase that differs from the one before,
+    /// up to one per band a tick for a sweep.
+    scans: usize,
+    tables: u32,
 }
 
 /// Reads every input into the UI's terms. A part whose read fails keeps its
@@ -840,8 +931,9 @@ async fn ui_loop<S: Storage>(
             let update = match (refresh, changed) {
                 _ if first => Some((Drive::Full, all)),
                 (_, None) => None,
-                (Refresh::Screen, Some(_)) if ui.display().full_due(since_full) => Some((Drive::Gc16, all)),
-                (Refresh::Screen, Some(_)) => Some((Drive::Fast, all)),
+                (Refresh::Screen | Refresh::Turn(_), Some(_)) if ui.display().full_due(since_full) => Some((Drive::Gc16, all)),
+                (Refresh::Turn(turn), Some(_)) if ui.display().page_turn == PageTurn::Sweep => Some((Drive::Sweep(sweep_of(turn)), all)),
+                (Refresh::Screen | Refresh::Turn(_), Some(_)) => Some((Drive::Fast, all)),
                 (Refresh::Partial, Some(rows)) => {
                     // Only taps look for the changed chunks: a page turn would read the whole page again.
                     let chunks = screen.shown.changed_chunks(&screen.next, rows.clone());
@@ -927,6 +1019,14 @@ async fn ui_loop<S: Storage>(
             }
             ui.handle(event);
         }
+    }
+}
+
+/// The way a sweep runs for a page turned `turn`.
+fn sweep_of(turn: Turn) -> Sweep {
+    match turn {
+        Turn::Forward => Sweep::Forward,
+        Turn::Back => Sweep::Backward,
     }
 }
 

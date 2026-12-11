@@ -177,6 +177,9 @@ pub const EVERY_PAGE: &str = "Every page";
 pub const EVERY: &str = "Every";
 pub const PAGES: &str = "pages";
 pub const OFF: &str = "Off";
+pub const PAGE_TURN: &str = "Page turn";
+/// The page turn styles, as `device::PageTurn` lists them.
+pub const PAGE_TURNS: [&str; 2] = ["Fade", "Sweep"];
 pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
 // Library and book details (M4 round 4).

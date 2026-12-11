@@ -123,7 +123,7 @@ impl<S: Storage> Ui<S> {
         let page = self.reader.as_ref()?.page_in_chapter().0;
         // A turn marks a screen change; a partial one (a battery reading
         // alone) draws less than a whole frame.
-        if refresh != Refresh::Screen || self.reader_key(page) != Some(prerendered) {
+        if !matches!(refresh, Refresh::Screen | Refresh::Turn(_)) || self.reader_key(page) != Some(prerendered) {
             return None;
         }
         self.dirty = None;
@@ -142,7 +142,7 @@ mod tests {
     use crate::{
         Key,
         input::Event,
-        nav::{Action, GoMode, Stepped},
+        nav::{Action, GoMode, Stepped, Turn},
     };
 
     type Ui = super::super::Ui<crate::storage::MemStorage>;
@@ -155,7 +155,7 @@ mod tests {
     /// A forward turn takes the prerendered page; checks it's the frame
     /// `render` draws.
     fn assert_takes(ui: &mut Ui, spare: &Pixels) {
-        assert_eq!(ui.take_prerendered(), Some(Refresh::Screen));
+        assert_eq!(ui.take_prerendered(), Some(Refresh::Turn(Turn::Forward)));
         assert_eq!(rendered(ui), None, "taken: nothing left to draw");
         assert!(full_frame(ui).0 == spare.0, "the prerendered page is the one render draws");
     }
@@ -198,7 +198,7 @@ mod tests {
         assert!(prerender(&mut ui, &mut spare));
         ui.handle(Event::Key(Key::Prev));
         assert_eq!(ui.take_prerendered(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Back)));
         assert_eq!(ui.reader().map(|r| r.page_in_chapter().0), Some(0));
     }
 
@@ -210,7 +210,7 @@ mod tests {
         ui.handle(Event::Key(Key::Next));
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.take_prerendered(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
     }
 
     #[test]
@@ -230,7 +230,7 @@ mod tests {
         rendered(&mut ui);
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.take_prerendered(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
     }
 
     #[test]
@@ -345,7 +345,7 @@ mod tests {
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.reader().map(|r| (r.position().chapter, r.page_in_chapter().0)), Some((1, 0)));
         assert_eq!(ui.take_prerendered(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
     }
 
     #[test]
@@ -363,7 +363,7 @@ mod tests {
         assert!(!prerender(&mut ui, &mut spare));
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.take_prerendered(), None);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
     }
 
     #[test]
@@ -377,7 +377,7 @@ mod tests {
         ui.handle(Event::Key(Key::Next));
         if BAR_SHOWS_BATTERY {
             assert_eq!(ui.take_prerendered(), None);
-            assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+            assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
         } else {
             assert_takes(&mut ui, &spare);
         }
@@ -414,7 +414,7 @@ mod tests {
         let mut spare = Pixels::new();
         assert!(prerender(&mut ui, &mut spare));
         ui.handle(Event::Key(Key::Next));
-        assert_eq!(ui.take_prerendered(), Some(Refresh::Screen));
+        assert_eq!(ui.take_prerendered(), Some(Refresh::Turn(Turn::Forward)));
         tap(&mut ui, 342, 600);
         let Ok(_) = ui.render(&mut spare);
         ui.act(Action::Menu(false));

@@ -13,7 +13,13 @@
 //! chunks a turn has. "phase mean" is the cost of one rebuild, over every
 //! phase of the table (the device skips a rebuild when a phase repeats).
 //! Times are the fastest of 20 warm runs: good for comparing commits and
-//! pages, not as device times, where the first frame reads cold PSRAM. `--dump` writes each
+//! pages, not as device times, where the first frame reads cold PSRAM.
+//!
+//! The sweep columns time the same turns through the ripple of
+//! clear-then-draw (`kinda_panel::ripple`, `waveform::CLEAR_DRAW`): "busiest"
+//! is the frame the device times for the period (every band running, a
+//! table per band where phases differ), "tick mean" a rebuild over every
+//! tick, and "tables" the `PairTable` builds a whole sweep makes. `--dump` writes each
 //! page's `Gray` bytes, so another commit's frame code can time the same
 //! pages.
 
@@ -21,7 +27,8 @@ use std::{error::Error, rc::Rc, time::Instant};
 
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
-    image::{CHUNKS, Gray, PairTable, Skip},
+    image::{Active, CHUNKS, Gray, PairTable, Skip},
+    ripple::{Ripple, Sweep},
     waveform,
 };
 use kinda_ui::{
@@ -125,8 +132,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut pairs = pair_table();
     let mut frame = vec![[0u32; ROW_WORDS]; GATE_ROWS];
-    println!("turn  driven  white   first frame  rebuild mean ns/driven");
+    println!("turn  driven  white   first frame  rebuild mean ns/driven   sweep busiest  tick mean  tables");
     let (mut sum_driven, mut sum_phase, mut turns) = (0usize, 0.0, 0u32);
+    let (mut sum_busiest, mut sum_tick, mut sum_tables) = (0.0, 0.0, 0u32);
     for (i, w) in images.windows(2).enumerate() {
         let [old, new] = w else { continue };
         let active = old.active(new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
@@ -137,13 +145,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 build(old, new, &mut pairs, &active, &mut frame, phase);
             }
         }) / waveform::GC16_FAST.len() as f64;
+        let (busiest_us, tick_us, tables) = time_sweep(old, new, &mut pairs, &active, &mut frame);
         println!(
-            "{i:>4}  {driven:>6}  {white:>5}   {first_us:>8.1} us  {phases_us:>8.1} us  {:>8.2}",
+            "{i:>4}  {driven:>6}  {white:>5}   {first_us:>8.1} us  {phases_us:>8.1} us  {:>8.2}   {busiest_us:>8.1} us  {tick_us:>6.1} us  {tables:>6}",
             phases_us * 1e3 / driven.max(1) as f64
         );
         sum_driven += driven;
         sum_phase += phases_us;
         turns += 1;
+        (sum_busiest, sum_tick, sum_tables) = (sum_busiest + busiest_us, sum_tick + tick_us, sum_tables + tables);
     }
     let turns_f = f64::from(turns.max(1));
     println!(
@@ -153,12 +163,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         sum_driven as f64 / turns_f * 100.0 / (GATE_ROWS * CHUNKS) as f64,
         sum_phase / turns_f
     );
+    println!(
+        "sweep: {} ticks a turn, busiest frame {:.1} us, {:.1} us a tick, {:.0} tables a turn",
+        Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing).ticks(),
+        sum_busiest / turns_f,
+        sum_tick / turns_f,
+        f64::from(sum_tables) / turns_f
+    );
     Ok(())
+}
+
+/// A forward sweep of clear-then-draw from `old` to `new`: the busiest
+/// frame's build and the mean tick's, in µs, and the tables it builds.
+fn time_sweep(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, frame: &mut [FrameRow]) -> (f64, f64, u32) {
+    let sweep = Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing);
+    let busiest_us = time_us(|| ripple_frame(old, new, pairs, active, frame, &mut Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing), sweep.busiest_tick()));
+    let mut tables = 0;
+    let tick_us = time_us(|| {
+        let mut ripple = Ripple::new(&waveform::CLEAR_DRAW, Skip::Nothing);
+        for tick in 0..sweep.ticks() {
+            ripple_frame(old, new, pairs, active, frame, &mut ripple, tick);
+        }
+        tables = ripple.builds();
+    }) / sweep.ticks() as f64;
+    (busiest_us, tick_us, tables)
+}
+
+/// One tick's rows of a forward sweep, in scan order as `scan_rewriting`
+/// rebuilds them.
+fn ripple_frame(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, frame: &mut [FrameRow], ripple: &mut Ripple<'_>, tick: usize) {
+    let plan = ripple.plan(tick, Sweep::Forward);
+    for (row, words) in frame.iter_mut().enumerate() {
+        ripple.row(&plan, old, new, pairs, active, 0, row, words);
+    }
+    std::hint::black_box(&frame);
 }
 
 /// One phase's rows, as `scan_rewriting` rebuilds them: the table, then
 /// every gate row.
-fn build(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &kinda_panel::image::Active, frame: &mut [FrameRow], phase: &waveform::Phase) {
+fn build(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, frame: &mut [FrameRow], phase: &waveform::Phase) {
     pairs.build(phase, Skip::Nothing);
     for (row, words) in frame.iter_mut().enumerate() {
         old.phase_row(new, pairs, active, 0, row, words);

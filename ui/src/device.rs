@@ -59,6 +59,32 @@ pub struct Display {
     /// A full GC16 replaces the trimmed one on every this many screen
     /// changes (page turns and new screens; taps and overlays don't count).
     pub refresh_every: u8,
+    /// How the panel turns a reader page.
+    pub page_turn: PageTurn,
+}
+
+/// How the panel shows a reader page turn. Other screen changes always fade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PageTurn {
+    /// The trimmed GC16 on every pixel at once: old and new text crossfade,
+    /// with darker edges on both in between.
+    #[default]
+    Fade,
+    /// The page in bands that start one after another across it, the way
+    /// the page turns; each band clears the old text to white, then draws
+    /// the new text from white.
+    Sweep,
+}
+
+impl PageTurn {
+    /// The other style, for the setting's row, which switches on a tap.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            PageTurn::Fade => PageTurn::Sweep,
+            PageTurn::Sweep => PageTurn::Fade,
+        }
+    }
 }
 
 /// Today's cadence before M5, one of `REFRESH_EVERY`.
@@ -67,7 +93,7 @@ const _: () = assert!(REFRESH_EVERY[2] == DEFAULT_REFRESH_EVERY);
 
 impl Default for Display {
     fn default() -> Self {
-        Self { refresh_every: DEFAULT_REFRESH_EVERY }
+        Self { refresh_every: DEFAULT_REFRESH_EVERY, page_turn: PageTurn::default() }
     }
 }
 
@@ -142,7 +168,8 @@ impl Device {
 
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
-        let display = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display } else { Display::default() };
+        let refresh_every = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display.refresh_every } else { DEFAULT_REFRESH_EVERY };
+        let display = Display { refresh_every, ..self.display };
         Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display }
     }
 }
@@ -156,7 +183,7 @@ mod tests {
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 } };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15, page_turn: PageTurn::Sweep } };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -185,7 +212,7 @@ mod tests {
         let good = Device {
             light: Light { on: true, brightness: 70, warmth: 10 },
             power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
-            display: Display { refresh_every: 15 },
+            display: Display { refresh_every: 15, page_turn: PageTurn::Fade },
         };
         let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
@@ -209,13 +236,33 @@ mod tests {
     }
 
     #[test]
+    fn the_page_turn_style_is_saved_and_fades_by_default() {
+        let mut storage = MemStorage::default();
+        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Fade);
+        let device = Device { display: Display { page_turn: PageTurn::Sweep, ..Display::default() }, ..Device::default() };
+        device.save(&mut storage).unwrap();
+        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Sweep);
+        // A file from before the setting: the default, the interval kept.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Fade });
+        // A style from newer firmware: the default, the interval kept.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15,"page_turn":"Curl"}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Fade });
+        // An odd interval keeps the style.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Sweep"}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Sweep, ..Display::default() });
+        assert_eq!(PageTurn::Fade.other(), PageTurn::Sweep);
+        assert_eq!(PageTurn::Sweep.other(), PageTurn::Fade);
+    }
+
+    #[test]
     fn a_full_refresh_comes_every_n_changes() {
         // Counted since the last full refresh: the 6th change is the full one.
         assert_eq!((0..30).find(|&since| Display::default().full_due(since)), Some(5));
-        assert!(Display { refresh_every: 1 }.full_due(0));
+        assert!(Display { refresh_every: 1, ..Display::default() }.full_due(0));
         // Lowered from 30 to 3 after 20 changes: the next one is full.
-        assert!(Display { refresh_every: 3 }.full_due(20));
-        assert!(!Display { refresh_every: 30 }.full_due(28));
-        assert!(Display { refresh_every: 30 }.full_due(29));
+        assert!(Display { refresh_every: 3, ..Display::default() }.full_due(20));
+        assert!(!Display { refresh_every: 30, ..Display::default() }.full_due(28));
+        assert!(Display { refresh_every: 30, ..Display::default() }.full_due(29));
     }
 }

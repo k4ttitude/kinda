@@ -5,7 +5,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{foot_note, open, strip};
 use crate::{
-    device::{Display, REFRESH_EVERY},
+    device::{Display, PageTurn, REFRESH_EVERY},
     gfx::text::Buf,
     light::Light,
     nav::{Action, Screen},
@@ -37,8 +37,18 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
     frame.rows(&[
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
+        // Two styles: a tap switches to the other.
+        Row::link(s::PAGE_TURN, Action::SetPageTurn(display.page_turn.other())).value(page_turn_label(display.page_turn)),
     ]);
     foot_note(frame, s::REFRESH_NOTE);
+}
+
+fn page_turn_label(style: PageTurn) -> &'static str {
+    let [fade, sweep] = s::PAGE_TURNS;
+    match style {
+        PageTurn::Fade => fade,
+        PageTurn::Sweep => sweep,
+    }
 }
 
 /// The choices of "Full refresh", one checked.

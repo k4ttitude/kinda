@@ -138,3 +138,190 @@ pub static GC16_FAST: [Phase; 36] = [
     [[0x40, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x02]],
     [[0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00]],
 ];
+
+/// Clear-then-draw: every changed pixel lightens to white, then darkens from
+/// white to its gray. Old text fades out and new text darkens in, with no
+/// dark outline of the new text and no bolder old text, the in-between
+/// states of `GC16_FAST` (which darkens a gray before it lightens it). The
+/// clear and the draw are each right-aligned, as the vendor's trim aligns
+/// `GC16_FAST`: every changed pixel is white at phase `CLEAR_PHASES`, and
+/// every pixel reaches its gray at `CLEAR_PHASES + DRAW_PHASES`.
+///
+/// No balancing erase: a pixel gets as many frames as it moves, so grays
+/// rest on the counts below, worked out from `GC16_FAST`, not measured on
+/// the panel.
+pub static CLEAR_DRAW: [Phase; CLEAR_DRAW_PHASES] = clear_draw();
+
+/// Lighten frames from each gray to white (white needs none). Black: 18, as
+/// in `GC16_FAST` (black to white is 18 lighten frames). A gray `g`:
+/// `GC16_FAST` takes it to white with `d` darken frames, then 17 lighten,
+/// so it moves `17 - d` steps net, and that is its count here without the
+/// darken frames: level 1 has `d` 1, so 16; level 14 has `d` 11, so 6.
+pub const CLEAR_FRAMES: [u8; 16] = [18, 16, 15, 15, 15, 14, 14, 13, 13, 12, 12, 11, 10, 9, 6, 0];
+
+/// Darken frames from white to each gray. Black: 11, `GC16_FAST`'s white to
+/// black. A gray `g`: `GC16_FAST` takes white to it with `D` darken frames
+/// and then `L` lighten frames (it overshoots towards black and comes
+/// back), and this is the net `D - L`: level 14 is 12 darken then 10
+/// lighten, so 2. Level 1 comes out at 11 too (12 darken, 1 lighten), the
+/// same as black.
+pub const DRAW_FRAMES: [u8; 16] = [11, 11, 10, 10, 9, 9, 9, 8, 8, 7, 7, 6, 5, 4, 2, 0];
+
+/// Phases of the clear stage: the longest clear, black's.
+pub const CLEAR_PHASES: usize = max_frames(&CLEAR_FRAMES);
+/// Phases of the draw stage: the longest draw, black's.
+pub const DRAW_PHASES: usize = max_frames(&DRAW_FRAMES);
+/// Phases after the draw that reinforce unchanged black (darken) and white
+/// (lighten), 2 as in `GC16_FAST` (`gc16_reinforce_same_color` in the
+/// vendor's SDK). Unchanged grays hold, as there.
+pub const HOLD_PHASES: usize = 2;
+/// Phases of `CLEAR_DRAW`: 18 + 11 + 2.
+pub const CLEAR_DRAW_PHASES: usize = CLEAR_PHASES + DRAW_PHASES + HOLD_PHASES;
+
+const fn max_frames(frames: &[u8; 16]) -> usize {
+    let (mut i, mut max) = (0, 0);
+    while i < frames.len() {
+        if frames[i] > max {
+            max = frames[i];
+        }
+        i += 1;
+    }
+    max as usize
+}
+
+/// The pixel code `CLEAR_DRAW` gives `from` to `to` in phase `p`.
+const fn clear_draw_code(from: usize, to: usize, p: usize) -> u8 {
+    const DARK: u8 = 0b01;
+    const LIGHT: u8 = 0b10;
+    const BLACK: usize = 0;
+    const WHITE: usize = 15;
+    let hold = CLEAR_PHASES + DRAW_PHASES;
+    if from == to {
+        return match from {
+            BLACK if p >= hold => DARK,
+            WHITE if p >= hold => LIGHT,
+            _ => 0,
+        };
+    }
+    if p < CLEAR_PHASES && p >= CLEAR_PHASES - CLEAR_FRAMES[from] as usize {
+        return LIGHT;
+    }
+    if p < hold && p >= hold - DRAW_FRAMES[to] as usize {
+        return DARK;
+    }
+    0
+}
+
+const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
+    let mut table = [[[0u8; 4]; 16]; CLEAR_DRAW_PHASES];
+    let mut p = 0;
+    while p < CLEAR_DRAW_PHASES {
+        let mut to = 0;
+        while to < 16 {
+            let mut from = 0;
+            while from < 16 {
+                table[p][to][from / 4] |= clear_draw_code(from, to, p) << (6 - 2 * (from % 4));
+                from += 1;
+            }
+            to += 1;
+        }
+        p += 1;
+    }
+    table
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec::Vec;
+
+    use super::*;
+
+    const DARK: u8 = 0b01;
+    const LIGHT: u8 = 0b10;
+
+    /// The codes `table` drives `from` to `to` with, phase by phase.
+    fn codes(table: &[Phase], from: usize, to: usize) -> Vec<u8> {
+        table.iter().map(|p| (p[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11).collect()
+    }
+
+    fn count(codes: &[u8], code: u8) -> usize {
+        codes.iter().filter(|&&c| c == code).count()
+    }
+
+    #[test]
+    fn clear_draw_is_shorter_than_the_page_turn_today() {
+        assert_eq!(CLEAR_DRAW.len(), 31);
+        // Today's page turn drives `GC16_FAST` phases 1 to 34 with a lead
+        // phase on an anti-aliased page: 35.
+        assert!(CLEAR_DRAW.len() < 35);
+    }
+
+    #[test]
+    fn every_change_clears_to_white_then_darkens_to_its_gray() {
+        for (from, &clear) in CLEAR_FRAMES.iter().enumerate() {
+            for (to, &draw) in DRAW_FRAMES.iter().enumerate().filter(|&(to, _)| to != from) {
+                let c = codes(&CLEAR_DRAW, from, to);
+                // Only lighten, then only darken: never darker than the
+                // start before white, never lighter than the end after.
+                let last_light = c.iter().rposition(|&x| x == LIGHT);
+                let first_dark = c.iter().position(|&x| x == DARK);
+                if let (Some(l), Some(d)) = (last_light, first_dark) {
+                    assert!(l < d, "{from} to {to}: {c:?}");
+                }
+                assert_eq!(count(&c, LIGHT), usize::from(clear), "{from} to {to}");
+                assert_eq!(count(&c, DARK), usize::from(draw), "{from} to {to}");
+                // The clear ends with the clear stage, the draw with the draw stage.
+                if from != 15 {
+                    assert_eq!(last_light, Some(CLEAR_PHASES - 1), "{from} to {to}");
+                }
+                if to != 15 {
+                    assert_eq!(c.iter().rposition(|&x| x == DARK), Some(CLEAR_PHASES + DRAW_PHASES - 1), "{from} to {to}");
+                }
+                // Each stage is one run, with no gap.
+                for code in [LIGHT, DARK] {
+                    let runs = c.split(|&x| x != code).filter(|run| !run.is_empty()).count();
+                    assert!(runs <= 1, "{from} to {to}: {c:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_black_and_white_are_reinforced_and_grays_hold() {
+        let hold = CLEAR_PHASES + DRAW_PHASES..CLEAR_DRAW_PHASES;
+        for gray in 0..16 {
+            let c = codes(&CLEAR_DRAW, gray, gray);
+            let expected: Vec<u8> = (0..CLEAR_DRAW_PHASES)
+                .map(|p| match gray {
+                    0 if hold.contains(&p) => DARK,
+                    15 if hold.contains(&p) => LIGHT,
+                    _ => 0,
+                })
+                .collect();
+            assert_eq!(c, expected, "{gray} stays");
+        }
+        // The same as `GC16_FAST`: two frames each, and none for a gray.
+        assert_eq!(count(&codes(&GC16_FAST, 0, 0), DARK), HOLD_PHASES);
+        assert_eq!(count(&codes(&GC16_FAST, 15, 15), LIGHT), HOLD_PHASES);
+        assert!(codes(&GC16_FAST, 7, 7).iter().all(|&c| c == 0));
+    }
+
+    /// The counts come from `GC16_FAST`, as their docs say.
+    #[test]
+    fn the_frame_counts_are_the_net_drive_of_gc16_fast() {
+        let black_to_white = codes(&GC16_FAST, 0, 15);
+        assert_eq!(usize::from(CLEAR_FRAMES[0]), count(&black_to_white, LIGHT));
+        assert_eq!(count(&black_to_white, DARK), 0);
+        for (gray, &clear) in CLEAR_FRAMES.iter().enumerate().take(15).skip(1) {
+            let to_white = codes(&GC16_FAST, gray, 15);
+            assert_eq!(usize::from(clear), count(&to_white, LIGHT) - count(&to_white, DARK), "{gray} to white");
+        }
+        for (gray, &draw) in DRAW_FRAMES.iter().enumerate().take(15) {
+            let from_white = codes(&GC16_FAST, 15, gray);
+            assert_eq!(usize::from(draw), count(&from_white, DARK) - count(&from_white, LIGHT), "white to {gray}");
+        }
+        assert_eq!((CLEAR_FRAMES[15], DRAW_FRAMES[15]), (0, 0));
+    }
+}
