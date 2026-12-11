@@ -6,6 +6,7 @@
 //! swipes turn pages), and taps change only black and white pixels.
 
 mod library;
+mod prerender;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
 
@@ -457,6 +458,13 @@ pub struct Ui<S: Storage> {
     sleep_wanted: bool,
     /// What the lock screen shows, worked out in `lock`.
     lock: Option<Lock>,
+    /// Bumped by every `mark`: anything but a page turn, the menu, go to,
+    /// an overlay or a battery reading may change how the reader page
+    /// looks, so a page drawn ahead under an older count is stale (see
+    /// `prerender`). Wraps: only equality counts.
+    style: u32,
+    /// What `prerender` last drew on its target, if that's still there.
+    prerendered: Option<prerender::PageKey>,
 }
 
 /// Which groups of the device settings changed since the last save, so a
@@ -507,6 +515,8 @@ impl<S: Storage> Ui<S> {
         let mut ui = Self {
             stack,
             dirty: Some(Refresh::Screen),
+            style: 0,
+            prerendered: None,
             storage,
             settings: Settings::default(),
             engine: None,
@@ -829,7 +839,7 @@ impl<S: Storage> Ui<S> {
         if changed {
             // The firmware skips the update if no pixel changed (a screen
             // without the battery on it).
-            self.mark(Refresh::Partial);
+            self.mark_same_style(Refresh::Partial);
         }
         match notice {
             Some(Notice::Low(percent)) => self.show(Overlay::LowBattery(percent), None),
@@ -1296,8 +1306,9 @@ impl<S: Storage> Ui<S> {
             return;
         }
         self.restyle = false;
-        // The pages change: a page in the last frame is stale.
+        // The pages change: a page in the last frame is stale, and so is one drawn ahead.
         self.page_kept = false;
+        self.style = self.style.wrapping_add(1);
         if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
             reader.restyle(&mut self.storage, self.settings, engine.clone());
         }
@@ -1548,7 +1559,8 @@ impl<S: Storage> Ui<S> {
                                 let event = StatsEvent::PageTurned { book: reader.book().path.as_str(), at: self.now, forward: delta > 0 };
                                 stats.record(event, &mut self.storage);
                             }
-                            self.mark(Refresh::Screen);
+                            // Same look: the page key tells pages apart.
+                            self.mark_same_style(Refresh::Screen);
                         }
                         Ok(false) => {}
                         Err(_) => {
@@ -1609,7 +1621,17 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Something changed that `refresh` shows. It may change how the
+    /// reader page looks, so a page drawn ahead is stale (see `style`).
     fn mark(&mut self, refresh: Refresh) {
+        self.style = self.style.wrapping_add(1);
+        self.mark_same_style(refresh);
+    }
+
+    /// `mark` for a change that leaves the reader page's look alone: a
+    /// page turn, a battery reading (`prerender` keys on it), the menu, go
+    /// to and overlays, which draw over the page.
+    fn mark_same_style(&mut self, refresh: Refresh) {
         self.dirty = Some(self.dirty.map_or(refresh, |d| d.max(refresh)));
         self.overlay_only = false;
         self.page_kept = false;
@@ -1621,7 +1643,7 @@ impl<S: Storage> Ui<S> {
     /// doesn't. Elsewhere it draws the whole screen, as `mark` does.
     fn mark_chrome(&mut self) {
         let kept = self.dirty.is_none() || self.page_kept;
-        self.mark(Refresh::Partial);
+        self.mark_same_style(Refresh::Partial);
         self.page_kept = kept;
     }
 
@@ -1646,7 +1668,7 @@ impl<S: Storage> Ui<S> {
     /// reader that's a page of rasterizing per slider tap).
     fn mark_overlay(&mut self) {
         let only = self.dirty.is_none() || self.overlay_only;
-        self.mark(Refresh::Partial);
+        self.mark_same_style(Refresh::Partial);
         self.overlay_only = only;
     }
 
@@ -1705,7 +1727,7 @@ impl<S: Storage> Ui<S> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use embedded_graphics::prelude::Point;
 
     use super::*;
@@ -1713,15 +1735,15 @@ mod tests {
 
     type Ui = super::Ui<MemStorage>;
 
-    fn new() -> Ui {
+    pub(super) fn new() -> Ui {
         Ui::new(MemStorage::default())
     }
 
-    fn tap(ui: &mut Ui, x: i32, y: i32) {
+    pub(super) fn tap(ui: &mut Ui, x: i32, y: i32) {
         ui.handle(Event::Tap(Point::new(x, y)));
     }
 
-    fn rendered(ui: &mut Ui) -> Option<Refresh> {
+    pub(super) fn rendered(ui: &mut Ui) -> Option<Refresh> {
         let Ok(r) = ui.render(&mut NullTarget);
         r
     }
@@ -1975,12 +1997,12 @@ mod tests {
     }
 
     /// A TXT book with 12 chapters, open on the reader page.
-    fn reading() -> Ui {
+    pub(super) fn reading() -> Ui {
         reading_with(&[])
     }
 
     /// `reading()` with more files on the card.
-    fn reading_with(files: &[(&str, &[u8])]) -> Ui {
+    pub(super) fn reading_with(files: &[(&str, &[u8])]) -> Ui {
         use alloc::{format, string::String};
         let mut text = String::new();
         for c in 1..=12 {
@@ -2955,10 +2977,10 @@ mod tests {
     type Step = fn(&mut Ui);
 
     /// Each pixel's luma, to compare frames.
-    struct Pixels(Vec<u8>);
+    pub(super) struct Pixels(pub(super) Vec<u8>);
 
     impl Pixels {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self(alloc::vec![0; (crate::SCREEN_SIZE.width * crate::SCREEN_SIZE.height) as usize])
         }
     }
@@ -2988,7 +3010,7 @@ mod tests {
     }
 
     /// The whole screen drawn from white, as a render without a kept page.
-    fn full_frame(ui: &Ui) -> Pixels {
+    pub(super) fn full_frame(ui: &Ui) -> Pixels {
         let mut pixels = Pixels::new();
         let mut frame = Frame::draw(&mut pixels).with_battery(ui.battery());
         screens::build(ui.screen(), &ui.ctx(), &mut frame);

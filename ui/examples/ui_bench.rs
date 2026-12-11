@@ -3,8 +3,12 @@
 //! fonts and the book home shows first).
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example ui_bench -- CARD_DIR [--pages N]
+//! cargo run -p kinda-ui --release --example ui_bench -- CARD_DIR [--pages N] [--ahead]
 //! ```
+//!
+//! With `--ahead`, each turn runs as the firmware runs it with the page
+//! drawn ahead: `Ui::prerender` while idle, then `Ui::take_prerendered`
+//! (or `render` when the turn leaves the chapter) after the key.
 //!
 //! The firmware's log line `drawn in N ms` times the same `render` call.
 //! `reader_bench` and `glyph_bench` draw through `Reader` or the engine
@@ -68,9 +72,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let card = std::path::PathBuf::from(args.next().ok_or("give a card folder")?);
     let mut pages = 30;
+    let mut ahead = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--pages" => pages = args.next().ok_or("--pages needs a number")?.parse()?,
+            "--ahead" => ahead = true,
             other => return Err(format!("unknown argument {other:?}").into()),
         }
     }
@@ -88,12 +94,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Ok(_) = ui.render(&mut screen);
     println!("open and first page: {:.1} ms, screen {:?}", t.elapsed().as_secs_f64() * 1e3, ui.screen());
     let mut times = Vec::new();
+    let mut spare = Count(0);
+    let (mut idle, mut drawn_ahead) = (Vec::new(), 0);
     for _ in 0..pages {
+        if ahead {
+            let t = Instant::now();
+            let Ok(_) = ui.prerender(&mut spare);
+            idle.push(t.elapsed().as_secs_f64() * 1e3);
+        }
         ui.handle(Event::Key(Key::Next));
         let t = Instant::now();
-        let Ok(_) = ui.render(&mut screen);
+        if ahead && ui.take_prerendered().is_some() {
+            drawn_ahead += 1;
+            std::mem::swap(&mut screen, &mut spare);
+        } else {
+            let Ok(_) = ui.render(&mut screen);
+        }
         times.push(t.elapsed().as_secs_f64() * 1e3);
         ui.persist();
+    }
+    if ahead {
+        let mean = idle.iter().sum::<f64>() / idle.len().max(1) as f64;
+        println!("drawn ahead: {drawn_ahead} of {} turns, idle prerender mean {mean:.2} ms", times.len());
     }
     if times.is_empty() {
         return Ok(());

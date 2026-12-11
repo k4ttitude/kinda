@@ -100,6 +100,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut texture =
         texture_creator.create_texture_streaming(PixelFormatEnum::RGB24, SCREEN_SIZE.width, SCREEN_SIZE.height)?;
     let mut framebuffer = Framebuffer::new(SCREEN_SIZE);
+    // The next page drawn ahead of its turn, as the firmware does (`Ui::prerender`).
+    let mut ahead = Framebuffer::new(SCREEN_SIZE);
     let mut rgb = Vec::new();
     let mut events = sdl.event_pump()?;
 
@@ -134,7 +136,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         if ui.deadline().is_some_and(|d| d <= now_ms) {
             ui.work();
         }
-        let Ok(refresh) = ui.render(&mut framebuffer);
+        let refresh = match ui.take_prerendered() {
+            Some(refresh) => {
+                std::mem::swap(&mut framebuffer, &mut ahead);
+                println!("drawn ahead");
+                Some(refresh)
+            }
+            None => {
+                let Ok(refresh) = ui.render(&mut framebuffer);
+                refresh
+            }
+        };
         if let Some(refresh) = refresh {
             println!("refresh: {refresh:?}");
             upload = true;
@@ -144,6 +156,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             texture.update(None, &rgb, framebuffer.pitch())?;
             upload = false;
             ui.persist();
+        }
+        if !ui.wants_sleep() {
+            let Ok(_) = ui.prerender(&mut ahead);
         }
         canvas.copy(&texture, None, None)?;
         canvas.present();
