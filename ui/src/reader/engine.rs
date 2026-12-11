@@ -155,29 +155,33 @@ pub enum Hinting {
 
 /// The typography panel's Anti-aliasing setting. One enum and not an on/off
 /// flag next to a darkness: off has no darkness, so there is no "off at 70%"
-/// to store or to draw wrongly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// to store or to draw wrongly. `state.json` holds it as serde writes an
+/// enum: `"Off"` or `{"On":50}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AntiAlias {
     /// Text in black and white only, cut at `THRESHOLD`.
     Off,
-    /// Letter edges in the 16 grays, at this darkness: 0 to 100 (%).
-    /// Coverage `c` becomes ink `1 - (1 - c)^k`, with `k` from 1 (0%,
-    /// coverage as is) to 3 (100%): edges darken, solid stems and paper
-    /// stay. 50% is dpReader's "text contrast" curve.
+    /// Letter edges in the 16 grays, at this darkness: `DARKNESS`, 10 to
+    /// 100 (%). Coverage `c` becomes ink `1 - (1 - c)^k`, with
+    /// `k = 1 + darkness / 50`, so from 1.2 (10%) to 3 (100%): edges darken,
+    /// solid stems and paper stay. 50% is `k = 2`, dpReader's "text
+    /// contrast" curve.
     On(u8),
 }
 
 impl AntiAlias {
-    /// One - (`delta` below 0) or + on its stepper, which runs Off, 0%, 10%
-    /// ... 100%: Off is the step under 0%, and both ends stop.
+    /// One - (`delta` below 0) or + on its stepper, which runs Off, 10%, 20%
+    /// ... 100%: Off is the step under 10%, and both ends stop.
     #[must_use]
     pub fn stepped(self, delta: i8) -> Self {
-        let lowest = *DARKNESS.start();
+        let (lowest, highest) = (*DARKNESS.start(), *DARKNESS.end());
         match self {
             Self::Off if delta > 0 => Self::On(lowest),
             Self::Off => Self::Off,
             Self::On(darkness) if delta < 0 && darkness <= lowest => Self::Off,
-            Self::On(darkness) => Self::On(darkness.saturating_add_signed(delta).min(*DARKNESS.end())),
+            // A value outside the range (callers clamp, but this is `pub`)
+            // steps from the nearest end, so the result is always in range.
+            Self::On(darkness) => Self::On(darkness.clamp(lowest, highest).saturating_add_signed(delta).clamp(lowest, highest)),
         }
     }
 }
@@ -186,7 +190,7 @@ impl AntiAlias {
 /// and hinting. Edges use all 16 grays (dpReader's way, which I preferred on
 /// the panel to CrossPoint's 4 tones on 2026-12-08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "RenderFile", into = "RenderFile")]
+#[serde(default)]
 pub struct Render {
     pub antialias: AntiAlias,
     /// Stroke weight change in 1/16 px (`WEIGHTS`).
@@ -200,56 +204,31 @@ impl Default for Render {
     }
 }
 
-/// `Render` as `state.json` holds it. `darkness` is the field from before
-/// the Anti-aliasing setting, kept flat so a file from then still reads (as
-/// on, at its darkness) and an older firmware still reads a file from now.
-/// That older firmware knows no Off: it reads Off as on at 0%, and if it
-/// saves typography the file comes back as 0%.
-#[derive(Serialize, Deserialize)]
-#[serde(default)]
-struct RenderFile {
-    antialias: bool,
-    darkness: u8,
-    weight16: i8,
-    hinting: Hinting,
-}
-
-impl Default for RenderFile {
-    fn default() -> Self {
-        Render::default().into()
-    }
-}
-
-impl From<Render> for RenderFile {
-    fn from(render: Render) -> Self {
-        let (antialias, darkness) = match render.antialias {
-            // Off has no darkness; the file gets the step next to Off.
-            AntiAlias::Off => (false, *DARKNESS.start()),
-            AntiAlias::On(darkness) => (true, darkness),
-        };
-        Self { antialias, darkness, weight16: render.weight16, hinting: render.hinting }
-    }
-}
-
-impl From<RenderFile> for Render {
-    fn from(file: RenderFile) -> Self {
-        let antialias = if file.antialias { AntiAlias::On(file.darkness) } else { AntiAlias::Off };
-        Self { antialias, weight16: file.weight16, hinting: file.hinting }
-    }
-}
-
-/// The anti-aliasing darkness range, in %.
-pub const DARKNESS: core::ops::RangeInclusive<u8> = 0..=100;
+/// The anti-aliasing darkness range, in %. It starts at 10 and not 0: the
+/// stepper's bottom step is Off, and a "0%" right above it read as a second
+/// off. The curve didn't move for it: 50% is still `k = 2`, and only the
+/// old 0% look (plain coverage, `k = 1`) is gone.
+pub const DARKNESS: core::ops::RangeInclusive<u8> = 10..=100;
+/// One step of the anti-aliasing stepper, in % of darkness.
+pub const DARKNESS_STEP: u8 = 10;
 /// The weight range, in 1/16 px: from 1 px thinner to 2 px heavier.
 pub const WEIGHTS: core::ops::RangeInclusive<i8> = -16..=32;
 
 impl Render {
-    /// Clamped to the ranges.
+    /// Clamped to the ranges: a saved value is outside data, and a hand
+    /// edit can hold any number. A darkness under the range becomes the
+    /// lowest one and stays on, since the file said on; one between two
+    /// steps goes to the nearest, as the other hand-edited settings do, so
+    /// the stepper only ever shows its 10 steps.
     #[must_use]
     pub fn clamped(self) -> Self {
         let antialias = match self.antialias {
             AntiAlias::Off => AntiAlias::Off,
-            AntiAlias::On(darkness) => AntiAlias::On(darkness.clamp(*DARKNESS.start(), *DARKNESS.end())),
+            AntiAlias::On(darkness) => {
+                let in_range = darkness.clamp(*DARKNESS.start(), *DARKNESS.end());
+                // At most 100 + 5: fits a `u8`. Both ends are on the grid.
+                AntiAlias::On((in_range + DARKNESS_STEP / 2) / DARKNESS_STEP * DARKNESS_STEP)
+            }
         };
         Self { antialias, weight16: self.weight16.clamp(*WEIGHTS.start(), *WEIGHTS.end()), ..self }
     }
@@ -264,7 +243,7 @@ fn luma_table(antialias: AntiAlias) -> [u8; 256] {
         // `c` is a table index, 0 to 255: exact as an `f32`.
         AntiAlias::Off => core::array::from_fn(|c| if c as f32 >= THRESHOLD { 0 } else { 15 }),
         AntiAlias::On(darkness) => {
-            let k = 1.0 + f32::from(darkness.min(*DARKNESS.end())) / 50.0;
+            let k = 1.0 + f32::from(darkness.clamp(*DARKNESS.start(), *DARKNESS.end())) / 50.0;
             core::array::from_fn(|c| {
                 let ink = 1.0 - libm::powf(1.0 - c as f32 / 255.0, k);
                 // The panel maps this luma (paper share) to its measured level.
@@ -1098,8 +1077,13 @@ mod tests {
     #[test]
     fn darkness_darkens_edges_but_keeps_ends() {
         let table = |darkness| luma_table(AntiAlias::On(darkness));
-        let (light, mid, dark) = (table(0), table(50), table(100));
-        assert_eq!(light[128], 7, "linear at 0%");
+        let (light, mid, dark) = (table(*DARKNESS.start()), table(50), table(*DARKNESS.end()));
+        // 50% is dpReader's curve, k = 2: half coverage is 3/4 ink.
+        assert_eq!(mid[128], 4);
+        // The lightest table is pinned too, and a darkness under the range
+        // draws as that one.
+        assert_eq!(light[128], 6);
+        assert_eq!(table(0), light);
         for t in [&light, &mid, &dark] {
             assert_eq!((t[0], t[255]), (15, 0));
             assert!(t.windows(2).all(|w| w[0] >= w[1]), "more coverage is never lighter");
@@ -1121,34 +1105,53 @@ mod tests {
     #[test]
     fn anti_aliasing_steps_through_off_and_stops_at_both_ends() {
         use AntiAlias::{Off, On};
-        assert_eq!(On(0).stepped(-10), Off, "minus from 0% is Off");
-        assert_eq!(Off.stepped(10), On(0), "plus from Off is 0%");
+        assert_eq!(On(10).stepped(-10), Off, "minus from 10% is Off");
+        assert_eq!(Off.stepped(10), On(10), "plus from Off is 10%");
         assert_eq!(Off.stepped(-10), Off, "Off is the bottom");
         assert_eq!(On(100).stepped(10), On(100), "100% is the top");
         assert_eq!((On(50).stepped(10), On(50).stepped(-10)), (On(60), On(40)));
-        // A hand-edited value off the grid lands on 0% before Off.
-        assert_eq!(On(5).stepped(-10), On(0));
-        // The whole walk up, then down: Off, 0, 10 ... 100 and back.
-        let up: Vec<AntiAlias> = core::iter::successors(Some(Off), |a| Some(a.stepped(10))).take(13).collect();
-        assert_eq!(up.len(), 13);
-        assert_eq!((up[1], up[11], up[12]), (On(0), On(100), On(100)));
-        let down = (0..12).fold(On(100), |a, _| a.stepped(-10));
-        assert_eq!(down, Off);
+        // A hand-edited value off the grid lands on 10% before Off, and no
+        // step ever gives a 0%.
+        assert_eq!(On(15).stepped(-10), On(10));
+        assert_eq!(On(20).stepped(-10), On(10));
+        // A value under the range steps as 10% does.
+        assert_eq!((On(5).stepped(-10), On(5).stepped(10)), (Off, On(20)));
+        assert_eq!(On(100).stepped(i8::MIN), On(10), "a huge minus stops at 10%, not Off");
+        // The whole walk up: Off, then the 10 steps, then 100% again.
+        let up: Vec<AntiAlias> = core::iter::successors(Some(Off), |a| Some(a.stepped(10))).take(12).collect();
+        let steps: Vec<AntiAlias> = core::iter::once(Off).chain((1..=10).map(|i| On(i * 10))).chain([On(100)]).collect();
+        assert_eq!(up, steps);
+        // And down: ten minuses from 100% reach Off.
+        assert_eq!((0..9).fold(On(100), |a, _| a.stepped(-10)), On(10));
+        assert_eq!((0..10).fold(On(100), |a, _| a.stepped(-10)), Off);
     }
 
     #[test]
-    fn render_reads_files_from_before_anti_aliasing() {
+    fn render_round_trips_and_clamps_what_it_reads() {
         let read = |json: &str| serde_json::from_str::<Render>(json).unwrap();
-        // No `antialias` field: on, at the saved darkness.
-        assert_eq!(read(r#"{"darkness":70,"weight16":4}"#), Render { antialias: AntiAlias::On(70), weight16: 4, hinting: Hinting::Off });
-        assert_eq!(read("{}"), Render::default());
-        // Off and on round-trip.
-        for render in [Render { antialias: AntiAlias::Off, ..Render::default() }, Render { antialias: AntiAlias::On(30), weight16: -8, hinting: Hinting::Full }] {
+        // Off and on round-trip, in the form the comment on `AntiAlias` names.
+        let off = Render { antialias: AntiAlias::Off, ..Render::default() };
+        let on = Render { antialias: AntiAlias::On(30), weight16: -8, hinting: Hinting::Full };
+        for render in [off, on] {
             assert_eq!(read(&serde_json::to_string(&render).unwrap()), render);
         }
-        // A darkness past the range reads, and `clamped` brings it back.
-        assert_eq!(read(r#"{"darkness":250}"#).clamped().antialias, AntiAlias::On(100));
-        assert!(serde_json::from_str::<Render>(r#"{"darkness":-1}"#).is_err());
+        assert_eq!(read(r#"{"antialias":"Off"}"#), off);
+        assert_eq!(read(r#"{"antialias":{"On":30},"weight16":-8,"hinting":"Full"}"#), on);
+        // Missing fields take their defaults. `darkness` is the field from
+        // before the setting: it is ignored, so that block is the default.
+        assert_eq!(read("{}"), Render::default());
+        assert_eq!(read(r#"{"darkness":70}"#), Render::default());
+        // A darkness outside the range reads, and `clamped` brings it in:
+        // still on, at the nearest end.
+        assert_eq!(read(r#"{"antialias":{"On":250}}"#).clamped().antialias, AntiAlias::On(100));
+        assert_eq!(read(r#"{"antialias":{"On":0}}"#).clamped().antialias, AntiAlias::On(10));
+        // Between two steps: the nearest one.
+        let snapped = |d| Render { antialias: AntiAlias::On(d), ..Render::default() }.clamped().antialias;
+        assert_eq!((snapped(37), snapped(34), snapped(95), snapped(14), snapped(50)), (AntiAlias::On(40), AntiAlias::On(30), AntiAlias::On(100), AntiAlias::On(10), AntiAlias::On(50)));
+        // Garbage is an error, which `progress::lenient` turns into unset.
+        for bad in [r#"{"antialias":{"On":300}}"#, r#"{"antialias":{"On":-1}}"#, r#"{"antialias":"On"}"#, r#"{"antialias":true}"#, r#"{"antialias":{"Dim":5}}"#, r#"{"antialias":{"On":"dark"}}"#] {
+            assert!(serde_json::from_str::<Render>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1168,6 +1171,8 @@ mod tests {
         }
         e.set_render(Render { antialias: AntiAlias::On(250), weight16: 100, ..e.render() });
         assert_eq!((e.render().antialias, e.render().weight16), (AntiAlias::On(100), 32), "clamped");
+        e.set_render(Render { antialias: AntiAlias::On(0), ..e.render() });
+        assert_eq!(e.render().antialias, AntiAlias::On(10), "clamped at the low end too");
     }
 
     #[test]

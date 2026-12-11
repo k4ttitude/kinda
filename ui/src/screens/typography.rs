@@ -308,7 +308,7 @@ mod tests {
         // The panel row.
         let row = |antialias| String::from(row_value(Stepped::AntiAlias, &settings, with(antialias)).as_str());
         assert_eq!(row(AntiAlias::Off), "Off");
-        assert_eq!(row(AntiAlias::On(0)), "0%");
+        assert_eq!(row(AntiAlias::On(10)), "10%");
         assert_eq!(row(AntiAlias::On(50)), "50%");
         assert_eq!(row(AntiAlias::On(100)), "100%");
         // The stepper screen: the big value and the unit after it.

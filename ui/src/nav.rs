@@ -104,7 +104,8 @@ pub enum Stepped {
     ParagraphSpacing,
     /// First-line indent, in tenths of an em.
     Indent,
-    /// Anti-aliasing: off, or on at a darkness in %.
+    /// Anti-aliasing: off, or on at a darkness in % (`engine::DARKNESS`, 10
+    /// to 100).
     AntiAlias,
     /// Text weight in 1/16 px.
     Weight,
@@ -2068,10 +2069,10 @@ mod tests {
         ui.act(Action::Step(Stepped::AntiAlias, 10));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
         assert_eq!(ui.engine().render().antialias, AntiAlias::On(60), "the engine draws with it at once");
-        for _ in 0..6 {
+        for _ in 0..5 {
             ui.act(Action::Step(Stepped::AntiAlias, -10));
         }
-        assert_eq!(ui.render.antialias, AntiAlias::On(0));
+        assert_eq!(ui.render.antialias, AntiAlias::On(10), "10% is the lowest darkness");
         rendered(&mut ui);
         // One more minus turns it off, and the engine follows: the screen
         // was drawn in grays, so it takes a gray update.
@@ -2094,9 +2095,28 @@ mod tests {
         let storage = core::mem::take(&mut ui.storage);
         let mut ui = Ui::new(storage);
         assert_eq!(ui.engine().render(), saved, "restored at the next start");
-        // Plus from Off is 0%.
+        // Plus from Off is 10%.
         ui.act(Action::Step(Stepped::AntiAlias, 10));
-        assert_eq!(ui.engine().render().antialias, AntiAlias::On(0));
+        assert_eq!(ui.engine().render().antialias, AntiAlias::On(10));
+    }
+
+    #[test]
+    fn a_saved_darkness_outside_the_range_is_clamped_at_start() {
+        // A hand-edited file: still on, at the nearest of the steps from 10
+        // to 100.
+        let files = [(&br#"{"render":{"antialias":{"On":0}}}"#[..], 10), (br#"{"render":{"antialias":{"On":250},"weight16":4}}"#, 100), (br#"{"render":{"antialias":{"On":37}}}"#, 40)];
+        for (state, want) in files {
+            let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", state)]));
+            assert_eq!(ui.render.antialias, AntiAlias::On(want));
+            assert_eq!(ui.engine().render().antialias, AntiAlias::On(want));
+        }
+    }
+
+    #[test]
+    fn a_render_block_from_before_anti_aliasing_starts_as_the_default() {
+        // On at 50%, whatever its old `darkness` said.
+        let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"darkness":0}}"#)]));
+        assert_eq!(ui.engine().render(), Render::default());
     }
 
     #[test]
