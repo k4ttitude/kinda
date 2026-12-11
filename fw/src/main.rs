@@ -183,7 +183,8 @@ async fn main(_spawner: Spawner) {
     };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
-    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), pairs: PAIRS.take() };
+    // Each `Gray` is 415,872 bytes on the heap, the PSRAM: three of them.
+    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take() };
     let started = Instant::now();
     let mut ui = Ui::new(storage);
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
@@ -471,11 +472,16 @@ async fn wait_until(at: Instant) {
     }
 }
 
-/// What the panel shows, the image to show next, and the lookup table that
-/// turns them into frames.
+/// What the panel shows, the image to show next, the next page drawn ahead
+/// of its turn, and the lookup table that turns them into frames.
 struct Screen {
     shown: Gray,
     next: Gray,
+    /// What `Ui::prerender` draws between inputs, swapped in for `next` when
+    /// `Ui::take_prerendered` says the turn shows it. 415,872 bytes in PSRAM
+    /// (rule 2.2): read once per turn by `changed_rows` and the update, as
+    /// `next` is, so it needn't be in internal RAM.
+    ahead: Gray,
     pairs: &'static mut PairTable,
 }
 
@@ -803,10 +809,11 @@ async fn ui_loop<S: Storage>(
         }
         let drawn = Instant::now();
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
-        let Ok(refresh) = if power.signaled() { Ok(None) } else { ui.render(&mut screen.next) };
-        if let Some(refresh) = refresh {
+        let drew = if power.signaled() { None } else { draw(&mut ui, screen) };
+        if let Some((refresh, how)) = drew {
             let heap = esp_alloc::HEAP.used() / 1024;
-            log::info!("{:?}: {refresh:?}, drawn in {} ms, heap {heap} KB", ui.screen(), drawn.elapsed().as_millis());
+            let (ms, how) = (drawn.elapsed().as_millis(), how.label());
+            log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}, heap {heap} KB", ui.screen());
             let changed = screen.shown.changed_rows(&screen.next);
             let all = (0..epd::GATE_ROWS, 0..image::CHUNKS);
             // Taps (and overlays opening or closing) drive only their region,
@@ -830,6 +837,11 @@ async fn ui_loop<S: Storage>(
             }
             ui.persist();
         }
+        // Idle until the next input, and only with none queued. The draw
+        // doesn't yield: the input poller stops for it (50 to 85 ms on a
+        // text page), as it does for any draw, so a tap that starts and
+        // ends inside it is missed. A forward turn gains that draw back.
+        draw_ahead(&mut ui, screen, !power.signaled() && events.is_empty());
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = (ui.screen(), ui.overlay(), ui.modal());
         let deadline = async {
@@ -896,6 +908,52 @@ async fn ui_loop<S: Storage>(
             }
             ui.handle(event);
         }
+    }
+}
+
+/// How `screen.next` got its frame.
+#[derive(Clone, Copy, Debug)]
+enum Drawn {
+    /// `Ui::render` drew it.
+    Now,
+    /// It's the page drawn ahead, swapped in.
+    Ahead,
+}
+
+impl Drawn {
+    /// What the draw log line adds.
+    fn label(self) -> &'static str {
+        match self {
+            Drawn::Now => "",
+            Drawn::Ahead => " (drawn ahead)",
+        }
+    }
+}
+
+/// Draws what changed into `screen.next`, or swaps in the page drawn ahead
+/// when it's the one a forward turn shows (see `Ui::prerender`). Returns
+/// how to show it and how it was drawn, or `None` if nothing changed.
+fn draw<S: Storage>(ui: &mut Ui<S>, screen: &mut Screen) -> Option<(Refresh, Drawn)> {
+    if let Some(refresh) = ui.take_prerendered() {
+        core::mem::swap(&mut screen.next, &mut screen.ahead);
+        return Some((refresh, Drawn::Ahead));
+    }
+    let Ok(refresh) = ui.render(&mut screen.next);
+    refresh.map(|r| (r, Drawn::Now))
+}
+
+/// Draws the page a forward turn shows next into `screen.ahead`, so the
+/// turn swaps it in, if `idle` and not going to sleep. It changes nothing
+/// on screen: queued taps still aim at what's shown. Draws nothing when
+/// that page is already there.
+fn draw_ahead<S: Storage>(ui: &mut Ui<S>, screen: &mut Screen, idle: bool) {
+    if !idle || ui.wants_sleep() {
+        return;
+    }
+    let started = Instant::now();
+    let Ok(drew) = ui.prerender(&mut screen.ahead);
+    if drew {
+        log::info!("next page drawn ahead in {} ms", started.elapsed().as_millis());
     }
 }
 

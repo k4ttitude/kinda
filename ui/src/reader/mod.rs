@@ -416,6 +416,21 @@ impl Reader {
         (self.page, self.layout.page_count())
     }
 
+    /// The page a forward turn shows, if it stays in this chapter: then the
+    /// turn reads nothing from the card and lays nothing out.
+    #[must_use]
+    pub fn next_in_chapter(&self) -> Option<usize> {
+        let next = self.page.checked_add(1)?;
+        (next < self.layout.page_count()).then_some(next)
+    }
+
+    /// Makes `page` of this chapter the one `draw` and the status bar show,
+    /// without counting it as a turn (nothing to save). For drawing a page
+    /// ahead of its turn; the caller puts the old page back after.
+    pub(crate) fn show_page_in_chapter(&mut self, page: usize) {
+        self.page = page.min(self.layout.page_count().saturating_sub(1));
+    }
+
     /// How far into the book the current page ends, 0.0 to 1.0.
     pub fn progress(&self) -> f32 {
         let (page, pages) = self.page_in_chapter();

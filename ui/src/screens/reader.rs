@@ -62,7 +62,9 @@ pub fn state(reader: &Reader, battery: Option<Battery>) -> ReaderState<'_> {
         book_progress: reader.progress(),
         chapter_progress: (page + 1) as f32 / pages as f32,
         // Estimates need reading history (exercise 3); the clock comes
-        // with the RTC.
+        // with the RTC. Anything here that changes without a `mark` (the
+        // clock, the estimates) must join `PageKey` in `nav/prerender.rs`,
+        // or a page drawn ahead shows the old value.
         minutes_left_in_chapter: None,
         minutes_left_in_book: None,
         battery,
