@@ -28,9 +28,9 @@ use super::doc::Face;
 use crate::{
     fonts::{
         self, Family, Font, FontError,
-        raster::{self, Job, Rasterizer, Synthetic},
+        raster::{self, Coverage, Job, Rasterizer, Synthetic},
     },
-    glyphcache::{self, Bitmap, FontId, GlyphCache, GlyphKey},
+    glyphcache::{self, FontId, GlyphCache, GlyphKey},
     storage::Storage,
 };
 
@@ -231,7 +231,8 @@ fn luma_table(darkness: Option<u8>) -> [u8; 256] {
 /// One of the four faces: a loaded font, or another face drawn instead.
 #[derive(Clone, Copy)]
 struct Slot {
-    /// Index into `FontEngine::fonts`.
+    /// Index into `FontEngine::fonts`, or past its end into the book's
+    /// fonts (`FontEngine::with_font`).
     font: usize,
     synthetic: Synthetic,
 }
@@ -277,7 +278,7 @@ impl Band {
 
     /// Adds `b`, its pen at `x` on the line's baseline shifted down by `dy`.
     /// Pixels outside the band are dropped.
-    fn add(&mut self, b: &Bitmap, x: i32, dy: i32) {
+    fn add(&mut self, b: Coverage<'_>, x: i32, dy: i32) {
         let Some(baseline) = self.baseline else { return };
         let w = usize::from(b.width);
         if w == 0 {
@@ -421,22 +422,40 @@ pub struct BookFace {
 /// Glyph id 0, which a font draws as an empty box: a character it lacks.
 const NOTDEF: u16 = 0;
 
+/// The open book's embedded families (`FontEngine::set_book`).
+#[derive(Default)]
+struct BookFonts {
+    /// Their fonts; `Slot::font` counts them after the reader's.
+    fonts: Vec<Font>,
+    /// Each family's faces, family 1 first; `None` for a family with no
+    /// face that loaded, which draws as the reader's.
+    slots: Vec<Option<[Slot; 4]>>,
+}
+
 /// A font family shaped with `rustybuzz` and drawn anti-aliased, plus the
 /// open book's embedded families when Book fonts is on.
+///
+/// The reader's family takes the per-glyph path with plain fields, as it
+/// did before book fonts. The book's sit behind a `RefCell` reached only
+/// from `#[cold]` functions. On the device the code runs from flash through
+/// a cache: when round 1 of M6 sent every glyph through `RefCell` borrows,
+/// the per-glyph functions grew by about 400 bytes each and page draws got
+/// about 140 ms slower (2026-12-10). The borrows alone can't cost that much.
+/// A sampling profiler on the device (2026-12-11) found part of it in the
+/// heap allocator instead (see `Rasterizer`); the rest is not yet named.
+/// Keep this path small anyway.
 pub struct FontEngine {
     /// The family it was loaded from, to load it again.
     family: Family,
-    /// The family's fonts (the first `user_fonts`), then the book's. Only
-    /// `set_book` changes it, never while a draw or shape borrows it.
-    fonts: RefCell<Vec<Font>>,
-    user_fonts: usize,
-    /// The reader's family's four faces.
+    /// The reader's family's fonts.
+    fonts: Vec<Font>,
+    /// Its four faces.
     slots: [Slot; 4],
-    /// The book's families' faces, family 1 first; `None` for a family with
-    /// no face that loaded, which draws as the reader's.
-    book_slots: RefCell<Vec<Option<[Slot; 4]>>>,
+    /// The book's. Only `set_book` changes them, never while a draw or
+    /// shape borrows them.
+    book: RefCell<BookFonts>,
     /// Counts `set_book` calls, so a reader clears only the fonts it set.
-    book: Cell<u32>,
+    book_token: Cell<u32>,
     raster: RefCell<Rasterizer>,
     /// The exercise 4 cache, once `glyphcache::IMPLEMENTED`.
     cache: RefCell<Option<GlyphCache>>,
@@ -505,11 +524,10 @@ impl FontEngine {
         });
         Ok(Self {
             family: family.clone(),
-            user_fonts: fonts.len(),
-            fonts: RefCell::new(fonts),
+            fonts,
             slots,
-            book_slots: RefCell::new(Vec::new()),
-            book: Cell::new(0),
+            book: RefCell::new(BookFonts::default()),
+            book_token: Cell::new(0),
             raster: RefCell::new(Rasterizer::default()),
             cache: RefCell::new(glyphcache::IMPLEMENTED.then(|| GlyphCache::new(CACHE_BUDGET))),
             buffer: Cell::new(None),
@@ -592,7 +610,7 @@ impl FontEngine {
         if let Some(i) = hinters.iter().position(|(f, p, _)| (*f, *p) == (font, px)) {
             return hinters[i].2.is_some().then_some(i);
         }
-        let hinter = self.fonts.borrow()[font].hinter(px, light);
+        let hinter = self.with_font(font, |f| f.hinter(px, light));
         // Body and heading sizes of a few faces; more means old sizes.
         if hinters.len() >= 16 {
             hinters.clear();
@@ -614,12 +632,32 @@ impl FontEngine {
 
     /// The heap the loaded fonts take, in bytes, the book's included.
     pub fn heap_bytes(&self) -> usize {
-        self.fonts.borrow().iter().map(Font::heap_bytes).sum()
+        self.fonts.iter().map(Font::heap_bytes).sum::<usize>() + self.book_bytes()
     }
 
     /// The heap the book's fonts take, in bytes.
     pub fn book_bytes(&self) -> usize {
-        self.fonts.borrow().iter().skip(self.user_fonts).map(Font::heap_bytes).sum()
+        self.book.borrow().fonts.iter().map(Font::heap_bytes).sum()
+    }
+
+    /// Calls `f` with font `font` (`Slot::font`). The reader's own fonts
+    /// take the short path; the book's are out of line.
+    #[inline]
+    fn with_font<R>(&self, font: usize, f: impl FnOnce(&Font) -> R) -> R {
+        match self.fonts.get(font) {
+            Some(own) => f(own),
+            None => self.with_book_font(font - self.fonts.len(), f),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_book_font<R>(&self, font: usize, f: impl FnOnce(&Font) -> R) -> R {
+        let book = self.book.borrow();
+        debug_assert!(font < book.fonts.len(), "a slot names a font set_book pushed");
+        // The reader's regular face (`load` fails without it) stands in
+        // should a slot ever name another.
+        f(book.fonts.get(font).unwrap_or(&self.fonts[0]))
     }
 
     /// Uses a book's embedded faces for `Style::family` 1 and up, replacing
@@ -628,10 +666,11 @@ impl FontEngine {
     /// reader's family does (`fonts::fallback`). Returns a token for
     /// `clear_book`.
     pub fn set_book(&self, faces: Vec<BookFace>) -> u32 {
-        let mut fonts = self.fonts.borrow_mut();
-        let mut slots = self.book_slots.borrow_mut();
-        let changed = fonts.len() > self.user_fonts || !slots.is_empty() || !faces.is_empty();
-        fonts.truncate(self.user_fonts);
+        let mut book = self.book.borrow_mut();
+        let user = self.fonts.len();
+        let BookFonts { fonts, slots } = &mut *book;
+        let changed = !fonts.is_empty() || !slots.is_empty() || !faces.is_empty();
+        fonts.clear();
         slots.clear();
         // `fonts` indices of each family's faces, family 1 first.
         let families = faces.iter().map(|f| usize::from(f.family)).max().unwrap_or(0);
@@ -640,7 +679,7 @@ impl FontEngine {
             let Some(family) = usize::from(f.family).checked_sub(1).and_then(|i| index.get_mut(i)) else { continue };
             let at = &mut family[f.face.index()];
             if at.is_none() {
-                *at = Some(fonts.len());
+                *at = Some(user + fonts.len());
                 fonts.push(f.font);
             }
         }
@@ -658,10 +697,9 @@ impl FontEngine {
                 Slot { font: family[with.index()].unwrap_or(first), synthetic }
             })));
         }
-        drop((fonts, slots));
+        drop(book);
         if changed {
             // What was made with the old book's fonts goes with them.
-            let user = self.user_fonts;
             let mut words = self.words.borrow_mut();
             words.map.retain(|_, w| w.look.family == 0);
             words.bytes = words.map.values().map(Words::cost).sum();
@@ -669,8 +707,8 @@ impl FontEngine {
             self.hinters.borrow_mut().retain(|(f, _, _)| *f < user);
             self.reset_cache();
         }
-        let token = self.book.get().wrapping_add(1);
-        self.book.set(token);
+        let token = self.book_token.get().wrapping_add(1);
+        self.book_token.set(token);
         token
     }
 
@@ -684,13 +722,20 @@ impl FontEngine {
 
     /// Whether the book fonts `set_book` returned `token` for are still in.
     pub fn has_book(&self, token: u32) -> bool {
-        self.book.get() == token
+        self.book_token.get() == token
     }
 
-    /// The family to draw `font` with (0 when the engine hasn't loaded it)
-    /// and its slot for `face`.
+    /// The family to draw `family` with (0 when the engine hasn't loaded
+    /// it) and its slot for `face`.
+    #[inline]
     fn slot(&self, family: u8, face: Face) -> (u8, Slot) {
-        let book = usize::from(family).checked_sub(1).and_then(|i| self.book_slots.borrow().get(i).copied().flatten());
+        if family == 0 { (0, self.slots[face.index()]) } else { self.book_slot(family, face) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn book_slot(&self, family: u8, face: Face) -> (u8, Slot) {
+        let book = usize::from(family).checked_sub(1).and_then(|i| self.book.borrow().slots.get(i).copied().flatten());
         match book {
             Some(faces) => (family, faces[face.index()]),
             None => (0, self.slots[face.index()]),
@@ -720,18 +765,13 @@ impl FontEngine {
     /// the family lacks it.
     fn glyph_for(&self, family: u8, face: Face, c: char, px: u32) -> Glyph {
         let (family, slot) = self.slot(family, face);
-        let fonts = self.fonts.borrow();
-        let shaper = fonts[slot.font].face();
-        match shaper.glyph_index(c) {
-            Some(id) => {
-                let advance = shaper.glyph_hor_advance(id).map_or(0, i32::from);
-                let advance16 = Self::to16(advance, px, shaper.units_per_em()) + Self::bold16(&slot, px);
-                Glyph { id: id.0, advance16, cluster: 0, x_offset16: 0, y_offset16: 0, family }
-            }
-            None if family != 0 => {
-                drop(fonts);
-                self.glyph_for(0, face, c, px)
-            }
+        let found = self.with_font(slot.font, |font| {
+            let shaper = font.face();
+            shaper.glyph_index(c).map(|id| (id.0, Self::to16(shaper.glyph_hor_advance(id).map_or(0, i32::from), px, shaper.units_per_em())))
+        });
+        match found {
+            Some((id, advance16)) => Glyph { id, advance16: advance16 + Self::bold16(&slot, px), cluster: 0, x_offset16: 0, y_offset16: 0, family },
+            None if family != 0 => self.glyph_for(0, face, c, px),
             None => Glyph { id: NONE, advance16: 0, cluster: 0, x_offset16: 0, y_offset16: 0, family },
         }
     }
@@ -740,13 +780,14 @@ impl FontEngine {
 impl TextEngine for FontEngine {
     fn metrics(&self, style: Style) -> Metrics {
         let (_, slot) = self.slot(style.family, style.face);
-        let fonts = self.fonts.borrow();
-        let face = fonts[slot.font].face();
         let px = Self::px(style);
-        let upem = face.units_per_em();
-        let ascent = (Self::to16(i32::from(face.ascender()), px, upem) + 8).div_euclid(16);
-        let descent = (Self::to16(-i32::from(face.descender()), px, upem) + 8).div_euclid(16);
-        Metrics { ascent, descent, size: px }
+        self.with_font(slot.font, |font| {
+            let face = font.face();
+            let upem = face.units_per_em();
+            let ascent = (Self::to16(i32::from(face.ascender()), px, upem) + 8).div_euclid(16);
+            let descent = (Self::to16(-i32::from(face.descender()), px, upem) + 8).div_euclid(16);
+            Metrics { ascent, descent, size: px }
+        })
     }
 
     fn shape(&self, style: Style, text: &str, base: u32, out: &mut Vec<Glyph>) {
@@ -854,18 +895,14 @@ impl TextEngine for FontEngine {
         let dy = -(i32::from(glyph.y_offset16) + 8).div_euclid(16);
         let (_, slot) = self.slot(glyph.family, style.face);
         let key = GlyphKey { font: slot.id(), glyph: glyph.id, size: px as u16 };
-        let weight16 = self.render.get().weight16;
-        let rasterize = |k: GlyphKey| {
-            self.rasterized.set(self.rasterized.get() + 1);
-            let at = self.hinter(slot.font, k.size);
-            let hinters = self.hinters.borrow();
-            let snap_x = self.render.get().hinting == Hinting::Full;
-            let job = Job { glyph: k.glyph, size: k.size, hint: at.and_then(|i| hinters[i].2.as_ref()), snap_x, synthetic: slot.synthetic, weight16 };
-            self.raster.borrow_mut().rasterize(self.fonts.borrow()[slot.font].outlines(), &job)
-        };
         match self.cache.borrow_mut().as_mut() {
-            Some(cache) => band.add(&cache.get(key, rasterize), x, dy),
-            None => band.add(&rasterize(key), x, dy),
+            Some(cache) => {
+                let bitmap = cache.get(key, |k| self.rasterize(slot, k, |c| c.to_bitmap()));
+                band.add(Coverage::from(&*bitmap), x, dy);
+            }
+            // No cache: straight from the rasterizer's buffer, so a glyph
+            // allocates nothing (see `Rasterizer`).
+            None => self.rasterize(slot, key, |c| band.add(c, x, dy)),
         }
         Ok(())
     }
@@ -876,6 +913,24 @@ impl TextEngine for FontEngine {
 }
 
 impl FontEngine {
+    /// Rasterizes `key` in `slot` and hands it to `f`, borrowed from the
+    /// rasterizer's buffer.
+    fn rasterize<R>(&self, slot: Slot, key: GlyphKey, f: impl FnOnce(Coverage<'_>) -> R) -> R {
+        self.rasterized.set(self.rasterized.get().wrapping_add(1));
+        let at = self.hinter(slot.font, key.size);
+        let hinters = self.hinters.borrow();
+        let render = self.render.get();
+        let job = Job {
+            glyph: key.glyph,
+            size: key.size,
+            hint: at.and_then(|i| hinters[i].2.as_ref()),
+            snap_x: render.hinting == Hinting::Full,
+            synthetic: slot.synthetic,
+            weight16: render.weight16,
+        };
+        self.with_font(slot.font, |font| f(self.raster.borrow_mut().render(font.outlines(), &job)))
+    }
+
     /// `shape_run`, but in the reader's font if the book's font lacks a
     /// letter of `text`, so the word draws whole in one font.
     fn shape_word(&self, style: Style, text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
@@ -893,61 +948,62 @@ impl FontEngine {
     /// a book's font lacks keeps id `NOTDEF` for `shape_word` to redo.
     fn shape_run(&self, style: Style, text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
         let (family, slot) = self.slot(style.family, style.face);
-        let fonts = self.fonts.borrow();
-        let face = fonts[slot.font].face();
-        let px = Self::px(style);
-        let upem = face.units_per_em();
-        let bold16 = Self::bold16(&slot, px);
-        self.shaped.set(self.shaped.get().wrapping_add(1));
-        let mut buffer = self.buffer.take().unwrap_or_default();
-        buffer.push_str(text);
-        if let Some(script) = script {
-            buffer.set_script(script);
-        }
-        buffer.guess_segment_properties();
-        // Kinda lays out left to right only, and layout needs clusters in
-        // text order: a run starting with a Hebrew word would come back
-        // reversed.
-        buffer.set_direction(Direction::LeftToRight);
-        let script = buffer.script();
-        let shaped = {
-            let mut plans = self.plans.borrow_mut();
-            let at = match plans.iter().position(|(f, s, _)| *f == slot.font && *s == script) {
-                Some(at) => at,
-                None => {
-                    plans.push((slot.font, script, ShapePlan::new(face, Direction::LeftToRight, Some(script), None, &[])));
-                    plans.len() - 1
-                }
+        self.with_font(slot.font, |font| {
+            let face = font.face();
+            let px = Self::px(style);
+            let upem = face.units_per_em();
+            let bold16 = Self::bold16(&slot, px);
+            self.shaped.set(self.shaped.get().wrapping_add(1));
+            let mut buffer = self.buffer.take().unwrap_or_default();
+            buffer.push_str(text);
+            if let Some(script) = script {
+                buffer.set_script(script);
+            }
+            buffer.guess_segment_properties();
+            // Kinda lays out left to right only, and layout needs clusters in
+            // text order: a run starting with a Hebrew word would come back
+            // reversed.
+            buffer.set_direction(Direction::LeftToRight);
+            let script = buffer.script();
+            let shaped = {
+                let mut plans = self.plans.borrow_mut();
+                let at = match plans.iter().position(|(f, s, _)| *f == slot.font && *s == script) {
+                    Some(at) => at,
+                    None => {
+                        plans.push((slot.font, script, ShapePlan::new(face, Direction::LeftToRight, Some(script), None, &[])));
+                        plans.len() - 1
+                    }
+                };
+                rustybuzz::shape_with_plan(face, &plans[at].2, buffer)
             };
-            rustybuzz::shape_with_plan(face, &plans[at].2, buffer)
-        };
-        let fallback = self.glyph_for(family, style.face, '?', px);
-        out.reserve(shaped.len());
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let c = text[info.cluster as usize..].chars().next().unwrap_or(' ');
-            let cluster = base + info.cluster;
-            let glyph = if (c as u32) < 0x20 || c == '\u{7F}' || (pos.x_advance == 0 && IGNORABLE.contains(&c)) {
-                // Line breaks, other controls and invisible characters.
-                Glyph { id: NONE, advance16: 0, cluster, x_offset16: 0, y_offset16: 0, family }
-            } else if info.glyph_id == u32::from(NOTDEF) && family == 0 {
-                // Not in the font: '?' rather than the font's empty box.
-                Glyph { cluster, ..fallback }
-            } else {
-                let offset = |units| Self::to16(units, px, upem).clamp(i16::MIN.into(), i16::MAX.into()) as i16;
-                let advance16 = Self::to16(pos.x_advance, px, upem);
-                Glyph {
-                    id: info.glyph_id as u16,
-                    // Marks keep advance 0 under a made-up bold.
-                    advance16: if advance16 > 0 { advance16 + bold16 } else { advance16 },
-                    cluster,
-                    x_offset16: offset(pos.x_offset),
-                    y_offset16: offset(pos.y_offset),
-                    family,
-                }
-            };
-            out.push(glyph);
-        }
-        self.buffer.set(Some(shaped.clear()));
+            let fallback = self.glyph_for(family, style.face, '?', px);
+            out.reserve(shaped.len());
+            for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                let c = text[info.cluster as usize..].chars().next().unwrap_or(' ');
+                let cluster = base + info.cluster;
+                let glyph = if (c as u32) < 0x20 || c == '\u{7F}' || (pos.x_advance == 0 && IGNORABLE.contains(&c)) {
+                    // Line breaks, other controls and invisible characters.
+                    Glyph { id: NONE, advance16: 0, cluster, x_offset16: 0, y_offset16: 0, family }
+                } else if info.glyph_id == u32::from(NOTDEF) && family == 0 {
+                    // Not in the font: '?' rather than the font's empty box.
+                    Glyph { cluster, ..fallback }
+                } else {
+                    let offset = |units| Self::to16(units, px, upem).clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+                    let advance16 = Self::to16(pos.x_advance, px, upem);
+                    Glyph {
+                        id: info.glyph_id as u16,
+                        // Marks keep advance 0 under a made-up bold.
+                        advance16: if advance16 > 0 { advance16 + bold16 } else { advance16 },
+                        cluster,
+                        x_offset16: offset(pos.x_offset),
+                        y_offset16: offset(pos.y_offset),
+                        family,
+                    }
+                };
+                out.push(glyph);
+            }
+            self.buffer.set(Some(shaped.clear()));
+        });
     }
 }
 
@@ -1168,7 +1224,7 @@ mod tests {
     fn missing_faces_fall_back_and_share_glyphs() {
         let family = Family { name: String::from("Only"), faces: [Family::builtin().faces[0].clone(), None, None, None] };
         let e = FontEngine::load(&mut crate::storage::NoCard, &family).unwrap();
-        assert_eq!(e.fonts.borrow().len(), 1);
+        assert_eq!(e.fonts.len(), 1);
         assert!(e.slot(0, Face::Italic).1.synthetic.oblique);
         assert!(e.slot(0, Face::Bold).1.synthetic.bold);
         // Made-up bold is wider than regular.
@@ -1179,7 +1235,7 @@ mod tests {
         assert_eq!(ids, [FontId(0), FontId(1), FontId(2), FontId(3)]);
         let twice = Family { name: String::from("Twice"), faces: [family.faces[0].clone(), family.faces[0].clone(), None, None] };
         let e = FontEngine::load(&mut crate::storage::NoCard, &twice).unwrap();
-        assert_eq!(e.fonts.borrow().len(), 1, "one file named twice loads once");
+        assert_eq!(e.fonts.len(), 1, "one file named twice loads once");
         assert_eq!(e.slot(0, Face::Regular).1.id(), e.slot(0, Face::Italic).1.id());
         let bad = Family { name: String::from("Bad"), faces: [Some(fonts::Source::Builtin(b"nope")), None, None, None] };
         assert_eq!(FontEngine::load(&mut crate::storage::NoCard, &bad).err(), Some(FontError::Invalid));
@@ -1227,6 +1283,27 @@ mod tests {
         assert!(shape(&e, s(2), "Hello").iter().all(|g| g.family == 0), "the old book's family is gone, not served from the word cache");
         e.clear_book(next);
         assert!(shape(&e, s(1), "Hello").iter().all(|g| g.family == 0));
+    }
+
+    #[test]
+    fn the_readers_own_font_never_touches_the_book_fonts() {
+        // The reader's family must take the plain path: the book's sit
+        // behind a `RefCell` reached only from cold functions. Holding that
+        // borrow while shaping, measuring and drawing family 0, hinted or
+        // not, panics if any of them reaches it. Page draws on the device
+        // got slower when every glyph went through it (M6 round 1).
+        let e = FontEngine::builtin();
+        e.set_book(vec![book_sans(1)]);
+        let s = style(Face::Italic, 32);
+        for hinting in [Hinting::Off, Hinting::Light] {
+            e.set_render(Render { hinting, ..e.render() });
+            let held = e.book.borrow_mut();
+            let canvas = draw(&e, s, "Hello, Tiếng Việt", 10);
+            assert!(!canvas.0.is_empty());
+            assert!(e.metrics(s).ascent > 0);
+            assert!(e.hyphen(s).advance16 > 0);
+            drop(held);
+        }
     }
 
     /// Records drawn pixels.

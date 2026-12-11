@@ -62,9 +62,42 @@ enum Verb {
     Close,
 }
 
+/// A rasterized glyph, borrowed: `Bitmap`'s fields with the coverage in the
+/// rasterizer's buffer (`Rasterizer::render`) or a cached bitmap.
+#[derive(Clone, Copy)]
+pub struct Coverage<'a> {
+    pub width: u16,
+    pub height: u16,
+    /// Left edge of the bitmap, from the pen, in px.
+    pub left: i16,
+    /// Rows from the baseline up to the bitmap's top row.
+    pub top: i16,
+    /// `width * height` coverage values, row by row: 0 is paper, 255 ink.
+    pub coverage: &'a [u8],
+}
+
+impl Coverage<'_> {
+    const EMPTY: Self = Coverage { width: 0, height: 0, left: 0, top: 0, coverage: &[] };
+
+    /// An owned copy, for the glyph cache.
+    #[must_use]
+    pub fn to_bitmap(self) -> Bitmap {
+        Bitmap { width: self.width, height: self.height, left: self.left, top: self.top, coverage: self.coverage.into() }
+    }
+}
+
+impl<'a> From<&'a Bitmap> for Coverage<'a> {
+    fn from(b: &'a Bitmap) -> Self {
+        Coverage { width: b.width, height: b.height, left: b.left, top: b.top, coverage: &b.coverage }
+    }
+}
+
 /// Rasterizes glyphs, reusing its outline and coverage buffers and zeno's
-/// scratch memory between them. Allocation is slow on the device, so the
-/// only one per glyph is the bitmap it returns.
+/// scratch memory between them. `render` allocates nothing once the buffers
+/// have grown: the device's heap is a first-fit list in PSRAM, where an
+/// allocation and a free per glyph took about 13 ms a page in the
+/// profiler's two allocator call sites on a round 1 M6 build (2026-12-11),
+/// against none on the build before.
 #[derive(Default)]
 pub struct Rasterizer {
     /// The outline in px, y up: points, and verbs that take 1 (move, line),
@@ -79,10 +112,18 @@ pub struct Rasterizer {
 }
 
 impl Rasterizer {
-    /// `job`'s glyph of `outlines`. A glyph without an outline (space) or
-    /// one that fails to draw gives an empty bitmap.
+    /// `job`'s glyph of `outlines`, owned: `render` copied. The engine's
+    /// cache path copies through `Coverage::to_bitmap` itself; the tests
+    /// use this.
     pub fn rasterize(&mut self, outlines: &skrifa::outline::OutlineGlyphCollection<'_>, job: &Job<'_>) -> Bitmap {
-        let Some(outline) = outlines.get(GlyphId::new(u32::from(job.glyph))) else { return Bitmap::empty() };
+        self.render(outlines, job).to_bitmap()
+    }
+
+    /// `job`'s glyph of `outlines`, in this rasterizer's buffer until the
+    /// next call. A glyph without an outline (space) or one that fails to
+    /// draw gives an empty one.
+    pub fn render(&mut self, outlines: &skrifa::outline::OutlineGlyphCollection<'_>, job: &Job<'_>) -> Coverage<'_> {
+        let Some(outline) = outlines.get(GlyphId::new(u32::from(job.glyph))) else { return Coverage::EMPTY };
         self.points.clear();
         self.verbs.clear();
         let size = f32::from(job.size);
@@ -91,7 +132,7 @@ impl Rasterizer {
             None => DrawSettings::unhinted(Size::new(size), LocationRef::default()),
         };
         if outline.draw(settings, &mut Pen { points: &mut self.points, verbs: &mut self.verbs }).is_err() || self.points.is_empty() {
-            return Bitmap::empty();
+            return Coverage::EMPTY;
         }
         // Slant after hinting, so horizontal stems stay snapped.
         if job.synthetic.oblique {
@@ -129,7 +170,7 @@ impl Rasterizer {
         for &[x, y] in &self.points {
             // A broken font: `min` and `max` would skip NaN and pass it on.
             if !(x.is_finite() && y.is_finite()) {
-                return Bitmap::empty();
+                return Coverage::EMPTY;
             }
             x0 = x0.min(x);
             x1 = x1.max(x);
@@ -141,7 +182,7 @@ impl Rasterizer {
         let limit = size * MAX_EXTENT;
         let fits = right - left <= limit && bottom - top <= limit && right > left && bottom > top;
         if !fits {
-            return Bitmap::empty();
+            return Coverage::EMPTY;
         }
         self.build_path();
         let (width, height) = ((right - left) as u16, (bottom - top) as u16);
@@ -151,7 +192,7 @@ impl Rasterizer {
             .size(u32::from(width), u32::from(height))
             .offset(Vector::new(-left, -top))
             .render_into(&mut self.coverage, None);
-        Bitmap { width, height, left: left as i16, top: (-top) as i16, coverage: self.coverage.as_slice().into() }
+        Coverage { width, height, left: left as i16, top: (-top) as i16, coverage: &self.coverage }
     }
 
     /// The outline as zeno commands, y down.
