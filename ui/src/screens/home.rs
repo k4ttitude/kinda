@@ -1,13 +1,14 @@
-//! Home: continue reading, the reading heatmap, recent books, and the last
+//! Home: continue reading, the reading heatmap, the library row, and the last
 //! row (`03-home.html`), whose "..." opens Files: File browser and File
-//! transfer under a header with a back button (`03-files.html`). The current
-//! and recent books are real once a book has been opened; covers, the heatmap
-//! and the book count are placeholders until M4 and exercise 3.
+//! transfer under a header with a back button (`03-files.html`), and a "<"
+//! where "..." was. Before any book is opened, home asks to pick one and
+//! has no heatmap (`03-home-no-book.html`). The current book and the library
+//! row are real; the heatmap is a placeholder until exercise 3.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 
-use super::{Recent, open, strip};
+use super::{Recent, RowState, Shelf, library::button, open, strip};
 use crate::{
     cover::Image,
     gfx::{self, INK, Icon, STROKE, TINT, text},
@@ -23,13 +24,19 @@ const WEEKS: usize = 18;
 const CELL: u32 = 28;
 const CELL_GAP: i32 = 4;
 
-pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recent]) {
-    strip(frame, true);
-    continue_reading(frame, books.first());
-    frame.group(s::READING_WEEKS, Some(open(Screen::Stub(Stub::Stats))));
-    heatmap(frame);
+pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, shelf: &Shelf) {
+    // Only the heatmap is a placeholder, and it shows with a current book.
+    strip(frame, shelf.current.is_some());
+    match &shelf.current {
+        Some(current) => {
+            continue_reading(frame, current);
+            frame.group(s::READING_WEEKS, Some(open(Screen::Stub(Stub::Stats))));
+            heatmap(frame);
+        }
+        None => pick_a_book(frame),
+    }
     frame.group(s::LIBRARY, Some(open(Screen::Library { page: 0 })));
-    recent(frame, books.get(1..).unwrap_or(&[]));
+    library_row(frame, shelf);
     frame.homebar(open(Screen::Settings), open(Screen::Files));
 }
 
@@ -40,19 +47,19 @@ pub fn files<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
         Row::link(s::FILE_BROWSER, open(Screen::Stub(Stub::FileBrowser))).sub(s::FILE_BROWSER_SUB).lead(Icon::Folder),
         Row::link(s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))).sub(s::FILE_TRANSFER_SUB).lead(Icon::Transfer),
     ]);
+    // Where home's "..." opened it, a "<" closes it, as the header's does.
+    frame.corner_back();
 }
 
-/// The current book: big cover, title, author, chapter and progress. Sample
-/// data until a book has been opened.
-fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, current: Option<&Recent>) {
+/// The current book: big cover, title, progress, and a bar.
+fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, current: &Recent) {
     let area = frame.take(24 + COVER_L.height + 8);
     let top = area.top_left.y + 24;
-    let real = current.map(|r| Book { title: &r.title, author: "", ..sample::CURRENT });
-    let book = real.as_ref().unwrap_or(&sample::CURRENT);
+    let book = Book { title: &current.title, author: "", ..sample::CURRENT };
     let area = Rectangle::new(Point::new(LEFT, top), COVER_L);
-    match current.and_then(|r| r.cover.as_deref()) {
+    match current.cover.as_deref() {
         Some(image) => real_cover(frame, image, area),
-        None => cover(frame, book, area),
+        None => cover(frame, &book, area),
     }
 
     let left = LEFT + COVER_L.width as i32 + 32;
@@ -67,31 +74,29 @@ fn continue_reading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, curr
         frame.paint(|t| title.draw_line(t, line, Point::new(left, baseline), width, text::Align::Left, INK));
         y += title_lh;
     }
-    frame.text(small, book.author, Point::new(left, y + 8), width, text::Align::Left, INK);
 
-    // Chapter, progress bar and time left sit at the bottom of the cover.
+    // Progress and its bar sit at the bottom of the cover.
     let bottom = top + COVER_L.height as i32;
     let line_y = bottom - small.line_height();
     let mut line = text::Buf::<40>::new();
-    let percent = match current {
-        Some(r) => {
-            let p = (r.progress * 100.0) as u32;
-            // Fits: at most "100%".
-            line.write_cut(format_args!("{p}%"));
-            p
-        }
-        None => {
-            line.write_cut(format_args!("{}", sample::PROGRESS_LINE));
-            sample::PROGRESS_PERCENT
-        }
-    };
+    // Fits: 0 to 100, at most "100%".
+    let percent = (current.progress.clamp(0.0, 1.0) * 100.0) as u32;
+    line.write_cut(format_args!("{percent}%"));
     frame.text(small, line.as_str(), Point::new(left, line_y), width, text::Align::Left, INK);
-    let bar = Rectangle::new(Point::new(left, line_y - 8 - 8), Size::new(width * percent.min(100) / 100, 8));
+    let bar = Rectangle::new(Point::new(left, line_y - 8 - 8), Size::new(width * percent / 100, 8));
     frame.paint(|t| gfx::fill_rounded(t, bar, 2, INK));
-    if current.is_none() {
-        frame.text(small, sample::CHAPTER, Point::new(left, bar.top_left.y - 8 - small.line_height()), width, text::Align::Left, INK);
-    }
     frame.tappable(area, Action::OpenRecent(0));
+}
+
+/// Before any book is opened: what goes here and a button to the library,
+/// in the space Continue reading and the heatmap take (`.hero-empty`).
+fn pick_a_book<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+    const HERO_PX: u32 = 560;
+    const BUTTON: Size = Size::new(320, 60);
+    let area = frame.take(HERO_PX);
+    let y = frame.empty_in(area, Icon::Book, s::PICK_A_BOOK, s::PICK_A_BOOK_HINT, 32 + BUTTON.height);
+    let at = Point::new(LEFT + (CONTENT_WIDTH - BUTTON.width) as i32 / 2, y + 32);
+    button(frame, Rectangle::new(at, BUTTON), s::OPEN_LIBRARY, None, true, open(Screen::Library { page: 0 }));
 }
 
 /// The gray a day's reading gets: white for none, darker with more minutes.
@@ -146,28 +151,67 @@ fn heatmap<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     });
 }
 
-/// Four recent covers and a "+210 more" tile. Sample covers until books
-/// have been opened; each opens its book, or the library.
-fn recent<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &[Recent]) {
+/// The library row: up to five covers, or four and a "+N more" tile (see
+/// `Library::home_row`). Each cover opens its book; the tile, the library.
+/// With no books, a line saying how to add some.
+fn library_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, shelf: &Shelf) {
     let area = frame.take(COVER_M.height);
+    let note = match shelf.state {
+        RowState::Books => None,
+        RowState::NoBooks => Some((s::NO_BOOKS, s::NO_BOOKS_HINT)),
+        RowState::OnlyCurrent => Some((s::NO_OTHER_BOOKS, s::NO_OTHER_BOOKS_HINT)),
+        RowState::NoCard => Some((s::NO_CARD_TITLE, s::NO_CARD)),
+        RowState::CardError => Some((s::SD_CARD, s::CARD_ERROR)),
+    };
+    if let Some((title, body)) = note {
+        row_note(frame, area, title, body);
+        return;
+    }
     let step = COVER_M.width as i32 + 24;
-    for (i, sample_book) in sample::RECENT.iter().enumerate() {
-        let r = Rectangle::new(Point::new(LEFT + i as i32 * step, area.top_left.y), COVER_M);
-        match books.get(i) {
-            Some(Recent { cover: Some(image), .. }) => real_cover(frame, image, r),
-            Some(b) => cover(frame, &Book { title: &b.title, author: "", ..sample::RECENT[i] }, r),
-            None if books.is_empty() => cover(frame, sample_book, r),
-            None => continue,
+    let slot = |i: usize| {
+        // Fits: at most `ROW_SLOTS` slots.
+        Rectangle::new(Point::new(LEFT + i as i32 * step, area.top_left.y), COVER_M)
+    };
+    // Books without a cover take the sample covers' grays in turn.
+    for (i, (book, look)) in shelf.row.iter().zip(sample::RECENT.iter().cycle()).enumerate() {
+        let r = slot(i);
+        match &book.cover {
+            Some(image) => real_cover(frame, image, r),
+            None => cover(frame, &Book { title: &book.title, author: "", ..*look }, r),
         }
+        // Fits: at most `ROW_SLOTS` books.
         frame.tappable(r, Action::OpenRecent(i as u8 + 1));
     }
-    let tile = Rectangle::new(Point::new(LEFT + 4 * step, area.top_left.y), COVER_M);
+    if shelf.more == 0 {
+        return;
+    }
+    let tile = slot(shelf.row.len());
     frame.paint(|t| gfx::outline_rounded(t, tile, RADIUS_S, 2, STROKE, gfx::PAPER));
     let (big, small) = (&text::BOLD_30, &text::REGULAR_22);
     let top = tile.top_left.y + (COVER_M.height as i32 - big.line_height() - small.line_height()) / 2;
-    frame.text(big, sample::MORE_BOOKS, Point::new(tile.top_left.x, top), COVER_M.width, text::Align::Center, INK);
+    let mut count = text::Buf::<16>::new();
+    // Fits: "+" and at most 4 digits (`library::MAX_BOOKS`).
+    count.write_cut(format_args!("+{}", shelf.more));
+    frame.text(big, count.as_str(), Point::new(tile.top_left.x, top), COVER_M.width, text::Align::Center, INK);
     frame.text(small, s::MORE, Point::new(tile.top_left.x, top + big.line_height()), COVER_M.width, text::Align::Center, INK);
     frame.tappable(tile, open(Screen::Library { page: 0 }));
+}
+
+/// Why the row has no books, in its place: a bold line and up to two
+/// lines of text. Tapping it opens the library, which says more.
+fn row_note<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, title: &str, body: &str) {
+    const BODY_LINES: usize = 2;
+    let (bold, small) = (&text::BOLD_26, &text::REGULAR_26);
+    // Fits: at most `BODY_LINES`.
+    let lines = small.wrap(body, CONTENT_WIDTH as i32, BODY_LINES).count() as i32;
+    let mut y = area.top_left.y + (COVER_M.height as i32 - bold.line_height() - lines * small.line_height()) / 2;
+    frame.text(bold, title, Point::new(LEFT, y), CONTENT_WIDTH, text::Align::Left, INK);
+    y += bold.line_height();
+    for line in small.wrap(body, CONTENT_WIDTH as i32, BODY_LINES) {
+        frame.text(small, line, Point::new(LEFT, y), CONTENT_WIDTH, text::Align::Left, INK);
+        y += small.line_height();
+    }
+    frame.tappable(area, open(Screen::Library { page: 0 }));
 }
 
 /// A book's own cover in `area`, with the design's small round corners

@@ -106,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("{}", keymap::HELP);
     let started = Instant::now();
     let mut ui = Ui::new(DirStorage::new(sd.clone()));
+    ui.set_version(env!("CARGO_PKG_VERSION"));
     let mut asleep = false;
     let utc_offset = utc_offset_seconds();
     let mut gestures = Gestures::new();
@@ -198,6 +199,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 SdlEvent::KeyDown { repeat: false, .. } if asleep => {
                     ui.sleep();
                     ui = Ui::new(DirStorage::new(sd.clone()));
+                    ui.set_version(env!("CARGO_PKG_VERSION"));
                     ui.set_battery(Some(battery));
                     asleep = false;
                     println!("woke: cold boot");
@@ -266,8 +268,11 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let steps = [
         ("home", None),
         ("files", Some(tap(640, 1165))),
-        ("home-again", Some(tap(40, 90))),
+        // The "<" where home's "..." was; the header's back works too.
+        ("home-again", Some(tap(640, 1165))),
         ("settings", Some(tap(150, 1165))),
+        ("about", Some(tap(300, 2 + 48 + 96 + 7 * 120 + 60))),
+        ("settings-again", Some(tap(40, 90))),
         ("reader-defaults", Some(tap(300, 2 + 48 + 96 + 120 + 60))),
         ("statusbar", Some(tap(300, 2 + 48 + 96 + 96 + 48))),
         ("statusbar-2", Some(Event::Key(Key::Next))),
@@ -348,6 +353,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("frontlight-closed", Some(tap(342, 900))),
     ];
     let mut ui = Ui::new(storage);
+    ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let steps_len = steps.len();
@@ -468,6 +474,7 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
         ("hyphens-off", &hyphens_off),
     ];
     let mut ui = Ui::new(DirStorage::new(card));
+    ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let mut ms = 0;

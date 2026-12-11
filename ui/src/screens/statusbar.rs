@@ -42,12 +42,9 @@ fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectang
     let width = area.size.width;
     if !statusbar::IMPLEMENTED {
         let mut y = area.top_left.y;
-        for (font, message) in [(body, s::ENGINE_TODO), (&text::REGULAR_22, s::ENGINE_TODO_HINT)] {
-            for line in font.wrap(message, width as i32, 3) {
-                frame.text(font, line, Point::new(left, y), width, Align::Left, INK);
-                y += font.line_height();
-            }
-            y += 8;
+        for line in body.wrap(s::ENGINE_TODO, width as i32, 3) {
+            frame.text(body, line, Point::new(left, y), width, Align::Left, INK);
+            y += body.line_height();
         }
         return;
     }

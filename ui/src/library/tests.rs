@@ -35,8 +35,8 @@ fn books_show_their_file_name_until_indexed_then_their_title() {
     assert_eq!(library.indexing(), Some((0, 4)));
     assert!(titles(&library).contains(&"b"));
     assert_eq!(index_all(&mut library, &mut s), 4, "a book a step");
-    // Both library cover sizes are cached: a page turn only reads them.
-    for (w, h) in [THUMB, TILE] {
+    // Every indexed size is cached: a page turn or going home only reads them.
+    for (w, h) in [THUMB, TILE, ROW_COVER] {
         assert!(cover::cached(&mut s, "/Classics/a.epub", w, h, Fit::Crop).unwrap().is_some());
     }
     assert_eq!(cover::cached(&mut s, "/Novels/zeta.txt", THUMB.0, THUMB.1, Fit::Crop), Err(CoverError::NoCover));
@@ -161,4 +161,56 @@ fn a_new_run_counts_from_zero() {
     assert_eq!(library.indexing(), Some((0, 2)));
     library.index_step(&mut s);
     assert_eq!(library.indexing(), Some((1, 2)));
+}
+
+/// A library of `n` text books, `/b00.txt` up, and the paths of the first
+/// ones in `recent`, most recent first.
+fn of(n: usize, recent: &[usize]) -> (Library, Vec<String>) {
+    let mut s = MemStorage::with(&[]);
+    for i in 0..n {
+        s.files.insert(format!("/b{i:02}.txt"), vec![b'x']);
+    }
+    let recent: Vec<String> = recent.iter().map(|i| format!("/b{i:02}.txt")).collect();
+    (Library::scan(&mut s, Vec::new()).unwrap(), recent)
+}
+
+fn row_titles(library: &Library, row: &HomeRow) -> Vec<String> {
+    row.books.iter().filter_map(|&i| library.book(i)).map(|b| b.title.clone()).collect()
+}
+
+#[test]
+fn home_row_fills_five_slots_and_counts_the_rest_on_the_tile() {
+    // (books on the card, titles in the row, the tile's count; 0 is no tile)
+    let cases: [(usize, &[&str], usize); 6] = [
+        (0, &[], 0),
+        (1, &["b00"], 0),
+        (5, &["b00", "b01", "b02", "b03", "b04"], 0),
+        (6, &["b00", "b01", "b02", "b03"], 2),
+        (7, &["b00", "b01", "b02", "b03"], 3),
+        (250, &["b00", "b01", "b02", "b03"], 246),
+    ];
+    for (n, titles, more) in cases {
+        let (library, recent) = of(n, &[]);
+        let row = library.home_row(&recent, None);
+        assert_eq!((row_titles(&library, &row), row.more), (titles.iter().map(|t| String::from(*t)).collect(), more), "{n} books");
+        assert!(row.books.len() <= ROW_SLOTS);
+        // Every book is in the row or counted on the tile.
+        assert_eq!(row.books.len() + row.more, n);
+    }
+}
+
+#[test]
+fn home_row_leaves_out_the_current_book_and_puts_recent_ones_first() {
+    // Six books, one under Continue reading: the other five fit, no tile.
+    let (library, recent) = of(6, &[3, 5]);
+    let row = library.home_row(&recent, Some("/b03.txt"));
+    assert_eq!((row_titles(&library, &row), row.more), (vec![String::from("b05"), "b00".into(), "b01".into(), "b02".into(), "b04".into()], 0));
+    // Seven: four in the row, the current one above it, two on the tile.
+    let (library, recent) = of(7, &[3, 5]);
+    let row = library.home_row(&recent, Some("/b03.txt"));
+    assert_eq!((row_titles(&library, &row), row.more), (vec![String::from("b05"), "b00".into(), "b01".into(), "b02".into()], 2));
+    // A current book the card no longer has counts for nothing.
+    let (library, recent) = of(5, &[]);
+    let row = library.home_row(&recent, Some("/gone.txt"));
+    assert_eq!((row.books.len(), row.more), (5, 0));
 }

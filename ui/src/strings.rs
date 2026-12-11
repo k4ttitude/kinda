@@ -3,7 +3,9 @@
 pub const SETTINGS: &str = "Settings";
 pub const PAGE: &str = "Page";
 pub const OF: &str = "of";
-pub const SAMPLE_DATA: &str = "Sample data";
+/// In the system strip of screens that still show placeholder content.
+pub const PREVIEW_BUILD: &str = "Preview build";
+pub const KINDA: &str = "Kinda";
 
 // Home
 pub const CONTINUE_READING: &str = "Continue reading";
@@ -26,6 +28,10 @@ pub const POWER: &str = "Power";
 pub const WIFI: &str = "Wi-Fi";
 pub const FONTS: &str = "Fonts";
 pub const ABOUT: &str = "About";
+pub const FIRMWARE: &str = "Firmware";
+pub const DEVICE: &str = "Device";
+/// The board the firmware runs on (`fw/`); the sim draws the same panel.
+pub const DEVICE_NAME: &str = "Metalio E-Ink 4 Plus";
 pub const TYPOGRAPHY: &str = "Typography";
 pub const STATUS_BAR: &str = "Status bar";
 
@@ -41,8 +47,9 @@ pub const TOP_RIGHT: &str = "Top right";
 pub const BOTTOM_LEFT: &str = "Bottom left";
 pub const BOTTOM_CENTER: &str = "Bottom center";
 pub const BOTTOM_RIGHT: &str = "Bottom right";
-pub const ENGINE_TODO: &str = "Status bar engine: exercise 1, not written yet.";
-pub const ENGINE_TODO_HINT: &str = "Set IMPLEMENTED in ui/src/statusbar/mod.rs when its tests pass.";
+/// In the preview box until the status bar engine is written (exercise 1:
+/// set `IMPLEMENTED` in `ui/src/statusbar/mod.rs` when its tests pass).
+pub const ENGINE_TODO: &str = "A preview of the status bar will show here. Status bar settings are coming soon.";
 pub const ENGINE_ERROR: &str = "The default config didn't parse:";
 
 // Typography (`09-typography*`) and the font list
@@ -96,6 +103,13 @@ pub const CANT_LOAD_FONT: &str = "Can't load this font";
 // Reader and library
 pub const NO_BOOKS: &str = "No books yet";
 pub const NO_BOOKS_HINT: &str = "Copy .epub or .txt files to the SD card.";
+/// Home's library row when the only book is the one being read.
+pub const NO_OTHER_BOOKS: &str = "No other books";
+pub const NO_OTHER_BOOKS_HINT: &str = "Copy more .epub or .txt files to the SD card.";
+/// Home before any book has been opened (`03-home-no-book.html`).
+pub const PICK_A_BOOK: &str = "Pick a book to start";
+pub const PICK_A_BOOK_HINT: &str = "Your progress and reading time show up here once you open one.";
+pub const OPEN_LIBRARY: &str = "Open library";
 pub const NO_CARD_TITLE: &str = "No SD card";
 pub const NO_CARD: &str = "Kinda can't read the SD card. Check that it's inserted and formatted as FAT32.";
 pub const CARD_ERROR: &str = "The SD card gave an error. Take it out, put it back, and try again.";
@@ -117,21 +131,21 @@ pub const GO: &str = "Go";
 pub const IS_IN: &str = "is in";
 pub const NO_BOOK_OPEN: &str = "No book is open. Pick one in the library.";
 
-// Stubs: what each unbuilt screen says.
-pub const NOT_BUILT: &str = "Not built yet";
+// Stubs: what each screen still to come will do. Milestone and exercise
+// names stay out of these: users read them.
+pub const COMING_SOON: &str = "Coming soon";
 pub const READER: &str = "Reader";
 pub const READING_STATS: &str = "Reading stats";
-pub const STUB_STATS: &str = "Reading stats are exercise 3. The screen comes with M2.";
-pub const STUB_FILE_BROWSER: &str = "The file browser isn't designed yet.";
-pub const STUB_FILE_TRANSFER: &str = "File transfer comes with M5, Wi-Fi.";
-pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading comes later.";
-pub const STUB_CONTROLS: &str = "Control settings come with M2.";
-pub const STUB_WIFI: &str = "Wi-Fi comes with M5.";
-pub const STUB_FONTS: &str = "Getting and removing fonts comes with M5. Pick a font under Reader defaults, Typography.";
-pub const STUB_ABOUT: &str = "About comes with M4, with the battery reading.";
-pub const STUB_STATUS_BAR_OPTION: &str = "Changing the status bar comes with M2.";
+pub const STUB_STATS: &str = "Reading stats will show how long you read each day, your reading streak and the books you finish.";
+pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
+pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
+pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";
+pub const STUB_CONTROLS: &str = "Controls will let you set the tap zones and choose what each key does.";
+pub const STUB_WIFI: &str = "Wi-Fi will connect Kinda to your network, to send books and get fonts.";
+pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
+pub const STUB_STATUS_BAR_OPTION: &str = "You will be able to choose what each corner of the status bar shows.";
 pub const RULED_LINES: &str = "Ruled Lines";
-pub const STUB_RULED_LINES: &str = "Ruled Lines are exercise 2. Their settings screen comes when the drawing works.";
+pub const STUB_RULED_LINES: &str = "Ruled Lines will draw faint guide lines under the text, like a notebook page.";
 
 // Battery (M4).
 pub const OK: &str = "OK";
@@ -194,3 +208,43 @@ pub const TODAY: &str = "Today";
 pub const YESTERDAY: &str = "Yesterday";
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 pub const CANT_SAVE: &str = "Can't save to the card";
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec::Vec};
+
+    /// The string literals in `source`, comments left out. Good enough for
+    /// these files: no `//` or escaped quote inside a literal.
+    fn literals(source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in source.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let mut parts = code.split('"');
+            parts.next();
+            while let (Some(text), _) = (parts.next(), parts.next()) {
+                out.push(String::from(text));
+            }
+        }
+        out
+    }
+
+    /// A milestone ("M4") or exercise name, which users can't place.
+    fn names_a_milestone(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        let milestone = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() > 1 && w.starts_with('M') && w[1..].bytes().all(|b| b.is_ascii_digit()));
+        milestone || lower.contains("exercise") || lower.contains("milestone")
+    }
+
+    /// Covers `strings.rs` and `placeholder.rs` only, where every text users
+    /// see lives. A literal written into a screen file isn't checked.
+    #[test]
+    fn no_text_users_see_names_a_milestone_or_an_exercise() {
+        assert!(names_a_milestone("comes with M4.") && names_a_milestone("exercise 3") && !names_a_milestone("S, M, L"));
+        let shown = [include_str!("strings.rs"), include_str!("placeholder.rs")];
+        // Up to the tests, which name what they look for.
+        let texts: Vec<String> = shown.iter().filter_map(|source| source.split("#[cfg(test)]").next()).flat_map(literals).collect();
+        assert!(texts.iter().any(|t| t == super::COMING_SOON), "the scan finds the strings");
+        let named: Vec<&String> = texts.iter().filter(|t| names_a_milestone(t)).collect();
+        assert!(named.is_empty(), "{named:?}");
+    }
+}

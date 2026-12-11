@@ -216,7 +216,11 @@ impl<S: Storage> Ui<S> {
     fn forget_book(&mut self, path: &str) -> Result<(), StorageError> {
         self.storage.remove(&progress::progress_path(path))?;
         progress::update_state(&mut self.storage, |state| state.recent.retain(|p| p != path))?;
-        self.recent.retain(|r| r.path != path);
+        // The lock screen reads the current book. The row and its count are
+        // made again on the way home (`arrived`).
+        if self.shelf.current.as_ref().is_some_and(|r| r.path == path) {
+            self.shelf.current = None;
+        }
         Ok(())
     }
 

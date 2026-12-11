@@ -161,6 +161,14 @@ impl DrawTarget for Touched {
     }
 }
 
+/// An empty state's text column (`empty`): the screen less 64 px a side.
+pub const EMPTY_WIDTH: u32 = SAFE.size.width - 2 * 64;
+/// The most body lines an empty state shows; more are cut.
+pub const EMPTY_LINES: usize = 6;
+/// Space above a list of facts, and each fact's row (`facts`).
+const FACTS_TOP: u32 = 16;
+const FACT_ROW: u32 = 64;
+
 /// One pass over a screen: drawing it, or finding the action under a tap.
 pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     target: Option<&'t mut D>,
@@ -271,7 +279,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     // ------------------------------------------------------------ chrome
 
     /// The system strip: time left; Wi-Fi and battery right (`strip`).
-    /// `note` is centered, for "Sample data" on screens showing placeholders.
+    /// `note` is centered, for "Preview build" on screens showing placeholders.
     pub fn strip(&mut self, time: &str, wifi: bool, note: Option<&str>) {
         let area = self.take(STRIP);
         let font = &text::REGULAR_22;
@@ -383,6 +391,15 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.icon_in(Icon::More, IconSize::M, button);
         self.tappable(button, more);
         self.tappable(Rectangle::new(area.top_left, Size::new(area.size.width - ICON_BUTTON, FOOTER)), settings);
+    }
+
+    /// A "<" back button where home's last row has "...", so a screen that
+    /// "..." opened closes from the same spot.
+    pub fn corner_back(&mut self) {
+        let area = self.take_bottom(FOOTER);
+        let button = Rectangle::new(Point::new(SAFE.top_left.x + (SAFE.size.width - ICON_BUTTON) as i32, area.top_left.y), Size::new(ICON_BUTTON, FOOTER));
+        self.icon_in(Icon::Back, IconSize::M, button);
+        self.tappable(button, Action::Back);
     }
 
     // ------------------------------------------------------------ rows
@@ -521,12 +538,19 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     /// An empty state centered in the free space: big icon, title, text (`empty`).
     pub fn empty(&mut self, icon: Icon, title: &str, body: &str) {
         let area = self.rest();
-        let width = SAFE.size.width - 2 * 64;
+        self.empty_in(area, icon, title, body, 0);
+    }
+
+    /// `empty` centered in `area`, with `below` px kept under the text (for
+    /// a button). Returns where that space starts.
+    pub fn empty_in(&mut self, area: Rectangle, icon: Icon, title: &str, body: &str, below: u32) -> i32 {
+        let width = EMPTY_WIDTH;
         let left = SAFE.top_left.x + 64;
         let (h2, p) = (&text::BOLD_38, &text::REGULAR_30);
+        // Fits: at most 3 and `EMPTY_LINES` lines.
         let title_lines = h2.wrap(title, width as i32, 3).count() as i32;
-        let body_lines = p.wrap(body, width as i32, 6).count() as i32;
-        let height = IconSize::Xl as i32 + 20 + title_lines * h2.line_height() + 20 + body_lines * p.line_height();
+        let body_lines = p.wrap(body, width as i32, EMPTY_LINES).count() as i32;
+        let height = IconSize::Xl as i32 + 20 + title_lines * h2.line_height() + 20 + body_lines * p.line_height() + below as i32;
         let mut y = area.top_left.y + (area.size.height as i32 - height) / 2;
         self.icon(icon, IconSize::Xl, Point::new(SAFE.top_left.x + (SAFE.size.width - IconSize::Xl as u32) as i32 / 2, y), INK);
         y += IconSize::Xl as i32 + 20;
@@ -535,9 +559,26 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
             y += h2.line_height();
         }
         y += 20;
-        for line in p.wrap(body, width as i32, 6) {
+        for line in p.wrap(body, width as i32, EMPTY_LINES) {
             self.text(p, line, Point::new(left, y), width, Align::Center, INK);
             y += p.line_height();
+        }
+        y
+    }
+
+    /// Facts as label and value rows (`kv`): the label bold on the left,
+    /// the value on the right, `FACT_ROW` px each.
+    pub fn facts(&mut self, facts: &[(&str, &str)]) {
+        let small = &text::REGULAR_26;
+        // Fits: a handful of rows.
+        let kv = self.take(FACTS_TOP + facts.len() as u32 * FACT_ROW);
+        let half = CONTENT_WIDTH / 2;
+        let mut y = kv.top_left.y + FACTS_TOP as i32;
+        for (key, value) in facts {
+            let top = y + (FACT_ROW as i32 - small.line_height()) / 2;
+            self.text(&text::BOLD_26, key, Point::new(LEFT, top), half, Align::Left, INK);
+            self.text(small, value, Point::new(LEFT + half as i32, top), half, Align::Right, INK);
+            y += FACT_ROW as i32;
         }
     }
 

@@ -35,7 +35,7 @@ use crate::{
 };
 
 /// What screens show besides placeholders: the open book, the library and
-/// the recent books.
+/// home's books.
 pub struct Ctx<'a> {
     pub reader: Option<&'a Reader>,
     /// `None` until the library is first opened.
@@ -46,7 +46,9 @@ pub struct Ctx<'a> {
     pub details: Option<&'a Details>,
     /// The clock, if set, for "Last read".
     pub now: Option<Timestamp>,
-    pub recent: &'a [Recent],
+    pub shelf: &'a Shelf,
+    /// The firmware's version, `None` until the firmware or sim sets it.
+    pub version: Option<&'a str>,
     pub notice: &'a str,
     pub notice_title: &'a str,
     pub ruled: &'a ruled::Settings,
@@ -76,7 +78,7 @@ pub enum Page {
 
 /// Home's cover sizes: the current book's, and the recent books'.
 pub const COVER_L: (u16, u16) = (230, 345);
-pub const COVER_M: (u16, u16) = (104, 156);
+pub const COVER_M: (u16, u16) = crate::library::ROW_COVER;
 /// The library's: a list row's thumbnail, and a grid tile.
 pub const COVER_S: (u16, u16) = crate::library::THUMB;
 pub const COVER_GRID: (u16, u16) = crate::library::TILE;
@@ -123,12 +125,41 @@ pub struct Details {
     pub cover: Option<Rc<Image>>,
 }
 
-/// A recently opened book, for home.
+/// What home shows of the books on the card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shelf {
+    /// The book opened last, under Continue reading.
+    pub current: Option<Recent>,
+    /// The library row: books opened recently, then the library's others
+    /// (`Library::home_row`). At most `library::ROW_SLOTS`.
+    pub row: Vec<Recent>,
+    /// The books shown nowhere on home, for the "+N more" tile; 0: no tile.
+    pub more: usize,
+    /// What the row says when it has no books.
+    pub state: RowState,
+}
+
+/// Why home's library row has books, or why not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowState {
+    #[default]
+    Books,
+    /// The card holds no books.
+    NoBooks,
+    /// The only book is the current one, above the row.
+    OnlyCurrent,
+    /// No card is inserted.
+    NoCard,
+    /// The card gave an error.
+    CardError,
+}
+
+/// A book on home.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recent {
     pub path: String,
     pub title: String,
-    /// 0.0 to 1.0.
+    /// 0.0 to 1.0. Only the current book's is read; the row shows none.
     pub progress: f32,
     /// The cover at home's size for this place (big for the current book),
     /// if the book has one.
@@ -138,9 +169,10 @@ pub struct Recent {
 /// Lays out `screen` on `frame`: draws it, or finds what a tap hits.
 pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame: &mut Frame<'_, D>) {
     match screen {
-        Screen::Home => home::main(frame, ctx.recent),
+        Screen::Home => home::main(frame, ctx.shelf),
         Screen::Files => home::files(frame),
-        Screen::Settings => settings(frame),
+        Screen::Settings => settings(frame, ctx.version),
+        Screen::About => about(frame, ctx.version),
         Screen::ReaderDefaults => reader_defaults(frame),
         Screen::StatusBar { page } => statusbar::build(frame, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
@@ -180,9 +212,38 @@ fn notice<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, b
     frame.empty(Icon::Alert, title, body);
 }
 
-/// The system strip. `sample`: the screen shows placeholder data.
+/// The system strip. `sample`: the screen shows placeholder data, which the
+/// strip's note owns up to.
 fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, sample: bool) {
-    frame.strip(sample::TIME, sample::WIFI, sample.then_some(s::SAMPLE_DATA));
+    frame.strip(sample::TIME, sample::WIFI, sample.then_some(s::PREVIEW_BUILD));
+}
+
+/// "Kinda 0.1.1", or "Kinda" before the version is set.
+fn firmware_line(version: Option<&str>) -> text::Buf<40> {
+    let mut line = text::Buf::new();
+    // Cut if longer: a crate version is a few characters.
+    match version {
+        Some(v) => line.write_cut(format_args!("{} {v}", s::KINDA)),
+        None => line.write_cut(format_args!("{}", s::KINDA)),
+    }
+    line
+}
+
+/// About's facts, as (label, value) rows. Only what Kinda knows: no battery
+/// (the strip shows it), and none of the design's Wi-Fi address and storage
+/// until Wi-Fi and a card-size reading exist.
+pub(crate) fn about_facts(version: Option<&str>) -> [(&'static str, text::Buf<40>); 2] {
+    let mut device = text::Buf::new();
+    device.write_cut(format_args!("{}", s::DEVICE_NAME));
+    [(s::FIRMWARE, firmware_line(version)), (s::DEVICE, device)]
+}
+
+/// About (`13-settings-about.html`): the firmware version and the device.
+fn about<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Option<&str>) {
+    strip(frame, false);
+    frame.header(s::ABOUT, true);
+    let [(firmware, version), (device, name)] = about_facts(version);
+    frame.facts(&[(firmware, version.as_str()), (device, name.as_str())]);
 }
 
 fn open(screen: Screen) -> Action {
@@ -202,8 +263,9 @@ fn foot_note<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, note: &str)
     }
 }
 
-/// Settings home: one row per group (`13-settings.html`).
-fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+/// Settings home: one row per group (`13-settings.html`). About's summary is
+/// the real version; the others are still placeholders.
+fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Option<&str>) {
     strip(frame, true);
     frame.header(s::SETTINGS, true);
     let groups = [
@@ -214,9 +276,12 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
         (s::WIFI, open(Screen::Stub(Stub::WiFi))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),
         (s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))),
-        (s::ABOUT, open(Screen::Stub(Stub::About))),
+        (s::ABOUT, open(Screen::About)),
     ];
-    let rows = core::array::from_fn::<_, 8, _>(|i| Row::link(groups[i].0, groups[i].1).sub(sample::SETTINGS_SUMMARIES[i]));
+    let firmware = firmware_line(version);
+    let [display, reader, controls, power, wifi, fonts, transfer] = sample::SETTINGS_SUMMARIES;
+    let summaries = [display, reader, controls, power, wifi, fonts, transfer, firmware.as_str()];
+    let rows = core::array::from_fn::<_, 8, _>(|i| Row::link(groups[i].0, groups[i].1).sub(summaries[i]));
     frame.rows(&rows);
 }
 
@@ -231,9 +296,17 @@ fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     ]);
 }
 
-/// A screen a later milestone builds: its title, and when it comes.
+/// A screen still to come: its title, what it will do, and that it's coming.
 fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
-    let (title, icon, body) = match stub {
+    let (title, icon, body) = stub_text(stub);
+    strip(frame, false);
+    frame.header(title, true);
+    frame.empty(icon, s::COMING_SOON, body);
+}
+
+/// A stub's header title, icon and text.
+fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
+    match stub {
         Stub::Stats => (s::READING_STATS, Icon::Stats, s::STUB_STATS),
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
@@ -241,11 +314,36 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
         Stub::Controls => (s::CONTROLS, Icon::Gear, s::STUB_CONTROLS),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
-        Stub::About => (s::ABOUT, Icon::Gear, s::STUB_ABOUT),
         Stub::StatusBarOption => (s::STATUS_BAR, Icon::Statusbar, s::STUB_STATUS_BAR_OPTION),
         Stub::RuledLines => (s::RULED_LINES, Icon::Ruled, s::STUB_RULED_LINES),
-    };
-    strip(frame, false);
-    frame.header(title, true);
-    frame.empty(icon, s::NOT_BUILT, body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{EMPTY_LINES, EMPTY_WIDTH};
+
+    #[test]
+    fn every_stub_text_fits_its_screen() {
+        let all = [
+            Stub::Stats,
+            Stub::FileBrowser,
+            Stub::FileTransfer,
+            Stub::TypographyOption,
+            Stub::Controls,
+            Stub::WiFi,
+            Stub::Fonts,
+            Stub::StatusBarOption,
+            Stub::RuledLines,
+        ];
+        // The empty state's body font (`Frame::empty`).
+        let p = &text::REGULAR_30;
+        for stub in all {
+            let (_, _, body) = stub_text(stub);
+            let lines: alloc::vec::Vec<&str> = p.wrap(body, EMPTY_WIDTH as i32, usize::MAX).collect();
+            assert!(lines.len() <= EMPTY_LINES, "{stub:?}: {lines:?}");
+            assert!(lines.iter().all(|l| p.width(l) <= EMPTY_WIDTH as i32), "{stub:?}: {lines:?}");
+        }
+    }
 }

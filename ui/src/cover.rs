@@ -30,12 +30,12 @@ const DIR: &str = "/.kinda/covers";
 /// The cache is split into this many folders by the hash's first hex digit,
 /// so a lookup or a listing on FAT (no index: a linear scan) reads a 16th.
 const SHARDS: u64 = 16;
-/// The most cache files kept: two library sizes for every book, plus room
-/// for home, details and lock pictures. A library thumbnail is about 3 KB, a
-/// tile 25 KB, a home cover 40 KB, a lock picture 420 KB; usually well under
-/// 200 MB of the card. When a folder is full, a new file replaces the first
-/// one it lists.
-const MAX_CACHE_FILES: usize = 2 * crate::library::MAX_BOOKS + 512;
+/// The most cache files kept: the sizes indexing makes for every book, plus
+/// room for home's big cover, details and lock pictures. A library thumbnail
+/// is about 3 KB, a home row cover 8 KB, a tile 25 KB, a big home cover 40
+/// KB, a lock picture 420 KB; usually well under 200 MB of the card. When a
+/// folder is full, a new file replaces the first one it lists.
+const MAX_CACHE_FILES: usize = crate::library::THUMBS.len() * crate::library::MAX_BOOKS + 512;
 const MAX_SHARD_FILES: usize = MAX_CACHE_FILES.div_ceil(SHARDS as usize);
 
 /// How a picture fills its box.

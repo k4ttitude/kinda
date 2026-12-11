@@ -1,6 +1,6 @@
 //! PLACEHOLDER DATA. Everything here stands in for data later milestones
 //! read from the SD card, the RTC, the battery gauge and the reading stats.
-//! Screens that show it say "Sample data" in the system strip. It matches the
+//! Screens that show it say "Preview build" in the system strip. It matches the
 //! mockups in `design/` (public-domain books, the same numbers).
 
 use embedded_graphics::pixelcolor::Gray4;
@@ -27,12 +27,7 @@ pub const RECENT: [Book<'static>; 4] = [
     book("Frankenstein", "Mary Shelley", 1, 13),
     book("The Count of Monte Cristo", "Alexandre Dumas", 12, 0),
 ];
-/// Books in the library beyond the recent ones ("+210 more").
-pub const MORE_BOOKS: &str = "+210";
 
-pub const CHAPTER: &str = "Chapter 22 of 61";
-pub const PROGRESS_PERCENT: u32 = 38;
-pub const PROGRESS_LINE: &str = "38% · 3 h 12 min left";
 
 pub const TIME: &str = "14:32";
 pub const WIFI: bool = true;
@@ -53,8 +48,8 @@ pub fn minutes_read(week: usize, day: usize) -> Option<u32> {
     Some(choices[(x % choices.len() as u32) as usize])
 }
 
-/// Settings home rows: (label, summary line).
-pub const SETTINGS_SUMMARIES: [&str; 8] = [
+/// Settings home's summary lines, but About's, which is the real version.
+pub const SETTINGS_SUMMARIES: [&str; 7] = [
     "Refresh every 8 pages, darkness 70%",
     "Literata 32 px, justified",
     "Tap zones, keys, HOME hold",
@@ -62,7 +57,6 @@ pub const SETTINGS_SUMMARIES: [&str; 8] = [
     "Connected to home-5G",
     "4 installed",
     "Send books from a browser",
-    "Kinda 0.3.0, battery 82%",
 ];
 
 /// Status bar settings values, as the default config sets them.

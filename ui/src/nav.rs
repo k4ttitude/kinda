@@ -23,13 +23,13 @@ use crate::{
     },
     device::Device,
     light::{self, Light},
-    cover::{self, Fit},
+    cover::{self, CoverError, Fit, Image},
     device::{Display, LockSource, Power},
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
     library::{Library, Sort, View},
-    screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent},
+    screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent, RowState, Shelf},
     storage::{self, Storage, StorageError},
     strings as s,
     view::{Frame, Rows, Touched},
@@ -46,6 +46,8 @@ pub enum Screen {
     /// (`03-files.html`).
     Files,
     Settings,
+    /// The firmware version and the device (`13-settings-about.html`).
+    About,
     ReaderDefaults,
     /// Status bar settings with the exercise 1 preview; two pages.
     StatusBar { page: u8 },
@@ -127,7 +129,7 @@ pub enum Pick {
     Folder,
 }
 
-/// Screens not built in M1. Each shows what's coming and when.
+/// Screens still to come. Each says what it will do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stub {
     Stats,
@@ -138,7 +140,6 @@ pub enum Stub {
     Controls,
     WiFi,
     Fonts,
-    About,
     StatusBarOption,
     RuledLines,
 }
@@ -149,14 +150,14 @@ impl Screen {
         match self {
             Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page } => page,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -164,7 +165,7 @@ impl Screen {
         match self {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -193,7 +194,8 @@ pub enum Action {
     MarkUnread(u16),
     /// Delete confirm: delete the book and its progress.
     DeleteBook(u16),
-    /// Open the recent book at this index (0: the current book).
+    /// Open home's book at this index: 0 the current book, then the
+    /// library row's.
     OpenRecent(u8),
     /// Reader page: open the menu. Menu: close it, back to the page.
     Menu(bool),
@@ -366,8 +368,6 @@ const MAX_DEPTH: usize = 8;
 pub const TOC_ROWS: usize = 10;
 /// Font families per page of the font list (120 px rows).
 pub const FONT_ROWS: usize = 8;
-/// Recent books home shows: the current one and four covers.
-const RECENT_SHOWN: usize = 5;
 
 /// What a frame drew over the reader's page.
 #[derive(Clone, Copy, Debug)]
@@ -413,7 +413,10 @@ pub struct Ui<S: Storage> {
     index_drawn_ms: u64,
     /// What book details show.
     details: Option<Details>,
-    recent: Vec<Recent>,
+    /// What home shows of the books: the current one and the library row.
+    shelf: Shelf,
+    /// The firmware's version for About, from `set_version`.
+    version: Option<&'static str>,
     /// What `Screen::Notice` says, under this title.
     notice: String,
     notice_title: &'static str,
@@ -466,6 +469,36 @@ struct DeviceChanges {
 }
 
 
+/// `path`'s cover at `size` for home: the one `old` holds if it's the same
+/// book at the same size, so a return home reads nothing; else from the
+/// card's cache, decoding it the first time. `None` if the book has none
+/// (home draws a placeholder card).
+fn home_cover(storage: &mut impl Storage, old: &Shelf, path: &str, (w, h): (u16, u16)) -> Option<Rc<Image>> {
+    shown_cover(old, path, (w, h)).or_else(|| cover::load(storage, path, w, h, Fit::Crop).ok().map(Rc::new))
+}
+
+/// `path`'s cover for home's library row, from what home showed or the
+/// card's cache only: never decodes. The flag says it isn't cached yet (as
+/// opposed to the book having none), so the library makes it.
+fn row_cover(storage: &mut impl Storage, old: &Shelf, path: &str) -> (Option<Rc<Image>>, bool) {
+    let (w, h) = screens::COVER_M;
+    if let Some(image) = shown_cover(old, path, (w, h)) {
+        return (Some(image), false);
+    }
+    match cover::cached(storage, path, w, h, Fit::Crop) {
+        Ok(Some(image)) => (Some(Rc::new(image)), false),
+        Ok(None) => (None, true),
+        // No cover, or a card error: the placeholder card, nothing to make.
+        Err(CoverError::NoCover | CoverError::Bad | CoverError::Storage(_)) => (None, false),
+    }
+}
+
+/// The cover home already shows for `path` at this size, if any.
+fn shown_cover(old: &Shelf, path: &str, (w, h): (u16, u16)) -> Option<Rc<Image>> {
+    let size = Size::new(u32::from(w), u32::from(h));
+    old.current.iter().chain(&old.row).find(|r| r.path == path).and_then(|r| r.cover.clone()).filter(|c| c.size() == size)
+}
+
 impl<S: Storage> Ui<S> {
     /// Starts on home, with the whole screen to draw.
     pub fn new(storage: S) -> Self {
@@ -487,7 +520,8 @@ impl<S: Storage> Ui<S> {
             library_page: LibraryPage::default(),
             index_drawn_ms: 0,
             details: None,
-            recent: Vec::new(),
+            shelf: Shelf::default(),
+            version: None,
             notice: String::new(),
             notice_title: s::CANT_OPEN,
             ruled: ruled::Settings::default(),
@@ -515,7 +549,7 @@ impl<S: Storage> Ui<S> {
             ui.darkness_row_drawn = ui.render.antialias;
         }
         ui.load_stats();
-        ui.recent_from(state);
+        ui.recent_from(&state);
         if let Ok(device) = Device::load(&mut ui.storage) {
             ui.device = device;
             ui.device_loaded = true;
@@ -523,35 +557,76 @@ impl<S: Storage> Ui<S> {
         ui
     }
 
-    /// The recent books with their saved progress, for home.
+    /// Home's books, from the saved state: the current book with its
+    /// progress, and the library row. Called on arriving home, not on each
+    /// draw: it reads the card. Lists the card's books the first time.
     fn load_recent(&mut self) {
         let state = progress::load_state(&mut self.storage);
-        self.recent_from(state);
+        self.recent_from(&state);
     }
 
-    fn recent_from(&mut self, state: progress::State) {
-        let old = core::mem::take(&mut self.recent);
-        self.recent = state
-            .recent
+    fn recent_from(&mut self, state: &progress::State) {
+        let old = core::mem::take(&mut self.shelf);
+        // Listed once: the card's books don't change while Kinda runs. A
+        // failed listing (no card) tries again on the next return home.
+        if !matches!(self.library, Some(Ok(_))) {
+            self.library = Some(Library::scan(&mut self.storage, state.recent.clone()));
+        }
+        let library = self.library.as_ref().and_then(|l| l.as_ref().ok());
+        let title_of = |path: &str| match &self.reader {
+            Some(r) if r.book().path == path => r.book().title.clone(),
+            _ => library.and_then(|l| l.find(path).and_then(|i| l.book(i))).map_or_else(|| String::from(storage::stem(path)), |b| b.title.clone()),
+        };
+        let current_path = state.recent.first().cloned();
+        let current = current_path.map(|path| {
+            let progress = progress::load(&mut self.storage, &path).map_or(0.0, |s| s.progress);
+            let title = title_of(&path);
+            let cover = home_cover(&mut self.storage, &old, &path, screens::COVER_L);
+            Recent { path, title, progress, cover }
+        });
+        let row = library.map(|l| l.home_row(&state.recent, current.as_ref().map(|c| c.path.as_str()))).unwrap_or_default();
+        let books: Vec<(usize, String, String)> =
+            row.books.iter().filter_map(|&i| library.and_then(|l| l.book(i)).map(|b| (i, b.path.clone(), b.title.clone()))).collect();
+        let row_state = match &self.library {
+            Some(Err(StorageError::NoCard)) => RowState::NoCard,
+            Some(Err(StorageError::Io | StorageError::NotFound | StorageError::TooBig)) => RowState::CardError,
+            Some(Ok(l)) if l.is_empty() => RowState::NoBooks,
+            Some(Ok(_)) if books.is_empty() => RowState::OnlyCurrent,
+            Some(Ok(_)) | None => RowState::Books,
+        };
+        let mut missing: Vec<usize> = Vec::new();
+        let row_books = books
             .into_iter()
-            .take(RECENT_SHOWN)
-            .enumerate()
-            .map(|(i, path)| {
-                let progress = progress::load(&mut self.storage, &path).map_or(0.0, |s| s.progress);
-                let title = match &self.reader {
-                    Some(r) if r.book().path == path => r.book().title.clone(),
-                    _ => String::from(storage::stem(&path)),
-                };
-                let (w, h) = if i == 0 { screens::COVER_L } else { screens::COVER_M };
-                // The one home showed, if it's the same book at the same
-                // size: no card reads on each return home. A cover that
-                // can't be made shows the placeholder card.
-                let size = Size::new(u32::from(w), u32::from(h));
-                let shown = old.iter().find(|r| r.path == path).and_then(|r| r.cover.clone()).filter(|c| c.size() == size);
-                let cover = shown.or_else(|| cover::load(&mut self.storage, &path, w, h, Fit::Crop).ok().map(Rc::new));
-                Recent { path, title, progress, cover }
+            .map(|(i, path, title)| {
+                let (cover, miss) = row_cover(&mut self.storage, &old, &path);
+                if miss {
+                    missing.push(i);
+                }
+                Recent { path, title, progress: 0.0, cover }
             })
             .collect();
+        // Made the next time the library indexes, never here: a decode can
+        // take most of a second, and home shows placeholder cards till then.
+        if let Some(Ok(library)) = &mut self.library {
+            for i in missing {
+                library.requeue(i);
+            }
+        }
+        self.shelf = Shelf { current, row: row_books, more: row.more, state: row_state };
+    }
+
+    /// Home's book `i`: 0 the current book, then the library row's.
+    fn shelf_book(&self, i: u8) -> Option<&Recent> {
+        match usize::from(i).checked_sub(1) {
+            None => self.shelf.current.as_ref(),
+            Some(i) => self.shelf.row.get(i),
+        }
+    }
+
+    /// The firmware's version, for About. The firmware passes its crate's
+    /// version, the sim its own.
+    pub fn set_version(&mut self, version: &'static str) {
+        self.version = Some(version);
     }
 
     /// Saves what changed: the reading position, every few page turns while
@@ -716,7 +791,7 @@ impl<S: Storage> Ui<S> {
         let power = self.device.power;
         let (w, h) = (SCREEN_W, SCREEN_H);
         if power.lock == LockSource::Book {
-            let book = self.reader.as_ref().map(|r| r.book().path.clone()).or_else(|| self.recent.first().map(|r| r.path.clone()));
+            let book = self.reader.as_ref().map(|r| r.book().path.clone()).or_else(|| self.shelf.current.as_ref().map(|r| r.path.clone()));
             if let Some(book) = book {
                 let saved = progress::load(&mut self.storage, &book);
                 let progress = saved.as_ref().map_or(0.0, |s| s.progress);
@@ -946,7 +1021,8 @@ impl<S: Storage> Ui<S> {
             library_page: &self.library_page,
             details: self.details.as_ref(),
             now: self.now,
-            recent: &self.recent,
+            shelf: &self.shelf,
+            version: self.version,
             notice: &self.notice,
             notice_title: self.notice_title,
             ruled: &self.ruled,
@@ -1062,7 +1138,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1116,7 +1192,7 @@ impl<S: Storage> Ui<S> {
             Action::MarkFinished(i) => self.mark_book(i, true),
             Action::MarkUnread(i) => self.mark_book(i, false),
             Action::DeleteBook(i) => self.delete_book(i),
-            Action::OpenRecent(i) => match self.recent.get(usize::from(i)).map(|r| r.path.clone()) {
+            Action::OpenRecent(i) => match self.shelf_book(i).map(|r| r.path.clone()) {
                 Some(path) => self.open_book(&path),
                 None => self.open(Screen::Library { page: 0 }),
             },
@@ -1344,7 +1420,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1362,7 +1438,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let screen = match screen {
             Screen::Typography { .. } | Screen::Step(_) => {
@@ -1377,7 +1453,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1446,7 +1522,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1522,7 +1598,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -1712,14 +1788,180 @@ mod tests {
         assert_eq!(ui.screen(), Screen::Home);
         tap(&mut ui, 640, 1165); // "..."
         assert_eq!(ui.screen(), Screen::Files);
-        tap(&mut ui, 640, 1165); // no home row on Files: nothing there
+        tap(&mut ui, 40, 1165); // no Settings on Files: nothing there
         assert_eq!(ui.screen(), Screen::Files);
+        tap(&mut ui, 640, 1165); // the "<" where "..." was
+        assert_eq!(ui.screen(), Screen::Home);
+        tap(&mut ui, 640, 1165);
         tap(&mut ui, 300, 2 + 48 + 96 + 60); // File browser
         assert_eq!(ui.screen(), Screen::Stub(Stub::FileBrowser));
         tap(&mut ui, 40, 90);
         assert_eq!(ui.screen(), Screen::Files);
         tap(&mut ui, 40, 90); // the header's back button
         assert_eq!(ui.screen(), Screen::Home);
+    }
+
+    /// A card of `n` text books, `/b00.txt` up.
+    fn books(n: usize) -> Ui {
+        let mut storage = MemStorage::default();
+        for i in 0..n {
+            storage.files.insert(alloc::format!("/b{i:02}.txt"), b"Chapter 1\n\nWords.".to_vec());
+        }
+        Ui::new(storage)
+    }
+
+    /// Where on home a tap does `action`, if anywhere.
+    fn home_point(ui: &Ui, action: Action) -> Option<Point> {
+        point_of(ui, Screen::Home, action)
+    }
+
+    /// Where on `screen` a tap does `action`, if anywhere: a point inside
+    /// each 24 px cell, so a 104 px cover can't hide between them.
+    fn point_of(ui: &Ui, screen: Screen, action: Action) -> Option<Point> {
+        (0..crate::SCREEN_SIZE.height as i32).step_by(24).flat_map(|y| (0..crate::SCREEN_SIZE.width as i32).step_by(24).map(move |x| Point::new(x + 12, y + 12))).find(|&p| {
+            let mut frame = Frame::hit_test(p);
+            screens::build(screen, &ui.ctx(), &mut frame);
+            frame.hit() == Some(action)
+        })
+    }
+
+    fn row_paths(ui: &Ui) -> Vec<&str> {
+        ui.shelf.row.iter().map(|r| r.path.as_str()).collect()
+    }
+
+    #[test]
+    fn home_fills_its_library_row_from_the_card() {
+        // (books on the card, books in the row, the tile's count)
+        for (n, shown, more) in [(0, 0, 0), (1, 1, 0), (5, 5, 0), (6, 4, 2), (40, 4, 36)] {
+            let ui = books(n);
+            let state = if n == 0 { RowState::NoBooks } else { RowState::Books };
+            assert_eq!((ui.shelf.row.len(), ui.shelf.more, ui.shelf.state), (shown, more, state), "{n} books");
+            assert!(ui.shelf.current.is_none());
+            // The fifth slot: the tile when there's a count (it opens the
+            // library), else the fifth book, else nothing.
+            let Some(first) = home_point(&ui, Action::OpenRecent(1)) else { continue };
+            let mut frame = Frame::hit_test(Point::new(crate::view::LEFT + 4 * 128 + 52, first.y));
+            screens::build(Screen::Home, &ui.ctx(), &mut frame);
+            let fifth = if more > 0 { Some(Action::Open(Screen::Library { page: 0 })) } else { (shown == 5).then_some(Action::OpenRecent(5)) };
+            assert_eq!(frame.hit(), fifth, "{n} books");
+        }
+    }
+
+    #[test]
+    fn the_row_says_why_it_has_no_books() {
+        let mut ui = books(1);
+        ui.open_book("/b00.txt");
+        ui.home();
+        assert_eq!((ui.shelf.row.len(), ui.shelf.state), (0, RowState::OnlyCurrent));
+        let ui = super::Ui::new(NoCard);
+        assert_eq!((ui.shelf.row.len(), ui.shelf.state), (0, RowState::NoCard));
+        // The note opens the library, which says more. With no book read,
+        // the row sits under the 560 px "Pick a book" area and the heading.
+        let mut frame = Frame::hit_test(Point::new(300, 2 + 48 + 560 + 64 + 78));
+        screens::build(Screen::Home, &ui.ctx(), &mut frame);
+        assert_eq!(frame.hit(), Some(Action::Open(Screen::Library { page: 0 })));
+    }
+
+    /// A card slot with no card in it.
+    struct NoCard;
+
+    impl Storage for NoCard {
+        fn books(&mut self) -> Result<Vec<String>, StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn remove(&mut self, _: &str) -> Result<(), StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn size(&mut self, _: &str) -> Result<u64, StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn read_at(&mut self, _: &str, _: u64, _: &mut [u8]) -> Result<usize, StorageError> {
+            Err(StorageError::NoCard)
+        }
+        fn write(&mut self, _: &str, _: &[u8]) -> Result<(), StorageError> {
+            Err(StorageError::NoCard)
+        }
+    }
+
+    #[test]
+    fn home_never_decodes_a_row_cover_and_the_library_makes_it() {
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED)]));
+        // Not indexed yet: a placeholder card, not a decode on the way home.
+        assert_eq!(ui.shelf.row.len(), 1);
+        assert!(ui.shelf.row[0].cover.is_none());
+        assert!(!ui.storage.files.keys().any(|k| k.starts_with("/.kinda/covers")), "nothing decoded");
+        // The library indexes it, row size included; home then reads it.
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        let mut ms = 0;
+        while ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        ui.home();
+        assert!(ui.shelf.row[0].cover.is_some());
+        // After reading another book, the row still reads covers from the cache.
+        let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED), ("/b.epub", PNG_BOOK), ("/c.epub", COVERED)]));
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        let mut ms = 0;
+        while ui.deadline().is_some_and(|d| d <= ms) {
+            ui.tick(ms);
+            ui.work();
+            ms += 20;
+        }
+        ui.open_book("/c.epub");
+        ui.home();
+        assert_eq!(ui.shelf.row.iter().map(|r| (r.path.as_str(), r.cover.is_some())).collect::<Vec<_>>(), [("/a.epub", true), ("/b.epub", true)]);
+    }
+
+    #[test]
+    fn every_cover_in_the_library_row_opens_its_book() {
+        let mut ui = books(7);
+        ui.open_book("/b03.txt");
+        ui.home();
+        assert_eq!(ui.shelf.current.as_ref().map(|r| r.path.as_str()), Some("/b03.txt"));
+        // The current book stays out of the row; the tile counts what's left.
+        assert_eq!((row_paths(&ui), ui.shelf.more), (alloc::vec!["/b00.txt", "/b01.txt", "/b02.txt", "/b04.txt"], 2));
+        let paths: Vec<String> = ui.shelf.row.iter().map(|r| r.path.clone()).collect();
+        for (i, path) in paths.iter().enumerate() {
+            let at = home_point(&ui, Action::OpenRecent(i as u8 + 1)).expect("each cover is tappable");
+            ui.handle(Event::Tap(at));
+            assert_eq!((ui.screen(), ui.reader().map(|r| r.book().path.as_str())), (Screen::Reader, Some(path.as_str())));
+            ui.home();
+        }
+        // Opened most recently first: the last one is now the current book.
+        assert_eq!(ui.shelf.current.as_ref().map(|r| r.path.as_str()), Some("/b04.txt"));
+        assert_eq!(row_paths(&ui), ["/b02.txt", "/b01.txt", "/b00.txt", "/b03.txt"]);
+    }
+
+    #[test]
+    fn about_shows_the_version_it_is_given_and_no_battery() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        let row = point_of(&ui, Screen::Settings, Action::Open(Screen::About)).expect("Settings has an About row");
+        ui.handle(Event::Tap(row));
+        assert_eq!(ui.screen(), Screen::About);
+        let draw = |version: &'static str, percent: u8| {
+            let mut ui = new();
+            ui.set_version(version);
+            ui.set_battery(battery(percent, false));
+            ui.act(Action::Open(Screen::About));
+            full_frame(&ui).0
+        };
+        let rows_below_strip = 48 * crate::SCREEN_SIZE.width as usize;
+        let (a, b) = (draw("0.1.1", 82), draw("0.1.1", 15));
+        // Only the system strip shows the battery.
+        assert_ne!(a, b);
+        assert_eq!(a.get(rows_below_strip..), b.get(rows_below_strip..), "About's own rows show no battery");
+        assert_ne!(a, draw("9.9.9", 82), "the version shows");
+        let facts = screens::about_facts(Some("0.1.1"));
+        assert_eq!(facts.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>(), [(s::FIRMWARE, "Kinda 0.1.1"), (s::DEVICE, s::DEVICE_NAME)]);
     }
 
     #[test]
@@ -2497,7 +2739,8 @@ mod tests {
             Screen::Settings,
             Screen::ReaderDefaults,
             Screen::StatusBar { page: 1 },
-            Screen::Stub(Stub::About),
+            Screen::About,
+            Screen::Stub(Stub::WiFi),
             Screen::Typography { page: 1 },
             Screen::Fonts { page: 0 },
             Screen::Step(Stepped::Size),

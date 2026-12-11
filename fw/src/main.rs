@@ -187,6 +187,8 @@ async fn main(_spawner: Spawner) {
     let started = Instant::now();
     let mut ui = Ui::new(storage);
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
+    // About shows the firmware crate's version: the one release tags carry.
+    ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(first_reading.ok().map(battery_of));
     if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
         // Too low to boot: save nothing new, sleep before the panel draws.

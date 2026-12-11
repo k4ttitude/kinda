@@ -34,14 +34,29 @@ const MAX_INDEX_BYTES: u64 = (MAX_BOOKS * 1024) as u64;
 /// Index steps between saves of what's read so far, so leaving the library
 /// or powering off mid-index keeps most of the work.
 const SAVE_EVERY_STEPS: u32 = 16;
-/// The library's cover sizes, made for every book while indexing (one
-/// decode for both), so turning a page only reads small cached files: a
-/// list row's thumbnail, and a grid tile.
+/// The cover sizes made for every book while indexing (one decode for all),
+/// so turning a library page or going home only reads small cached files:
+/// a list row's thumbnail, a grid tile, and home's library row.
 pub const THUMB: (u16, u16) = (64, 96);
 pub const TILE: (u16, u16) = (184, 276);
-const THUMBS: [(u16, u16, Fit); 2] = [(THUMB.0, THUMB.1, Fit::Crop), (TILE.0, TILE.1, Fit::Crop)];
+/// Home's library row covers (`screens::COVER_M`).
+pub const ROW_COVER: (u16, u16) = (104, 156);
+pub const THUMBS: [(u16, u16, Fit); 3] = [(THUMB.0, THUMB.1, Fit::Crop), (TILE.0, TILE.1, Fit::Crop), (ROW_COVER.0, ROW_COVER.1, Fit::Crop)];
 /// The most folders the folder filter lists.
 pub const MAX_FOLDERS: usize = 12;
+/// Covers in home's library row: books only, or one fewer and the "+N
+/// more" tile (`03-home.html`).
+pub const ROW_SLOTS: usize = 5;
+
+/// What home's library row shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeRow {
+    /// Indexes into the library (for `Library::book`), in row order. At most
+    /// `ROW_SLOTS`.
+    pub books: Vec<usize>,
+    /// The books shown nowhere on home, for the "+N more" tile; 0: no tile.
+    pub more: usize,
+}
 
 /// One book.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,25 +275,45 @@ impl Library {
 
     /// Sorts and filters again, after a change of sort, folder or books.
     fn resort(&mut self) {
-        let recent = &self.recent;
         let folder = self.folder.and_then(|i| self.folders.get(i)).map(String::as_str);
         let mut shown: Vec<usize> = (0..self.books.len()).filter(|&i| folder.is_none_or(|f| self.books.get(i).is_some_and(|b| b.folder() == f))).collect();
-        let books = &self.books;
-        let rank = |i: usize| books.get(i).and_then(|b| recent.iter().position(|r| *r == b.path)).unwrap_or(usize::MAX);
-        let by_title = |a: &Book, b: &Book| cmp_text(&a.title, &b.title).then_with(|| a.path.cmp(&b.path));
-        // No author goes last (false sorts before true), not first.
-        let by_author = |a: &Book, b: &Book| {
-            a.author.is_empty().cmp(&b.author.is_empty()).then_with(|| cmp_text(&a.author, &b.author)).then_with(|| by_title(a, b))
-        };
-        shown.sort_by(|&a, &b| {
-            let (Some(x), Some(y)) = (books.get(a), books.get(b)) else { return Ordering::Equal };
-            match self.sort {
-                Sort::Recent => rank(a).cmp(&rank(b)).then_with(|| by_title(x, y)),
-                Sort::Title => by_title(x, y),
-                Sort::Author => by_author(x, y),
-            }
-        });
+        shown.sort_by(|&a, &b| self.cmp_books(&self.recent, self.sort, a, b));
         self.shown = shown;
+    }
+
+    /// How books `a` and `b` (indexes into `books`) compare under `sort`,
+    /// with `recent` the paths opened most recently first.
+    fn cmp_books(&self, recent: &[String], sort: Sort, a: usize, b: usize) -> Ordering {
+        let (Some(x), Some(y)) = (self.books.get(a), self.books.get(b)) else { return Ordering::Equal };
+        let rank = |book: &Book| recent.iter().position(|r| *r == book.path).unwrap_or(usize::MAX);
+        match sort {
+            Sort::Recent => rank(x).cmp(&rank(y)).then_with(|| by_title(x, y)),
+            Sort::Title => by_title(x, y),
+            Sort::Author => by_author(x, y),
+        }
+    }
+
+    /// What home's library row shows, besides `current` (the book under
+    /// Continue reading): the books in `recent` (paths, most recent first),
+    /// then the rest by title, as the library sorts them by default. All of
+    /// them when they fit the row's `ROW_SLOTS`; else one slot fewer, and
+    /// the tile counts the books left. Takes O(books × slots), with no list
+    /// of every book, and leaves the library's own order alone: it's sorted
+    /// again only when the library screen opens.
+    #[must_use]
+    pub fn home_row(&self, recent: &[String], current: Option<&str>) -> HomeRow {
+        let skip = current.and_then(|path| self.find(path));
+        let candidates = self.books.len() - usize::from(skip.is_some());
+        let take = if candidates > ROW_SLOTS { ROW_SLOTS - 1 } else { candidates };
+        let mut books: Vec<usize> = Vec::with_capacity(take + 1);
+        for i in (0..self.books.len()).filter(|&i| Some(i) != skip) {
+            let at = books.partition_point(|&b| self.cmp_books(recent, Sort::Recent, b, i) != Ordering::Greater);
+            if at < take {
+                books.insert(at, i);
+                books.truncate(take);
+            }
+        }
+        HomeRow { more: candidates - books.len(), books }
     }
 
     /// The books the screen lists, in order: indexes for `book`.
@@ -385,6 +420,17 @@ fn folders(books: &[Book]) -> Vec<String> {
 fn cut(s: &str) -> String {
     let end = s.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| end <= MAX_TEXT).last().unwrap_or(0);
     String::from(s.get(..end).unwrap_or(""))
+}
+
+/// By title, then path, so books with the same title keep one order.
+fn by_title(a: &Book, b: &Book) -> Ordering {
+    cmp_text(&a.title, &b.title).then_with(|| a.path.cmp(&b.path))
+}
+
+/// By author, then title. No author goes last (false sorts before true), not
+/// first.
+fn by_author(a: &Book, b: &Book) -> Ordering {
+    a.author.is_empty().cmp(&b.author.is_empty()).then_with(|| cmp_text(&a.author, &b.author)).then_with(|| by_title(a, b))
 }
 
 /// Compares two titles or names as a reader would: letter case ignored.

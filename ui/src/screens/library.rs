@@ -350,14 +350,7 @@ pub fn details<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, details: 
     }
     let folder = if d.folder.is_empty() { s::SD_CARD } else { d.folder.as_str() };
     let facts = [(s::LAST_READ, last.as_ref().map_or(s::NEVER_READ, |b| b.as_str())), (s::FORMAT, format.as_str()), (s::FOLDER, folder)];
-    let kv = frame.take(16 + 3 * 64);
-    for (i, (key, value)) in facts.iter().enumerate() {
-        // Fits: three rows.
-        let y = kv.top_left.y + 16 + i as i32 * 64;
-        let half = CONTENT_WIDTH / 2;
-        frame.text(&text::BOLD_26, key, Point::new(LEFT, y + (64 - small.line_height()) / 2), half, Align::Left, INK);
-        frame.text(small, value, Point::new(LEFT + half as i32, y + (64 - small.line_height()) / 2), half, Align::Right, INK);
-    }
+    frame.facts(&facts);
 
     // The buttons sit at the bottom: open, mark finished or unread, delete.
     let book = d.book;
@@ -375,7 +368,7 @@ pub fn details<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, details: 
 }
 
 /// A button: filled black if `primary`, else text only (design rule).
-fn button<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, label: &str, icon: Option<Icon>, primary: bool, action: Action) {
+pub(super) fn button<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, label: &str, icon: Option<Icon>, primary: bool, action: Action) {
     let ink = if primary { PAPER } else { INK };
     if primary {
         frame.paint(|t| gfx::fill_rounded(t, area, RADIUS, INK));
