@@ -85,6 +85,13 @@ impl Gray {
         self.pixels.fill(WHITE);
     }
 
+    /// The image bytes in panel order (two pixels a byte, gate row after
+    /// gate row), for host tools that save or compare images.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.pixels
+    }
+
     fn rows(&self) -> &[[u8; GRAY_ROW_BYTES]] {
         self.pixels.as_chunks::<GRAY_ROW_BYTES>().0
     }
@@ -350,6 +357,21 @@ pub fn driven_phases(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usi
 pub struct Active {
     drive: Vec<[u32; MASK_WORDS]>,
     white: Vec<[u32; MASK_WORDS]>,
+}
+
+impl Active {
+    /// The chunks `phase_row` computes from the images, over all its rows.
+    /// Each costs about the same, so a phase's rebuild time follows this.
+    #[must_use]
+    pub fn driven_chunks(&self) -> u32 {
+        self.drive.iter().flatten().map(|w| w.count_ones()).sum()
+    }
+
+    /// The chunks `phase_row` fills with the fixed white word.
+    #[must_use]
+    pub fn white_chunks(&self) -> u32 {
+        self.white.iter().flatten().map(|w| w.count_ones()).sum()
+    }
 }
 
 /// Which pixels an update leaves alone, so it needn't compute them.

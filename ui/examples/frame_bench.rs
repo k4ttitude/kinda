@@ -1,0 +1,184 @@
+//! The panel's per-phase frame build for real page turns, on the PC: book
+//! pages drawn through `Reader` into the panel's `Gray`, then the rows
+//! `Epd::scan_rewriting` rebuilds for each phase of the trimmed GC16.
+//!
+//! ```text
+//! cargo run -p kinda-ui --release --example frame_bench -- BOOK.epub [--toc I] [--size PX] [--line-height PCT] [--margins T B L R] [--pages N] [--aa on|off] [--dump DIR]
+//! ```
+//!
+//! On the device `image::phase_period` sets a phase's length from the first
+//! frame's build: once that build runs past the 13.3 ms scan floor, as at
+//! 15 to 18 ms, a slower build is a longer phase. The build costs about the
+//! same per driven chunk on every page, so the number to watch is the driven
+//! chunks a turn has. "phase mean" is the cost of one rebuild, over every
+//! phase of the table (the device skips a rebuild when a phase repeats).
+//! Times are the fastest of 20 warm runs: good for comparing commits and
+//! pages, not as device times, where the first frame reads cold PSRAM. `--dump` writes each
+//! page's `Gray` bytes, so another commit's frame code can time the same
+//! pages.
+
+use std::{error::Error, rc::Rc, time::Instant};
+
+use kinda_panel::{
+    FrameRow, GATE_ROWS, ROW_WORDS,
+    image::{CHUNKS, Gray, PairTable, Skip},
+    waveform,
+};
+use kinda_ui::{
+    fonts::Family,
+    reader::{
+        Reader,
+        engine::{FontEngine, Render},
+        layout::{Margins, Settings},
+    },
+    storage::{Storage, StorageError},
+};
+
+/// Files in memory, so the disk isn't measured.
+struct Mem(std::collections::BTreeMap<String, Vec<u8>>);
+
+impl Storage for Mem {
+    fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        Ok(Vec::new())
+    }
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        Ok(Vec::new())
+    }
+    fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+        Ok(Vec::new())
+    }
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        self.0.remove(path);
+        Ok(())
+    }
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        self.0.get(path).map(|f| f.len() as u64).ok_or(StorageError::NotFound)
+    }
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        let file = self.0.get(path).ok_or(StorageError::NotFound)?;
+        let rest = usize::try_from(offset).ok().and_then(|o| file.get(o..)).unwrap_or(&[]);
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        self.0.insert(String::from(path), data.to_vec());
+        Ok(())
+    }
+}
+
+/// Repeats of each turn's build, for a steady time.
+const REPEATS: u32 = 20;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args().skip(1);
+    let book = args.next().ok_or("give an EPUB or TXT path")?;
+    let (mut toc, mut size, mut pages, mut antialias, mut dump) = (None, 32, 14, true, None);
+    let mut settings = Settings::default();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--toc" => toc = Some(value()?.parse()?),
+            "--size" => size = value()?.parse()?,
+            "--line-height" => settings.line_height = value()?.parse()?,
+            "--margins" => {
+                let (top, bottom, left, right) = (value()?.parse()?, value()?.parse()?, value()?.parse()?, value()?.parse()?);
+                settings.margins = Margins { top, bottom, left, right };
+            }
+            "--pages" => pages = value()?.parse()?,
+            "--aa" => {
+                antialias = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--aa takes on or off, not {other:?}").into()),
+                }
+            }
+            "--dump" => dump = Some(value()?),
+            other => return Err(format!("unknown argument {other:?}").into()),
+        }
+    }
+    let ext = book.rsplit_once('.').map_or("epub", |(_, e)| e);
+    let path = format!("/book.{ext}");
+    let mut storage = Mem([(path.clone(), std::fs::read(&book)?)].into_iter().collect());
+    // The device's defaults: built-in font, `Settings` and `Render` as shipped.
+    let settings = Settings { size, ..settings };
+    let engine = FontEngine::load(&mut storage, &Family::builtin()).map_err(|e| format!("{e:?}"))?;
+    engine.set_render(Render { antialias, ..Render::default() });
+    let mut reader = Reader::open(&mut storage, &path, settings, Rc::new(engine)).map_err(|e| format!("{e:?}"))?;
+    if let Some(i) = toc {
+        reader.go_to_toc(&mut storage, i).map_err(|e| format!("{e:?}"))?;
+    }
+    let mut images = Vec::new();
+    for _ in 0..pages {
+        let mut gray = Gray::new();
+        let Ok(()) = reader.draw(&mut gray);
+        images.push(gray);
+        if !reader.turn(&mut storage, true).map_err(|e| format!("{e:?}"))? {
+            break;
+        }
+    }
+    if let Some(dir) = &dump {
+        std::fs::create_dir_all(dir)?;
+        for (i, g) in images.iter().enumerate() {
+            std::fs::write(format!("{dir}/page{i:02}.gray"), g.as_bytes())?;
+        }
+    }
+    let mut pairs = pair_table();
+    let mut frame = vec![[0u32; ROW_WORDS]; GATE_ROWS];
+    println!("turn  driven  white   first frame  rebuild mean ns/driven");
+    let (mut sum_driven, mut sum_phase, mut turns) = (0usize, 0.0, 0u32);
+    for (i, w) in images.windows(2).enumerate() {
+        let [old, new] = w else { continue };
+        let active = old.active(new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
+        let (driven, white) = (active.driven_chunks() as usize, active.white_chunks());
+        let first_us = time_us(|| build(old, new, &mut pairs, &active, &mut frame, &waveform::GC16_FAST[0]));
+        let phases_us = time_us(|| {
+            for phase in &waveform::GC16_FAST {
+                build(old, new, &mut pairs, &active, &mut frame, phase);
+            }
+        }) / waveform::GC16_FAST.len() as f64;
+        println!(
+            "{i:>4}  {driven:>6}  {white:>5}   {first_us:>8.1} us  {phases_us:>8.1} us  {:>8.2}",
+            phases_us * 1e3 / driven.max(1) as f64
+        );
+        sum_driven += driven;
+        sum_phase += phases_us;
+        turns += 1;
+    }
+    let turns_f = f64::from(turns.max(1));
+    println!(
+        "mean of {turns} turns: {:.0} driven chunks of {} ({:.1}%), {:.1} us a phase",
+        sum_driven as f64 / turns_f,
+        GATE_ROWS * CHUNKS,
+        sum_driven as f64 / turns_f * 100.0 / (GATE_ROWS * CHUNKS) as f64,
+        sum_phase / turns_f
+    );
+    Ok(())
+}
+
+/// One phase's rows, as `scan_rewriting` rebuilds them: the table, then
+/// every gate row.
+fn build(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &kinda_panel::image::Active, frame: &mut [FrameRow], phase: &waveform::Phase) {
+    pairs.build(phase, Skip::Nothing);
+    for (row, words) in frame.iter_mut().enumerate() {
+        old.phase_row(new, pairs, active, 0, row, words);
+    }
+    std::hint::black_box(&frame);
+}
+
+/// The 64 KB lookup table, on the heap as the device keeps it off the stack.
+#[expect(clippy::large_stack_arrays, reason = "a host tool on an 8 MB main stack: the table passes through it once")]
+fn pair_table() -> Box<PairTable> {
+    Box::new(PairTable([0; 65536]))
+}
+
+/// The fastest of `REPEATS` runs of `f`, in µs.
+fn time_us(mut f: impl FnMut()) -> f64 {
+    (0..REPEATS)
+        .map(|_| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1e6
+        })
+        .fold(f64::INFINITY, f64::min)
+}

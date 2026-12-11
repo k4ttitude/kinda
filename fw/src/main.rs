@@ -533,6 +533,7 @@ impl Screen {
         };
         let shown = powered.is_ok();
         let mut period = Duration::from_ticks(0);
+        let mut times = BuildTimes::default();
         match powered {
             Ok(_) => {
                 panel.output_on();
@@ -546,26 +547,35 @@ impl Screen {
                 // follows from how the rewrite behind a scan will go.
                 let built = Instant::now();
                 pairs.build(first_frame, skip);
+                times.first_table = built.elapsed();
                 let mut row_done = Vec::with_capacity(rows.len());
                 for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
                     old.phase_row(new, pairs, &active, rows.start, row, words);
                     row_done.push(built.elapsed().as_micros() as u32);
                 }
+                times.first = built.elapsed();
                 let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
                 period = Duration::from_micros(u64::from(period_us));
                 let mut start = Instant::now();
                 let mut late = Duration::from_ticks(0);
                 for (i, phase) in waveform.iter().enumerate() {
                     wait_until(start).await;
+                    // From the phase's planned start: a late start eats the slack too.
+                    let planned = start;
                     late = late.max(Instant::now() - start);
                     start += period;
                     match waveform.get(i + 1) {
-                        Some(next) if next != phase => panel.scan_rewriting(rows.clone(), |row, words| {
-                            if row == rows.start {
-                                pairs.build(next, skip);
-                            }
-                            old.phase_row(new, pairs, &active, rows.start, row, words);
-                        }),
+                        Some(next) if next != phase => {
+                            panel.scan_rewriting(rows.clone(), |row, words| {
+                                if row == rows.start {
+                                    let t = Instant::now();
+                                    pairs.build(next, skip);
+                                    times.table_max = times.table_max.max(t.elapsed());
+                                }
+                                old.phase_row(new, pairs, &active, rows.start, row, words);
+                            });
+                            times.rewritten_max = times.rewritten_max.max(planned.elapsed());
+                        }
                         _ => panel.scan(),
                     }
                 }
@@ -578,6 +588,9 @@ impl Screen {
                     log::warn!("a phase started {} us late", late.as_micros());
                 }
                 panel.output_off();
+                // Counted after the phases: inside the first frame it would
+                // lengthen the period it explains (16 KB of PSRAM masks).
+                (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
                 // Back to all no-ops, so the next update writes only its own rows.
                 panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
                 self.shown.copy_rows(&self.next, rows.clone());
@@ -590,14 +603,45 @@ impl Screen {
         if let Err(e) = tps::power_off(bus, expander).await {
             log::error!("tps: power off failed: {e:?}");
         }
+        // One line per update: the old text first, so greps for it still match.
+        // The build fields are zero when the panel didn't power on.
+        let BuildTimes { driven, white, first_table, first, table_max, rewritten_max } = times;
         log::info!(
-            "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us)",
+            "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us); \
+             frames: {driven} driven and {white} white chunks, first frame {} us (table {} us), \
+             later tables up to {} us, rows rewritten up to {} us after the planned phase start",
             started.elapsed().as_millis(),
             waveform.len(),
-            period.as_micros()
+            period.as_micros(),
+            first.as_micros(),
+            first_table.as_micros(),
+            table_max.as_micros(),
+            rewritten_max.as_micros()
         );
         shown
     }
+}
+
+/// Where one update's frame building goes, for its update log line: the
+/// phase period follows the first frame's build, and a later phase can't
+/// start before its rows are rewritten. Timed per phase, never per row: an
+/// `Instant::now` per row would slow the rewrite it measures.
+#[derive(Default)]
+struct BuildTimes {
+    /// Chunks `phase_row` computes from the images, and chunks it fills
+    /// with the fixed white word (`image::Active`).
+    driven: u32,
+    white: u32,
+    /// The first frame's `PairTable::build`, and the whole first frame
+    /// (that table and every row).
+    first_table: Duration,
+    first: Duration,
+    /// The slowest `PairTable::build` of a later phase.
+    table_max: Duration,
+    /// The latest a phase's rewrite ended, from the phase's planned start:
+    /// the scan (about 11.6 ms) or the rows behind it, whichever ends last.
+    /// Above the period, the next phase started late.
+    rewritten_max: Duration,
 }
 
 /// Reads every input into the UI's terms. A part whose read fails keeps its

@@ -168,6 +168,28 @@ fn the_tables_have_the_shapes_the_driver_expects() {
 }
 
 #[test]
+fn active_counts_the_chunks_a_phase_builds() {
+    let white = Gray::new();
+    let all = || (0..GATE_ROWS, 0..CHUNKS);
+    let (rows, chunks) = all();
+    let none = white.active(&white, rows, chunks, Skip::Nothing);
+    assert_eq!((none.driven_chunks(), none.white_chunks()), (0, (GATE_ROWS * CHUNKS) as u32));
+    // Portrait 8..17 by 8..17: 9 gate rows, pixels 8..17 of each, so chunks 0 and 1.
+    let mut square = Gray::new();
+    square.fill_solid(&Rectangle::new(Point::new(8, 8), Size::new(9, 9)), Gray4::BLACK).unwrap();
+    let (rows, chunks) = all();
+    let one = white.active(&square, rows, chunks, Skip::Nothing);
+    assert_eq!((one.driven_chunks(), one.white_chunks()), (18, (GATE_ROWS * CHUNKS - 18) as u32));
+    // After a clear, white paper isn't written at all.
+    let (rows, chunks) = all();
+    let cleared = white.active(&square, rows, chunks, Skip::White);
+    assert_eq!((cleared.driven_chunks(), cleared.white_chunks()), (18, 0));
+    // Only the region's rows and chunks count.
+    let tap = white.active(&square, 0..GATE_ROWS, 1..CHUNKS, Skip::Nothing);
+    assert_eq!(tap.driven_chunks(), 9);
+}
+
+#[test]
 fn changes_and_grays() {
     let (white, mut black, mut gray) = (Gray::new(), Gray::new(), Gray::new());
     let square = Rectangle::new(Point::new(5, 5), Size::new(9, 9));

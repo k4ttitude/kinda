@@ -289,6 +289,7 @@ dependencies = [
  "fontdue",
  "hashbrown",
  "hypher",
+ "kinda-panel",
  "libm",
  "linked_list_allocator",
  "miniz_oxide 0.8.9",
