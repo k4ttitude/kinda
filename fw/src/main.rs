@@ -7,6 +7,7 @@ extern crate alloc;
 
 mod board;
 mod disk;
+mod core1;
 mod epd;
 mod gauge;
 mod light;
@@ -33,8 +34,10 @@ use esp_hal::{
 use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
 use epd::Epd;
+use core1::{Poll, Timed};
 use kinda_panel::{
     image::{self, Gray, PairTable, Skip},
+    schedule::{self, Timing},
     waveform,
 };
 use embassy_futures::{
@@ -87,6 +90,8 @@ async fn main(_spawner: Spawner) {
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
+    // Core 1 helps build panel frames, and sleeps between updates.
+    let helper = core1::start(peripherals.CPU_CTRL);
 
     // The heap is the 16 MB PSRAM; it holds the screen images.
     esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
@@ -184,7 +189,7 @@ async fn main(_spawner: Spawner) {
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
     // Each `Gray` is 415,872 bytes on the heap, the PSRAM: three of them.
-    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take() };
+    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take(), helper };
     let started = Instant::now();
     let mut ui = Ui::new(storage);
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
@@ -452,13 +457,17 @@ fn custom_halt() -> ! {
 
 /// One gate row on the bus, in µs: 338 clocks at 20 MHz.
 const ROW_US: f32 = 16.9;
-/// A scan from its start to the next one's: the frame (686 rows) and the
-/// start and CKV overhead.
-const SCAN_US: u32 = 11_800;
-/// Time each phase leaves the input poller: an I²C read of the keys and one
-/// of touch, at most 0.23 ms each (measured). The gauge and the charger wait
-/// for the update to end (see `Updating`).
+/// The panel's timing for `schedule::phase_period`: SPV and CKV start 32 µs
+/// before the LCD (`Epd::send`), and 100 µs for interrupts and timer jitter.
+const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 40, jitter_us: 100 };
+/// How long the input poller holds core 0 when it polls during a scan: an
+/// I²C read of the keys and one of touch, at most 0.23 ms each (measured).
+/// The gauge and the charger wait for the update to end (see `Updating`).
+const POLL_US: u32 = 460;
+/// Time `wait_until` must have left before it yields to the poller.
 const POLL_SPARE_US: u32 = 1_500;
+/// A phase that starts this late gets a warning in the log.
+const LATE_WARN_US: u64 = 500;
 
 /// No-op phases a `Fast` update scans before the first phase that drives a
 /// pixel. Each costs one phase period, about 18 ms. A guess from the page
@@ -490,6 +499,8 @@ struct Screen {
     /// `next` is, so it needn't be in internal RAM.
     ahead: Gray,
     pairs: &'static mut PairTable,
+    /// Core 1, which builds half of every frame.
+    helper: core1::Helper,
 }
 
 impl Screen {
@@ -539,6 +550,9 @@ impl Screen {
             self.shown.copy_rows(&self.next, rows);
             return true;
         }
+        // Core 1 wakes now, so it's spinning by the first frame: waking
+        // takes up to a scheduler tick, the rails some ms.
+        let mut awake = self.helper.wake();
         let powered = {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;
@@ -554,7 +568,8 @@ impl Screen {
                     panel.clear().await;
                     self.shown.clear_white();
                 }
-                period = self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;
+                let frames_of = (&self.shown, &self.next, &mut *self.pairs);
+                period = Self::drive_phases(frames_of, &mut awake, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
                 panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
@@ -562,6 +577,8 @@ impl Screen {
             }
             Err(e) => log::error!("tps: power on failed: {e:?}"),
         }
+        // Core 1 back to sleep: it leaves the images alone from here.
+        drop(awake);
         let mut b = board.lock().await;
         let Board { bus, expander } = &mut *b;
         // Run it outside the log macro: `log` skips its arguments when the level is off.
@@ -589,67 +606,60 @@ impl Screen {
 
     /// The phases of `update` with the panel powered and the gate driver
     /// on: the first frame, timed row by row to set the period between
-    /// phases, then every phase in `waveform`, each next frame rebuilt
-    /// behind the scan. Fills the frame parts of `times` and returns the
-    /// period.
+    /// phases, then every phase in `waveform`, each next frame rebuilt on
+    /// both cores behind the scan. Fills the frame parts of `times` and
+    /// returns the period.
+    #[expect(clippy::too_many_arguments, reason = "the update's parts, split from `Screen` so core 1's guard can borrow its own")]
     async fn drive_phases(
-        &mut self,
+        frames_of: (&Gray, &Gray, &mut PairTable),
+        awake: &mut core1::Awake<'_>,
         panel: &mut Epd<'_>,
-        waveform: &[waveform::Phase],
+        waveform: &'static [waveform::Phase],
         skip: Skip,
         rows: Range<usize>,
         chunks: Range<usize>,
         times: &mut BuildTimes,
     ) -> Duration {
         let Some(first_frame) = waveform.first() else { return Duration::from_ticks(0) };
-        let active = self.shown.active(&self.next, rows.clone(), chunks.clone(), skip);
-        let (old, new, pairs) = (&self.shown, &self.next, &mut *self.pairs);
-        // The first frame, timing each row: the period between phases
-        // follows from how the rewrite behind a scan will go.
+        let (old, new, pairs) = frames_of;
+        let active = old.active(new, rows.clone(), chunks, skip);
+        let mut frames = core1::Frames::new(awake, old, new, &active, pairs, rows.start, skip);
+        // The first frame on both cores, timing each row: the period between
+        // phases follows from how the rewrite behind a scan will go.
         let built = Instant::now();
-        pairs.build(first_frame, skip);
-        times.first_table = built.elapsed();
-        times.tables = 1;
-        let mut row_done = Vec::with_capacity(rows.len());
-        for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
-            old.phase_row(new, pairs, &active, rows.start, row, words);
-            // A frame takes about 15 ms; a u32 of µs holds 71 minutes.
-            row_done.push(built.elapsed().as_micros() as u32);
-        }
+        frames.build(first_frame, &panel.idle_rows(rows.clone()), Timed::Yes, Poll::No).await;
         times.first = built.elapsed();
-        let period_us = image::phase_period(&row_done, rows.start, ROW_US, SCAN_US, POLL_SPARE_US);
+        times.first_table = Duration::from_micros(u64::from(frames.table_us()));
+        times.tables = 1;
+        let period_us = schedule::phase_period(frames.row_costs(rows.clone()), rows.start, frames.table_us(), POLL_US, &TIMING);
         let period = Duration::from_micros(u64::from(period_us));
         let mut start = Instant::now();
         let mut late = Duration::from_ticks(0);
         for (i, phase) in waveform.iter().enumerate() {
             wait_until(start).await;
-            // From the phase's planned start: a late start eats the slack too.
             let planned = start;
-            late = late.max(Instant::now() - start);
-            start += period;
+            let began = Instant::now();
+            late = late.max(began - planned);
+            // A phase that begins late still drives a whole period.
+            start = Instant::from_micros(schedule::next_start(planned.as_micros(), began.as_micros(), period_us));
             match waveform.get(i + 1) {
                 Some(next) if next != phase => {
                     times.tables = times.tables.saturating_add(1);
-                    panel.scan_rewriting(rows.clone(), |row, words| {
-                        if row == rows.start {
-                            let t = Instant::now();
-                            pairs.build(next, skip);
-                            times.table_max = times.table_max.max(t.elapsed());
-                        }
-                        old.phase_row(new, pairs, &active, rows.start, row, words);
-                    });
+                    panel.scan_rewriting(rows.clone(), async |writer| frames.build(next, writer, Timed::No, Poll::Yield).await).await;
+                    times.table_max = times.table_max.max(Duration::from_micros(u64::from(frames.table_us())));
+                    // From the phase's planned start: a late start eats the slack too.
                     times.rewritten_max = times.rewritten_max.max(planned.elapsed());
                 }
-                _ => panel.scan(),
+                _ => panel.scan().await,
             }
         }
         // End the last phase's drive if it drives.
         if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
             wait_until(start).await;
-            panel.scan_noop();
+            panel.scan_noop().await;
         }
-        if late > Duration::from_micros(500) {
-            log::warn!("a phase started {} us late", late.as_micros());
+        if late > Duration::from_micros(LATE_WARN_US) {
+            log::warn!("a phase started {} us late; it still drove a whole period", late.as_micros());
         }
         // Counted after the phases: inside the first frame it would
         // lengthen the period it explains (16 KB of PSRAM masks).

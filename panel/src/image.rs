@@ -367,6 +367,12 @@ impl Active {
         self.drive.iter().flatten().map(|w| w.count_ones()).sum()
     }
 
+    /// The driven chunks of each gate row, in order: what a row's rebuild
+    /// time follows.
+    pub fn row_driven_chunks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.drive.iter().map(|row| row.iter().map(|w| w.count_ones()).sum())
+    }
+
     /// The chunks `phase_row` fills with the fixed white word.
     #[must_use]
     pub fn white_chunks(&self) -> u32 {
@@ -471,25 +477,3 @@ impl DrawTarget for Gray {
 
 #[cfg(test)]
 mod tests;
-
-/// The shortest period between phase starts that lets the next frame be
-/// rewritten behind the scan, with every phase driving equally long.
-///
-/// `row_done[i]` is the time from the start of a frame build to the end of
-/// row `first + i` (µs), measured on a build that didn't wait. During a
-/// scan, row `r` can be rewritten only once the LCD has sent it, at
-/// `(r + 3) × row_us`; the rewrite of the remaining rows then takes as long
-/// as it did in the measured build. The period also covers a whole scan
-/// (`scan_us`) plus `spare_us`, the time the input poller gets per phase.
-pub fn phase_period(row_done: &[u32], first: usize, row_us: f32, scan_us: u32, spare_us: u32) -> u32 {
-    let total = row_done.last().copied().unwrap_or(0);
-    let mut before = 0;
-    let mut need = 0u32;
-    for (i, &done) in row_done.iter().enumerate() {
-        let due = ((first + i + 3) as f32 * row_us) as u32;
-        need = need.max(due + (total - before));
-        before = done;
-    }
-    // A margin for the table build at the start of each rewrite and for timing jitter.
-    (need + need / 16 + 300).max(scan_us + spare_us)
-}

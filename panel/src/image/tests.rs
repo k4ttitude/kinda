@@ -233,23 +233,6 @@ fn changes_and_grays() {
     assert_eq!(first_phase(fast, &gray, &white, 0..600, 0..CHUNKS), 33);
 }
 
-#[test]
-fn the_phase_period_lets_rewrites_follow_the_scan() {
-    let row = 16.9;
-    // A fast build: the scan and the poller's spare time set the period.
-    let fast: Vec<u32> = (1..=684).map(|r| r * 5).collect();
-    assert_eq!(phase_period(&fast, 0, row, 11_600, 1_500), 13_100);
-    // A slow build over all rows: about the build itself, with its margin.
-    let slow: Vec<u32> = (1..=684).map(|r| r * 40).collect();
-    let p = phase_period(&slow, 0, row, 11_600, 1_500);
-    assert!((27_360..30_000).contains(&p), "{p}");
-    // Late rows only (a short page, or a tap near the bottom): their due time
-    // comes first, so the period is longer than the build.
-    let late: Vec<u32> = (1..=84).map(|r| r * 40).collect();
-    let p = phase_period(&late, 600, row, 0, 0);
-    assert!(p > 600 * 17 + 84 * 40, "{p}");
-}
-
 /// The byte-wise `Gray::active` that the word version replaced, as `u128`
 /// masks per gate row, limited to `chunks`.
 fn active_bytewise(old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>, skip: Skip) -> (Vec<u128>, Vec<u128>) {

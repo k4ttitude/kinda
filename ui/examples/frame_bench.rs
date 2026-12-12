@@ -6,11 +6,13 @@
 //! cargo run -p kinda-ui --release --example frame_bench -- BOOK.epub [--toc I] [--size PX] [--line-height PCT] [--margins T B L R] [--pages N] [--aa on|off] [--dump DIR]
 //! ```
 //!
-//! On the device `image::phase_period` sets a phase's length from the first
-//! frame's build: once that build runs past the 13.3 ms scan floor, as at
-//! 15 to 18 ms, a slower build is a longer phase. The build costs about the
+//! On the device `schedule::phase_period` sets a phase's length from the
+//! first frame's row times, built on both cores. The build costs about the
 //! same per driven chunk on every page, so the number to watch is the driven
-//! chunks a turn has. "phase mean" is the cost of one rebuild, over every
+//! chunks a turn has. "device period" estimates the device's `of N us` for
+//! each turn from a fit of the 2026-12-12 device logs (`DEVICE_ROW_US`,
+//! `DEVICE_DRIVEN_US`): on one core, as before step 3 (the first frame plus
+//! `phase_period`'s old margin), and on two. "phase mean" is the cost of one rebuild, over every
 //! phase of the table (the device skips a rebuild when a phase repeats).
 //! Times are the fastest of 20 warm runs: good for comparing commits and
 //! pages, not as device times, where the first frame reads cold PSRAM.
@@ -24,7 +26,7 @@ use std::{error::Error, rc::Rc, time::Instant};
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
     image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
-    waveform,
+    schedule, waveform,
 };
 use kinda_ui::{
     fonts::Family,
@@ -127,8 +129,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut pairs = pair_table();
     let mut frame = vec![[0u32; ROW_WORDS]; GATE_ROWS];
-    println!("turn  driven  white   first frame  rebuild mean ns/driven");
+    println!("turn  driven  white   first frame  rebuild mean ns/driven   device period: one core, two cores");
     let (mut sum_driven, mut sum_phase, mut turns) = (0usize, 0.0, 0u32);
+    let (mut sum_one, mut sum_two) = (0u64, 0u64);
     for (i, w) in images.windows(2).enumerate() {
         let [old, new] = w else { continue };
         let active = old.active(new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
@@ -139,10 +142,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 build(old, new, &mut pairs, &active, &mut frame, phase);
             }
         }) / waveform::GC16_FAST.len() as f64;
+        let (one, two) = device_periods(&active);
         println!(
-            "{i:>4}  {driven:>6}  {white:>5}   {first_us:>8.1} us  {phases_us:>8.1} us  {:>8.2}",
+            "{i:>4}  {driven:>6}  {white:>5}   {first_us:>8.1} us  {phases_us:>8.1} us  {:>8.2}   {one:>6} us {two:>6} us",
             phases_us * 1e3 / driven.max(1) as f64
         );
+        sum_one += u64::from(one);
+        sum_two += u64::from(two);
         sum_driven += driven;
         sum_phase += phases_us;
         turns += 1;
@@ -155,8 +161,37 @@ fn main() -> Result<(), Box<dyn Error>> {
         sum_driven as f64 / turns_f * 100.0 / (GATE_ROWS * CHUNKS) as f64,
         sum_phase / turns_f
     );
+    println!(
+        "device period estimate: {} us a phase on one core, {} us on two",
+        sum_one / u64::from(turns.max(1)),
+        sum_two / u64::from(turns.max(1))
+    );
     print_phase_counts(&images);
     Ok(())
+}
+
+/// A gate row's rebuild on the device: a fixed part (the row's masks and
+/// its white chunks) and a part per driven chunk, µs. A least-squares fit
+/// of first frame less table against driven chunks over 9 page turns in the
+/// 2026-12-12 device logs (21,457 to 32,240 chunks; worst error 245 µs).
+const DEVICE_ROW_US: f64 = 8.35;
+const DEVICE_DRIVEN_US: f64 = 0.3325;
+/// A `PairTable` build on the device (log: `table 1084 us`).
+const DEVICE_TABLE_US: u32 = 1_084;
+/// The firmware's `POLL_US` and `TIMING` (`fw/src/main.rs`).
+const DEVICE_POLL_US: u32 = 460;
+const DEVICE_TIMING: schedule::Timing = schedule::Timing { row_us: 16.9, lead_us: 40, jitter_us: 100 };
+
+/// The device's phase period for this turn, estimated from its driven
+/// chunks per row: on one core as before step 3 (the whole first frame,
+/// then its margin of 1/16 and 300 µs, at least 13.3 ms), and on two cores
+/// through `schedule::phase_period`.
+fn device_periods(active: &Active) -> (u32, u32) {
+    let costs: Vec<u32> = active.row_driven_chunks().map(|d| (DEVICE_ROW_US + DEVICE_DRIVEN_US * f64::from(d)).round() as u32).collect();
+    let first = DEVICE_TABLE_US + costs.iter().sum::<u32>();
+    let one = (first + first / 16 + 300).max(13_300);
+    let two = schedule::phase_period(costs, 0, DEVICE_TABLE_US, DEVICE_POLL_US, &DEVICE_TIMING);
+    (one, two)
 }
 
 /// The firmware's `FAST_LEAD_PHASES` (`fw/src/main.rs`): no-op phases a

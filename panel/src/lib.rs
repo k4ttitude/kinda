@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod image;
+pub mod schedule;
 pub mod waveform;
 
 /// Gate rows, scanned one after another by CKV.

@@ -5,7 +5,7 @@
 //! 8-bit bus, so 304 bytes per row with the first pixel in bits 7:6. Per pixel
 //! `01` darkens, `10` lightens and `00` leaves it alone.
 
-use core::ops::Range;
+use core::{marker::PhantomData, ops::Range};
 
 use esp_hal::{
     Blocking,
@@ -21,6 +21,7 @@ use esp_hal::{
 };
 
 pub use kinda_panel::{DARKEN, FRAME_BYTES, FrameRow, GATE_ROWS, LIGHTEN, NOOP, ROW_BYTES};
+use kinda_panel::schedule::RowQueue;
 
 /// Why the frame buffer always casts to word rows.
 const ALIGNED: &str = "esp-hal aligns DMA buffers to 4 bytes and the frame is FRAME_BYTES";
@@ -120,67 +121,68 @@ impl<'d> Epd<'d> {
             for (byte, frames) in [(DARKEN, 10), (LIGHTEN, 10), (NOOP, 3)] {
                 self.frame_mut().fill(byte);
                 for _ in 0..frames {
-                    self.scan();
+                    self.scan().await;
                     embassy_futures::yield_now().await;
                 }
             }
         }
     }
 
-    /// Scans the frame once. Blocks for the frame, about 11.6 ms.
-    pub fn scan(&mut self) {
+    /// Scans the frame once, about 11.8 ms. Doesn't yield.
+    pub async fn scan(&mut self) {
         let frame = self.frame.take().expect("frame is back after every scan");
-        let frame = self.send(frame, |_| {});
+        let (frame, ()) = self.send(frame, async |_| {}).await;
         self.frame = Some(frame);
     }
 
     /// Scans a frame of no-ops, which ends the previous scan's drive: a pixel
     /// keeps the voltage of its last scan until it's scanned again.
-    pub fn scan_noop(&mut self) {
+    pub async fn scan_noop(&mut self) {
         let noop = self.noop.take().expect("no-op row is back after every scan");
-        let noop = self.send(noop, |_| {});
+        let (noop, ()) = self.send(noop, async |_| {}).await;
         self.noop = Some(noop);
     }
 
-    /// Scans the frame and meanwhile rewrites gate rows `rows` of it with
-    /// `rewrite(row, bytes)`, each row once the LCD has sent it, for the next
-    /// scan. Returns when the scan is done and every row is rewritten; a
-    /// rewrite slower than the scan finishes after it.
-    pub fn scan_rewriting(&mut self, rows: Range<usize>, mut rewrite: impl FnMut(usize, &mut FrameRow)) {
-        let mut frame = self.frame.take().expect("frame is back after every scan");
-        // The slice index checks once that `rows` lies inside the frame.
-        let base = kinda_panel::frame_rows(frame.as_mut_slice()).expect(ALIGNED)[rows.clone()].as_mut_ptr();
-        let first = rows.start;
-        let frame = self.send(frame, |started| {
-            for row in rows {
-                // The LCD sends gate row r during about (r + 1..r + 2) × 16.9 µs
-                // after it starts (one blank row first); the DMA reads ahead of
-                // it. A row's margin on top.
-                let due = started + Duration::from_micros((row as u64 + 3) * ROW_NS / 1000);
-                while Instant::now() < due {
-                    core::hint::spin_loop();
-                }
-                // SAFETY: the buffer is a static DMA buffer that outlives the
-                // transfer, nothing else writes it during the scan, and this
-                // row is behind the LCD, so the DMA (which reads ahead of the
-                // LCD) is done with it. Internal RAM isn't cached on the S31,
-                // so the DMA sees these writes as they happen. Writing through
-                // a pointer while the transfer owns the buffer is outside
-                // Rust's aliasing model (esp-hal has no API for it); the
-                // compiler never sees the DMA's reads, so this holds in
-                // practice. `base` points at row `first` of the word rows
-                // `frame_rows` made (it checked the length and alignment),
-                // sliced to `rows`, so `row - first` is inside that slice.
-                let words = unsafe { &mut *base.add(row - first) };
-                rewrite(row, words);
-            }
-        });
-        self.frame = Some(frame);
+    /// Gate rows `rows` of the frame for building it while no scan runs:
+    /// every row can be taken at once.
+    pub fn idle_rows(&mut self, rows: Range<usize>) -> RowWriter<'_> {
+        RowWriter::new(&mut self.frame_rows_mut()[rows.clone()], rows.start, None)
     }
 
-    /// Sends one frame from `buffer`, calling `during` with the time the LCD
-    /// started while the DMA runs.
-    fn send<B: DmaTxBuffer<Final = B>>(&mut self, buffer: B, during: impl FnOnce(Instant)) -> B {
+    /// Scans the frame and meanwhile runs `during` with the frame's gate
+    /// rows `rows`, which hands each row out once the LCD has sent it, for
+    /// the next scan. Returns when the scan is done and `during` has
+    /// returned; `during` must have rewritten every row it took by then.
+    /// The rows can go to both cores (see `RowWriter`).
+    pub async fn scan_rewriting<R>(&mut self, rows: Range<usize>, during: impl AsyncFnOnce(&RowWriter<'_>) -> R) -> R {
+        let mut frame = self.frame.take().expect("frame is back after every scan");
+        // The slice index checks once that `rows` lies inside the frame.
+        let words: *mut [FrameRow] = &raw mut kinda_panel::frame_rows(frame.as_mut_slice()).expect(ALIGNED)[rows.clone()];
+        let (frame, out) = self
+            .send(frame, async |started| {
+                // SAFETY: the buffer is a static DMA buffer that outlives the
+                // transfer, and nothing but the writer touches it during the
+                // scan. The writer hands out each row once, and only once the
+                // LCD has sent it, so the DMA (which reads ahead of the LCD)
+                // is done with it. Internal RAM isn't cached on the S31, so
+                // the DMA sees these writes as they happen. Writing while the
+                // transfer owns the buffer is outside Rust's aliasing model
+                // (esp-hal has no API for it); the compiler never sees the
+                // DMA's reads, so this holds in practice. The writer lives
+                // only inside this closure, so it ends before the buffer
+                // comes back.
+                let writer = RowWriter::new(unsafe { &mut *words }, rows.start, Some(started));
+                during(&writer).await
+            })
+            .await;
+        self.frame = Some(frame);
+        out
+    }
+
+    /// Sends one frame from `buffer`, running `during` with the time the LCD
+    /// started while the DMA runs. The frame's end is then a spin: a yield
+    /// there could start the next phase late.
+    async fn send<B: DmaTxBuffer<Final = B>, R>(&mut self, buffer: B, during: impl AsyncFnOnce(Instant) -> R) -> (B, R) {
         let dpi = self.dpi.take().expect("dpi is back after every scan");
         let delay = Delay::new();
 
@@ -195,7 +197,7 @@ impl<'d> Epd<'d> {
             set_vendor_lcd_bits(&dpi);
             (ckv, dpi.send(false, buffer))
         });
-        during(Instant::now());
+        let out = during(Instant::now()).await;
 
         let (dpi, buffer) = match transfer {
             Ok(t) => {
@@ -228,7 +230,7 @@ impl<'d> Epd<'d> {
             }
             Err(e) => log::error!("epd: ckv {e:?}"),
         }
-        buffer
+        (buffer, out)
     }
 }
 
@@ -240,4 +242,50 @@ fn set_vendor_lcd_bits(_dpi: &Dpi<'_, Blocking>) {
     let lcd = unsafe { &*esp32s31::LCD_CAM::ptr() };
     lcd.lcd_user().modify(|_, w| w.lcd_always_out_en().set_bit());
     lcd.lcd_trans_buff_cfg().modify(|_, w| w.lcd_trans_buffer_ena().set_bit());
+}
+
+/// Gate rows of the frame, handed out one at a time and each once, so the
+/// two cores can build one frame together (see `kinda_panel::schedule`).
+/// During a scan a row comes out only once the LCD has sent it.
+pub struct RowWriter<'f> {
+    /// Row `first` of the frame, then the rest of the range.
+    words: *mut FrameRow,
+    first: usize,
+    queue: RowQueue,
+    /// When the LCD started sending this frame; `None` when no scan runs.
+    sent_from: Option<Instant>,
+    _frame: PhantomData<&'f mut [FrameRow]>,
+}
+
+// SAFETY: `take` gives each row out at most once (`RowQueue`), so two cores
+// holding `&RowWriter` never get the same row; the rows are disjoint parts
+// of the borrowed frame, which outlives the writer.
+unsafe impl Sync for RowWriter<'_> {}
+
+impl<'f> RowWriter<'f> {
+    fn new(words: &'f mut [FrameRow], first: usize, sent_from: Option<Instant>) -> Self {
+        let rows = first..first.saturating_add(words.len());
+        Self { words: words.as_mut_ptr(), first, queue: RowQueue::new(rows), sent_from, _frame: PhantomData }
+    }
+
+    /// The next row nobody has taken, as its number and its words, once the
+    /// LCD has sent it (it spins until then); `None` once all are taken.
+    #[expect(clippy::mut_from_ref, reason = "each row goes out once: see the SAFETY comment")]
+    pub fn take(&self) -> Option<(usize, &mut FrameRow)> {
+        let row = self.queue.take()?;
+        if let Some(started) = self.sent_from {
+            // The LCD sends gate row r during about (r + 1..r + 2) × 16.9 µs
+            // after it starts (one blank row first); the DMA reads ahead of
+            // it. A row's margin on top.
+            let due = started + Duration::from_micros((row as u64 + 3) * ROW_NS / 1000);
+            while Instant::now() < due {
+                core::hint::spin_loop();
+            }
+        }
+        // SAFETY: `RowQueue` hands `row` out once, and it lies in
+        // `first..first + len` of the slice `words` came from, so the
+        // pointer is in bounds and no other reference to this row exists.
+        // During a scan the LCD has sent it (see `Epd::scan_rewriting`).
+        Some((row, unsafe { &mut *self.words.add(row - self.first) }))
+    }
 }
