@@ -57,14 +57,23 @@ pub struct Timing {
     pub jitter_us: u32,
 }
 
+/// Which cores build a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cores {
+    /// Core 0 alone: core 1 didn't wake for this update.
+    One,
+    /// Both: core 1 builds the table, then both take rows.
+    Two,
+}
+
 /// The period between phase starts for frames whose rows cost `row_cost`
 /// µs each (gate rows `first..first + row_cost.len()`, as measured on the
-/// first frame), built by two cores behind the scan.
+/// first frame), built by `cores` behind the scan.
 ///
-/// Before any row, one core builds the phase's `PairTable` (`table_us`)
-/// while the other is away for up to `away_us` (the input poll). Then each
-/// core takes the next row as soon as it's free and the LCD has sent that
-/// row. Row costs count 1/16 more than measured: on the device a rewrite
+/// With two cores, one builds the phase's `PairTable` (`table_us`) while
+/// the other is away for up to `away_us` (the input poll); then each takes
+/// the next row as soon as it's free and the LCD has sent that row. With
+/// one, core 0 is away, then builds the table, then every row. Row costs count 1/16 more than measured: on the device a rewrite
 /// behind the scan ran up to 1.5% slower than the first frame (2026-12-12
 /// logs: rows rewritten up to 150 to 260 µs after the 13.7 to 17.4 ms first
 /// frame).
@@ -72,9 +81,13 @@ pub struct Timing {
 /// Never below `PHASE_FLOOR_US`. Above it when the rows can't keep up with
 /// the scan: the period grows to fit them, the drive never shortens.
 #[must_use]
-pub fn phase_period(row_cost: impl IntoIterator<Item = u32>, first: usize, table_us: u32, away_us: u32, timing: &Timing) -> u32 {
-    // When each core is next free: the table builder, and the one that polled.
-    let mut free = [table_us, table_us.max(away_us)];
+pub fn phase_period(row_cost: impl IntoIterator<Item = u32>, first: usize, table_us: u32, away_us: u32, cores: Cores, timing: &Timing) -> u32 {
+    // When each core is next free: the table builder, and the one that
+    // polled. With one core, the second is never free.
+    let mut free = match cores {
+        Cores::Two => [table_us, table_us.max(away_us)],
+        Cores::One => [away_us.saturating_add(table_us), u32::MAX],
+    };
     for (i, cost) in row_cost.into_iter().enumerate() {
         // Both are at most a frame's µs: f32 holds them exactly enough.
         let due = (first.saturating_add(i).saturating_add(3) as f32 * timing.row_us) as u32;
@@ -82,7 +95,8 @@ pub fn phase_period(row_cost: impl IntoIterator<Item = u32>, first: usize, table
         let Some(at) = free.get_mut(core) else { continue };
         *at = (*at).max(due).saturating_add(cost.saturating_add(cost / 16));
     }
-    let need = free[0].max(free[1]).saturating_add(timing.lead_us).saturating_add(timing.jitter_us);
+    let finished = free.into_iter().filter(|&f| f != u32::MAX).max().unwrap_or(0);
+    let need = finished.saturating_add(timing.lead_us).saturating_add(timing.jitter_us);
     need.max(PHASE_FLOOR_US)
 }
 

@@ -190,7 +190,7 @@ fn device_periods(active: &Active) -> (u32, u32) {
     let costs: Vec<u32> = active.row_driven_chunks().map(|d| (DEVICE_ROW_US + DEVICE_DRIVEN_US * f64::from(d)).round() as u32).collect();
     let first = DEVICE_TABLE_US + costs.iter().sum::<u32>();
     let one = (first + first / 16 + 300).max(13_300);
-    let two = schedule::phase_period(costs, 0, DEVICE_TABLE_US, DEVICE_POLL_US, &DEVICE_TIMING);
+    let two = schedule::phase_period(costs, 0, DEVICE_TABLE_US, DEVICE_POLL_US, schedule::Cores::Two, &DEVICE_TIMING);
     (one, two)
 }
 

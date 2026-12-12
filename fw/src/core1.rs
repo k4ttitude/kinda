@@ -20,7 +20,7 @@
 
 use core::{
     cell::Cell,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
@@ -33,6 +33,7 @@ use kinda_panel::{
     GATE_ROWS,
     handshake::{Follower, Handshake, Leader, Step},
     image::{Active, Gray, PairTable, Skip},
+    schedule::Cores,
     waveform::Phase,
 };
 use static_cell::ConstStaticCell;
@@ -43,10 +44,23 @@ use crate::epd::RowWriter;
 /// `PairTable::build` keeps a 256-byte code table on it.
 const STACK_BYTES: usize = 8192;
 
-/// How long core 0 waits for core 1 before it gives up. Core 1 answers in
-/// µs during an update, and wakes within a scheduler tick; a frame takes
-/// about 12 ms. Past this, something is broken.
+/// How long core 0 waits for a core 1 that said it's awake for this update
+/// before it gives up. Core 1 answers in µs once awake; a frame takes about
+/// 12 ms. Past this, core 1 stopped mid-update: the panic turns the gate
+/// driver off and restarts, and the next boot falls back to one core if
+/// core 1 doesn't wake.
 const TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How long core 0 waits at an update's first frame for core 1 to say it's
+/// awake. Core 1 is woken before the rails come up (some ms earlier); past
+/// this, the update runs on core 0 alone.
+const WAKE_WAIT: Duration = Duration::from_millis(5);
+
+/// Set by core 1 once its helper task runs, for the log: it tells a core 1
+/// that never started from one that never wakes.
+static UP: AtomicBool = AtomicBool::new(false);
+/// Core 1 logs its first wake once.
+static WOKEN_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Core 0 to core 1: an update starts, stay awake until its stop token.
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -103,10 +117,16 @@ pub fn start(cpu: CPU_CTRL<'static>) -> Helper {
 
 #[embassy_executor::task]
 async fn helper_loop() -> ! {
-    // Kept across sleeps: a wake with no new update goes back to sleep.
+    log::info!("core 1: helper running");
+    UP.store(true, Ordering::Release);
+    // Kept across sleeps: a wake for an update that's over goes back to sleep.
     let mut follower = Follower::new();
     loop {
         WAKE.wait().await;
+        follower.woke(&FLAGS);
+        if !WOKEN_ONCE.swap(true, Ordering::Relaxed) {
+            log::info!("core 1: first wake for a panel update");
+        }
         loop {
             match follower.poll(&FLAGS) {
                 Step::Frame(frame) => {
@@ -150,8 +170,9 @@ fn elapsed_us(t: Instant) -> u32 {
     u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
 
-/// Spins until `answered` says yes. Panics after `TIMEOUT`: core 1 has
-/// stopped, and the panic handler turns the gate driver off and restarts.
+/// Spins until `answered` says yes. Only for a core 1 that said it's awake
+/// for this update. Panics after `TIMEOUT`: core 1 stopped mid-update, and
+/// the panic handler turns the gate driver off and restarts.
 fn wait_for(answered: impl Fn() -> bool, what: &str) {
     let deadline = Instant::now() + TIMEOUT;
     while !answered() {
@@ -162,30 +183,65 @@ fn wait_for(answered: impl Fn() -> bool, what: &str) {
 
 /// Core 0's handle on core 1. One exists.
 pub struct Helper {
-    /// Numbers frames and stops so no flag value repeats.
+    /// Numbers updates and frames so no flag value repeats.
     leader: Leader,
 }
 
 impl Helper {
-    /// Wakes core 1 for an update, ahead of its first frame: waking takes up
-    /// to a scheduler tick. It sleeps again when the returned guard drops.
+    /// Starts an update and wakes core 1 for it, ahead of its first frame.
+    /// Core 1 sleeps again when the returned guard drops.
     pub fn wake(&mut self) -> Awake<'_> {
+        let update = self.leader.begin_update(&FLAGS);
         WAKE.signal(());
-        Awake { helper: self }
+        Awake { helper: self, update, cores: None, handed: false }
     }
 }
 
-/// Core 1 is awake and spinning, until this drops.
+/// One update's hold on core 1, until this drops.
 pub struct Awake<'h> {
     helper: &'h mut Helper,
+    update: u32,
+    /// Decided at the first frame: whether core 1 woke for this update.
+    cores: Option<Cores>,
+    /// Whether core 1 got a frame this update.
+    handed: bool,
+}
+
+impl Awake<'_> {
+    /// The cores that build this update's frames: both if core 1 says it's
+    /// awake within `WAKE_WAIT` of the first ask, else core 0 alone for the
+    /// whole update, so a core 1 that never wakes costs speed, never a hang.
+    fn cores(&mut self) -> Cores {
+        if let Some(cores) = self.cores {
+            return cores;
+        }
+        let deadline = Instant::now() + WAKE_WAIT;
+        let cores = loop {
+            if FLAGS.awake(self.update) {
+                break Cores::Two;
+            }
+            if Instant::now() > deadline {
+                let up = if UP.load(Ordering::Acquire) { "its task runs" } else { "its task never ran" };
+                log::warn!("core 1 didn't wake for this update ({up}): building on core 0 alone");
+                break Cores::One;
+            }
+            core::hint::spin_loop();
+        };
+        self.cores = Some(cores);
+        cores
+    }
 }
 
 impl Drop for Awake<'_> {
-    /// Waits for core 1 to answer this update's own stop token, so it is
-    /// asleep (or about to be) whether or not a frame ran.
+    /// Ends the update. If core 1 got a frame, waits for it to answer the
+    /// update's own stop token, so it's asleep (or about to be) whether or
+    /// not a frame ran. If it got none, it touches nothing of this update,
+    /// and it answers the stop whenever it wakes.
     fn drop(&mut self) {
-        let stop = self.helper.leader.stop(&FLAGS);
-        wait_for(|| FLAGS.done(stop), "stop");
+        let stop = self.helper.leader.stop(&FLAGS, self.update);
+        if self.handed {
+            wait_for(|| FLAGS.done(stop), "stop");
+        }
     }
 }
 
@@ -225,10 +281,35 @@ impl<'a, 'h> Frames<'a, 'h> {
         Self { awake, old, new, active, pairs, first, skip }
     }
 
-    /// Builds the rows `writer` hands out for `phase` on both cores: core 1
-    /// builds the table first, then both take rows until none are left.
-    /// Returns once both are done.
+    /// Builds the rows `writer` hands out for `phase`. On both cores, core 1
+    /// builds the table first, then both take rows until none are left; on
+    /// core 0 alone, core 0 does it all (see `Awake::cores`). Returns once
+    /// every row is built.
     pub async fn build(&mut self, phase: &'static Phase, writer: &RowWriter<'_>, timed: Timed, poll: Poll) {
+        match self.awake.cores() {
+            Cores::Two => self.build_on_two(phase, writer, timed, poll).await,
+            Cores::One => {
+                if poll == Poll::Yield {
+                    embassy_futures::yield_now().await;
+                }
+                let built = Instant::now();
+                // SAFETY: core 1 got no frame this update (`Awake::cores` said
+                // One before any), and the last update that gave it one
+                // waited for its stop, so nothing else touches the table.
+                let pairs = unsafe { &mut *self.pairs };
+                pairs.build(phase, self.skip);
+                TABLE_US.store(elapsed_us(built), Ordering::Relaxed);
+                build_rows(self.old, self.new, self.active, pairs, self.first, writer, timed == Timed::Yes);
+            }
+        }
+    }
+
+    /// The cores this update's frames run on.
+    pub fn cores(&mut self) -> Cores {
+        self.awake.cores()
+    }
+
+    async fn build_on_two(&mut self, phase: &'static Phase, writer: &RowWriter<'_>, timed: Timed, poll: Poll) {
         let work = Work {
             old: self.old,
             new: self.new,
@@ -241,6 +322,7 @@ impl<'a, 'h> Frames<'a, 'h> {
             timed: timed == Timed::Yes,
         };
         critical_section::with(|cs| WORK.borrow(cs).set(Some(work)));
+        self.awake.handed = true;
         let frame = self.awake.helper.leader.start_frame(&FLAGS);
         // Waits for core 1 even if this future is dropped at the yield, so
         // the writer and the images outlive its use of them.

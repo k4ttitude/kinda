@@ -37,7 +37,7 @@ use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
     image::{self, Gray, PairTable, Skip},
-    schedule::{self, Timing},
+    schedule::{self, Cores, Timing},
     waveform,
 };
 use embassy_futures::{
@@ -567,7 +567,16 @@ impl Screen {
         };
         let shown = powered.is_ok();
         let mut period = Duration::from_ticks(0);
-        let mut times = BuildTimes::default();
+        let mut times = BuildTimes {
+            driven: 0,
+            white: 0,
+            first_table: Duration::from_ticks(0),
+            first: Duration::from_ticks(0),
+            table_max: Duration::from_ticks(0),
+            rewritten_max: Duration::from_ticks(0),
+            tables: 0,
+            cores: Cores::Two,
+        };
         match powered {
             Ok(_) => {
                 panel.output_on();
@@ -594,12 +603,16 @@ impl Screen {
         }
         // One line per update: the old text first, so greps for it still match.
         // The build fields are zero when the panel didn't power on.
-        let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, tables } = times;
+        let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, tables, cores } = times;
+        let cores = match cores {
+            Cores::One => 1,
+            Cores::Two => 2,
+        };
         log::info!(
             "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us); \
              frames: {driven} driven and {white} white chunks, first frame {} us (table {} us), \
              later tables up to {} us, rows rewritten up to {} us after the planned phase start; \
-             {tables} tables",
+             {tables} tables on {cores} cores",
             started.elapsed().as_millis(),
             waveform.len(),
             period.as_micros(),
@@ -638,7 +651,8 @@ impl Screen {
         times.first = built.elapsed();
         times.first_table = Duration::from_micros(u64::from(frames.table_us()));
         times.tables = 1;
-        let period_us = schedule::phase_period(frames.row_costs(rows.clone()), rows.start, frames.table_us(), POLL_US, &TIMING);
+        times.cores = frames.cores();
+        let period_us = schedule::phase_period(frames.row_costs(rows.clone()), rows.start, frames.table_us(), POLL_US, times.cores, &TIMING);
         let period = Duration::from_micros(u64::from(period_us));
         let mut start = Instant::now();
         let mut late = Duration::from_ticks(0);
@@ -680,7 +694,6 @@ impl Screen {
 /// phase period follows the first frame's build, and a later phase can't
 /// start before its rows are rewritten. Timed per phase, never per row: an
 /// `Instant::now` per row would slow the rewrite it measures.
-#[derive(Default)]
 struct BuildTimes {
     /// Chunks `phase_row` computes from the images, and chunks it fills
     /// with the fixed white word (`image::Active`).
@@ -698,6 +711,8 @@ struct BuildTimes {
     rewritten_max: Duration,
     /// `PairTable` builds: one per phase that differs from the one before.
     tables: u32,
+    /// The cores that built the frames: two unless core 1 didn't wake.
+    cores: Cores,
 }
 
 /// Reads every input into the UI's terms. A part whose read fails keeps its
