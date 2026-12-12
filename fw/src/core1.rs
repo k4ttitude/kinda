@@ -124,9 +124,6 @@ async fn helper_loop() -> ! {
     loop {
         WAKE.wait().await;
         follower.woke(&FLAGS);
-        if !WOKEN_ONCE.swap(true, Ordering::Relaxed) {
-            log::info!("core 1: first wake for a panel update");
-        }
         loop {
             match follower.poll(&FLAGS) {
                 Step::Frame(frame) => {
@@ -138,6 +135,11 @@ async fn helper_loop() -> ! {
                 Step::Wait => core::hint::spin_loop(),
                 Step::Sleep => break,
             }
+        }
+        // Logged once the update is over: a log line can block on a full
+        // USB FIFO, and during the update core 0 may wait for a table.
+        if !WOKEN_ONCE.swap(true, Ordering::Relaxed) {
+            log::info!("core 1: first wake for a panel update done");
         }
     }
 }
@@ -211,7 +213,8 @@ impl Awake<'_> {
     /// The cores that build this update's frames: both if core 1 says it's
     /// awake within `WAKE_WAIT` of the first ask, else core 0 alone for the
     /// whole update, so a core 1 that never wakes costs speed, never a hang.
-    fn cores(&mut self) -> Cores {
+    /// Waits by yielding, so the input poller runs meanwhile.
+    async fn cores(&mut self) -> Cores {
         if let Some(cores) = self.cores {
             return cores;
         }
@@ -225,7 +228,7 @@ impl Awake<'_> {
                 log::warn!("core 1 didn't wake for this update ({up}): building on core 0 alone");
                 break Cores::One;
             }
-            core::hint::spin_loop();
+            embassy_futures::yield_now().await;
         };
         self.cores = Some(cores);
         cores
@@ -286,7 +289,7 @@ impl<'a, 'h> Frames<'a, 'h> {
     /// core 0 alone, core 0 does it all (see `Awake::cores`). Returns once
     /// every row is built.
     pub async fn build(&mut self, phase: &'static Phase, writer: &RowWriter<'_>, timed: Timed, poll: Poll) {
-        match self.awake.cores() {
+        match self.awake.cores().await {
             Cores::Two => self.build_on_two(phase, writer, timed, poll).await,
             Cores::One => {
                 if poll == Poll::Yield {
@@ -304,9 +307,9 @@ impl<'a, 'h> Frames<'a, 'h> {
         }
     }
 
-    /// The cores this update's frames run on.
-    pub fn cores(&mut self) -> Cores {
-        self.awake.cores()
+    /// The cores this update's frames run on: `None` before the first frame.
+    pub fn cores(&self) -> Option<Cores> {
+        self.awake.cores
     }
 
     async fn build_on_two(&mut self, phase: &'static Phase, writer: &RowWriter<'_>, timed: Timed, poll: Poll) {

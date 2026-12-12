@@ -159,15 +159,26 @@ impl Follower {
     }
 
     /// Reads `go` (`Acquire`, so the frame's work is visible) and says what
-    /// to do. The stop of the update it woke for is answered here; anything
-    /// else that isn't a new frame (an earlier update's stop) means wait.
+    /// to do. The stop of the update it woke for is answered here. Another
+    /// stop means wait, after joining a newer update if one has begun.
     pub fn poll(&mut self, flags: &Handshake) -> Step {
         let go = flags.go.load(Ordering::Acquire);
         if go == self.update | STOP_BIT {
             flags.done.store(go, Ordering::Release);
             return Step::Sleep;
         }
-        if is_idle(go) || go == self.served {
+        if is_idle(go) {
+            // A newer update began while core 1 waited for this one's stop
+            // (it ran no frame, and core 0 didn't wait): join it instead of
+            // waiting for a stop that has already passed.
+            let latest = flags.update.load(Ordering::Acquire);
+            if latest != self.update {
+                self.update = latest;
+                flags.awake.store(latest, Ordering::Release);
+            }
+            return Step::Wait;
+        }
+        if go == self.served {
             return Step::Wait;
         }
         self.served = go;

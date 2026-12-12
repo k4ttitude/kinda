@@ -95,7 +95,10 @@ pub fn phase_period(row_cost: impl IntoIterator<Item = u32>, first: usize, table
         let Some(at) = free.get_mut(core) else { continue };
         *at = (*at).max(due).saturating_add(cost.saturating_add(cost / 16));
     }
-    let finished = free.into_iter().filter(|&f| f != u32::MAX).max().unwrap_or(0);
+    let finished = match cores {
+        Cores::One => free[0],
+        Cores::Two => free[0].max(free[1]),
+    };
     let need = finished.saturating_add(timing.lead_us).saturating_add(timing.jitter_us);
     need.max(PHASE_FLOOR_US)
 }

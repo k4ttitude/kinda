@@ -99,11 +99,39 @@ fn a_merged_wake_joins_the_latest_update() {
 }
 
 #[test]
-fn a_wake_before_any_update_waits_for_its_stop() {
-    let (mut follower, flags) = (Follower::new(), Handshake::new());
+fn a_wake_before_any_update_joins_the_first_one() {
+    let (mut leader, mut follower, flags) = (Leader::new(), Follower::new(), Handshake::new());
     follower.woke(&flags);
-    // Update 0's stop is `STOP_BIT`; `go` starts at 0, so wait.
     assert_eq!(follower.poll(&flags), Step::Wait);
+    // The first update begins: core 1 joins it without another wake.
+    let u = leader.begin_update(&flags);
+    assert_eq!(follower.poll(&flags), Step::Wait);
+    assert!(flags.awake(u));
+    leader.stop(&flags, u);
+    assert_eq!(follower.poll(&flags), Step::Sleep);
+}
+
+/// Review round 3, finding 1: core 1 acks an update that runs no frame,
+/// then misses its stop because the next update has already started and
+/// stopped. It must rejoin the latest update, not spin forever.
+#[test]
+fn a_missed_stop_rejoins_the_latest_update() {
+    let (mut leader, mut follower, flags) = (Leader::new(), Follower::new(), Handshake::new());
+    let first = leader.begin_update(&flags);
+    follower.woke(&flags);
+    leader.stop(&flags, first);
+    // Core 1 is held off the CPU through a whole second update.
+    let second = leader.begin_update(&flags);
+    leader.stop(&flags, second);
+    let third = leader.begin_update(&flags);
+    assert_eq!(follower.poll(&flags), Step::Wait);
+    assert!(flags.awake(third));
+    let frame = leader.start_frame(&flags);
+    assert_eq!(follower.poll(&flags), Step::Frame(frame));
+    follower.frame_done(&flags, frame);
+    let stop = leader.stop(&flags, third);
+    assert_eq!(follower.poll(&flags), Step::Sleep);
+    assert!(flags.done(stop));
 }
 
 #[test]

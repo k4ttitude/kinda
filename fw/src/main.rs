@@ -575,7 +575,7 @@ impl Screen {
             table_max: Duration::from_ticks(0),
             rewritten_max: Duration::from_ticks(0),
             tables: 0,
-            cores: Cores::Two,
+            cores: None,
         };
         match powered {
             Ok(_) => {
@@ -605,8 +605,9 @@ impl Screen {
         // The build fields are zero when the panel didn't power on.
         let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, tables, cores } = times;
         let cores = match cores {
-            Cores::One => 1,
-            Cores::Two => 2,
+            None => 0,
+            Some(Cores::One) => 1,
+            Some(Cores::Two) => 2,
         };
         log::info!(
             "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us); \
@@ -651,8 +652,10 @@ impl Screen {
         times.first = built.elapsed();
         times.first_table = Duration::from_micros(u64::from(frames.table_us()));
         times.tables = 1;
-        times.cores = frames.cores();
-        let period_us = schedule::phase_period(frames.row_costs(rows.clone()), rows.start, frames.table_us(), POLL_US, times.cores, &TIMING);
+        // Decided by the first frame's build.
+        let cores = frames.cores().unwrap_or(Cores::One);
+        times.cores = Some(cores);
+        let period_us = schedule::phase_period(frames.row_costs(rows.clone()), rows.start, frames.table_us(), POLL_US, cores, &TIMING);
         let period = Duration::from_micros(u64::from(period_us));
         let mut start = Instant::now();
         let mut late = Duration::from_ticks(0);
@@ -711,8 +714,9 @@ struct BuildTimes {
     rewritten_max: Duration,
     /// `PairTable` builds: one per phase that differs from the one before.
     tables: u32,
-    /// The cores that built the frames: two unless core 1 didn't wake.
-    cores: Cores,
+    /// The cores that built the frames: two unless core 1 didn't wake;
+    /// `None` when no frame ran (the rails didn't power on).
+    cores: Option<Cores>,
 }
 
 /// Reads every input into the UI's terms. A part whose read fails keeps its
