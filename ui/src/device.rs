@@ -70,18 +70,22 @@ pub enum PageTurn {
     /// with darker edges on both in between.
     #[default]
     Fade,
-    /// The page in bands that start one after another across it, the way
-    /// the page turns; each band clears the old text to white, then draws
+    /// Every pixel at once, clearing the old text to white, then drawing
     /// the new text from white.
+    Clear,
+    /// As `Clear`, in bands that start one after another across the page,
+    /// the way the page turns.
     Sweep,
 }
 
 impl PageTurn {
-    /// The other style, for the setting's row, which switches on a tap.
+    /// The style after this one, for the setting's row, which steps
+    /// through them on a tap: Fade, Clear, Sweep, then Fade again.
     #[must_use]
-    pub const fn other(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
-            PageTurn::Fade => PageTurn::Sweep,
+            PageTurn::Fade => PageTurn::Clear,
+            PageTurn::Clear => PageTurn::Sweep,
             PageTurn::Sweep => PageTurn::Fade,
         }
     }
@@ -251,8 +255,11 @@ mod tests {
         // An odd interval keeps the style.
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Sweep"}}"#)]);
         assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Sweep, ..Display::default() });
-        assert_eq!(PageTurn::Fade.other(), PageTurn::Sweep);
-        assert_eq!(PageTurn::Sweep.other(), PageTurn::Fade);
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Clear);
+        assert_eq!(PageTurn::Fade.next(), PageTurn::Clear);
+        assert_eq!(PageTurn::Clear.next(), PageTurn::Sweep);
+        assert_eq!(PageTurn::Sweep.next(), PageTurn::Fade);
     }
 
     #[test]
