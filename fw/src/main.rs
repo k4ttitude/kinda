@@ -680,15 +680,30 @@ impl Screen {
         // first tick runs one band, so timing it would start later ticks
         // late.
         let costliest = ripple.plan(ripple.costliest_tick(), sweep);
+        // Each table build timed, as `drive_phases` times its one: the
+        // costliest frame's slowest as the first frame's table, later ones
+        // in `table_max`. Two `Instant::now` per build, not per row.
+        let mut first_table = Duration::from_ticks(0);
         let period = timed_frame(panel, rows.clone(), Instant::now(), times, |row, words| {
-            ripple.row(&costliest, old, new, pairs, &active, rows.start, row, words);
+            ripple.row_with(&costliest, old, new, pairs, &active, rows.start, row, words, |pairs, phase, skip| {
+                let t = Instant::now();
+                pairs.build(phase, skip);
+                first_table = first_table.max(t.elapsed());
+            });
         });
+        times.first_table = first_table;
+        let mut table_max = Duration::from_ticks(0);
+        let mut timed_build = |pairs: &mut PairTable, phase: &waveform::Phase, skip: Skip| {
+            let t = Instant::now();
+            pairs.build(phase, skip);
+            table_max = table_max.max(t.elapsed());
+        };
         // Then the first tick's frame: one band of rows, no-ops elsewhere.
         // Before the first scan that adds about a sixth of a frame to what
         // a plain update builds.
         let first = ripple.plan(0, sweep);
         for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
-            ripple.row(&first, old, new, pairs, &active, rows.start, row, words);
+            ripple.row_with(&first, old, new, pairs, &active, rows.start, row, words, &mut timed_build);
         }
         let ticks = ripple.ticks();
         let mut start = Instant::now();
@@ -701,7 +716,7 @@ impl Screen {
             start += period;
             match ripple.next_frame(tick, sweep, rows.clone()) {
                 Some(next) => {
-                    panel.scan_rewriting(rows.clone(), |row, words| ripple.row(&next, old, new, pairs, &active, rows.start, row, words));
+                    panel.scan_rewriting(rows.clone(), |row, words| ripple.row_with(&next, old, new, pairs, &active, rows.start, row, words, &mut timed_build));
                     times.rewritten_max = times.rewritten_max.max(planned.elapsed());
                 }
                 None => panel.scan(),
@@ -715,7 +730,7 @@ impl Screen {
         if late > Duration::from_micros(500) {
             log::warn!("a tick started {} us late", late.as_micros());
         }
-        (times.scans, times.tables) = (ticks, ripple.builds());
+        (times.scans, times.tables, times.table_max) = (ticks, ripple.builds(), table_max);
         (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
         period
     }

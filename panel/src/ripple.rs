@@ -195,6 +195,25 @@ impl<'w> Ripple<'w> {
     /// happens once per band.
     #[expect(clippy::too_many_arguments, reason = "phase_row's arguments and the plan; a struct for them would be built per row")]
     pub fn row(&mut self, plan: &Plan, old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, first: usize, row: usize, dst: &mut FrameRow) {
+        self.row_with(plan, old, new, pairs, active, first, row, dst, PairTable::build);
+    }
+
+    /// `row`, building the table with `build(pairs, phase, skip)`, which
+    /// must call `PairTable::build`: the firmware wraps it to time each
+    /// build.
+    #[expect(clippy::too_many_arguments, reason = "row's arguments and the build; a struct for them would be built per row")]
+    pub fn row_with(
+        &mut self,
+        plan: &Plan,
+        old: &Gray,
+        new: &Gray,
+        pairs: &mut PairTable,
+        active: &Active,
+        first: usize,
+        row: usize,
+        dst: &mut FrameRow,
+        mut build: impl FnMut(&mut PairTable, &Phase, Skip),
+    ) {
         let Some((p, phase)) = plan.phase(scan_band(row)).and_then(|p| Some((p, self.waveform.get(p)?))) else {
             dst.fill(u32::from_ne_bytes([NOOP; 4]));
             return;
@@ -202,7 +221,7 @@ impl<'w> Ripple<'w> {
         if self.built != Some(p) {
             // An equal phase elsewhere in the table needs no build.
             if self.built.and_then(|b| self.waveform.get(b)) != Some(phase) {
-                pairs.build(phase, self.skip);
+                build(pairs, phase, self.skip);
                 self.builds = self.builds.saturating_add(1);
             }
             self.built = Some(p);

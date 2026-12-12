@@ -282,3 +282,27 @@ fn a_sweep_skips_the_phases_no_pixel_needs() {
     // The text cleared: the whole clear stage, so every phase.
     assert_eq!(driven_phases(&CLEAR_DRAW, &text, &white, all.0, all.1, lead), 0..CLEAR_DRAW.len());
 }
+
+/// `row_with` calls its build exactly when `row` would build, so the
+/// firmware's timed builds are the ones `builds` counts.
+#[test]
+fn row_with_builds_through_its_closure() {
+    let (old, new) = (Gray::new(), Gray::new());
+    #[expect(clippy::large_stack_arrays, reason = "host test: the thread stack holds the table before it moves to the heap")]
+    let mut pairs = Box::new(PairTable([0; 65536]));
+    let active = old.active(&new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
+    let mut ripple = Ripple::new(&CLEAR_DRAW, Skip::Nothing);
+    let mut dst = [0u32; crate::ROW_WORDS];
+    let mut calls = 0u32;
+    for tick in 0..ripple.ticks() {
+        let plan = ripple.plan(tick, Sweep::Back);
+        for row in 0..GATE_ROWS {
+            ripple.row_with(&plan, &old, &new, &mut pairs, &active, 0, row, &mut dst, |pairs, phase, skip| {
+                calls += 1;
+                pairs.build(phase, skip);
+            });
+        }
+    }
+    assert!(calls > 0);
+    assert_eq!(calls, ripple.builds());
+}
