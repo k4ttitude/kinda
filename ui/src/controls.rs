@@ -137,7 +137,7 @@ impl TapZones {
                 let third = size.width / 3;
                 // The middle takes the remainder, so the outer zones match.
                 let middle = size.width - 2 * third;
-                // Fits: a third of a screen width (684 px) is far below i32::MAX.
+                // Fits: the screen is 684 px wide, far below i32::MAX.
                 let (left_end, right_start) = (third as i32, (third + middle) as i32);
                 [
                     (Rectangle::new(Point::zero(), Size::new(third, size.height)), Zone::PrevPage),

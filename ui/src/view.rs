@@ -613,6 +613,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
             if r.top_left.y > outer.top_left.y {
                 self.paint(|t| gfx::dotted_line(t, r.top_left.x, r.top_left.y, r.size.width, INK));
             }
+            // Fits: a zone is at most the 300 px square.
             let top = r.top_left.y + (r.size.height as i32 - font.line_height()) / 2;
             self.text(font, label, Point::new(r.top_left.x, top), r.size.width, Align::Center, INK);
         }
@@ -638,6 +639,7 @@ fn scale_into(zone: Rectangle, into: Rectangle) -> Rectangle {
     let end = zone.top_left + zone.size;
     let (x0, y0) = (sx(zone.top_left.x), sy(zone.top_left.y));
     let (x1, y1) = (sx(end.x), sy(end.y));
+    // `max(0)` makes the casts to u32 exact: an empty zone stays empty.
     Rectangle::new(into.top_left + Point::new(x0, y0), Size::new((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32))
 }
 
@@ -740,6 +742,22 @@ pub enum Control<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::TapZones;
+
+    #[test]
+    fn scaled_zones_tile_the_diagram() {
+        let into = Rectangle::new(Point::new(192, 166), Size::new(300, 300));
+        let scaled = TapZones::LeftRight.zones(SCREEN_SIZE).map(|(zone, _)| scale_into(zone, into));
+        // 684 px in thirds of 228 px: edges at 0, 100, 200 and 300 in the box.
+        let edges = scaled.map(|r| (r.top_left.x - into.top_left.x, r.top_left.x - into.top_left.x + r.size.width as i32));
+        assert_eq!(edges, [(0, 100), (100, 200), (200, 300)]);
+        assert!(scaled.iter().all(|r| r.top_left.y == into.top_left.y && r.size.height == 300));
+        // A zone of no size gives no size, not a wrapped u32.
+        let empty = scale_into(Rectangle::new(Point::new(400, 600), Size::zero()), into);
+        assert_eq!(empty.size, Size::zero());
+        // The whole screen is the whole box.
+        assert_eq!(scale_into(Rectangle::new(Point::zero(), SCREEN_SIZE), into), into);
+    }
 
     #[test]
     fn rows_combine_and_list_their_runs() {

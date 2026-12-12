@@ -91,6 +91,12 @@ impl Txt {
         &self.toc
     }
 
+    /// For tests that need contents a TXT can't give (two entries at one place).
+    #[cfg(test)]
+    pub(crate) fn toc_mut(&mut self) -> &mut Vec<TocEntry> {
+        &mut self.toc
+    }
+
     pub fn chapter(&self, index: usize) -> Doc {
         let Some(range) = self.chapters.get(index) else { return Doc::default() };
         let (start, end) = (range.start as usize, range.end as usize);

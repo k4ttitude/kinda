@@ -506,8 +506,11 @@ impl Reader {
     /// it. Chapters are contents entries, or the book's chapters when it has
     /// no contents, as in go to. Back goes to the start of the chapter the
     /// page is in, and from its first page to the chapter before, as a
-    /// music player's back button does. Returns whether the page changed:
-    /// nothing changes past the first or last chapter.
+    /// music player's back button does. Entries that start on the page
+    /// shown are skipped going back ("Part One" and "Chapter 1" often point
+    /// at the same place), so back always moves while an earlier entry
+    /// exists. Returns whether the page changed: nothing changes past the
+    /// first or last chapter.
     pub fn jump_chapter(&mut self, storage: &mut impl Storage, forward: bool) -> Result<bool, OpenError> {
         let before = (self.chapter, self.page);
         let toc_len = self.book.toc().len();
@@ -526,8 +529,7 @@ impl Reader {
                 (true, None) => Some(0),
                 (true, Some(i)) => Some(i.saturating_add(1)).filter(|&n| n < toc_len),
                 (false, None) => None,
-                (false, Some(i)) if self.on_entry_start(i) => i.checked_sub(1),
-                (false, Some(i)) => Some(i),
+                (false, Some(i)) => (0..=i).rev().find(|&j| self.starts_before_page(j)),
             };
             let Some(i) = target else { return Ok(false) };
             self.go_to_toc(storage, i)?;
@@ -535,9 +537,13 @@ impl Reader {
         Ok((self.chapter, self.page) != before)
     }
 
-    /// Whether the page shown is the one contents entry `i` starts on.
-    fn on_entry_start(&self, i: usize) -> bool {
-        self.book.toc().get(i).is_some_and(|e| e.chapter as usize == self.chapter && self.layout.page_of(self.toc_offset(i)) == self.page)
+    /// Whether contents entry `i` starts before the page shown: in an
+    /// earlier chapter, or on an earlier page of this one.
+    fn starts_before_page(&self, i: usize) -> bool {
+        self.book.toc().get(i).is_some_and(|e| {
+            let chapter = e.chapter as usize;
+            chapter < self.chapter || (chapter == self.chapter && self.layout.page_of(self.toc_offset(i)) < self.page)
+        })
     }
 
     /// Saves the position if it changed: every `SAVE_EVERY` turns, after a
@@ -680,6 +686,27 @@ mod tests {
         assert_eq!((r.position().chapter, r.page_in_chapter().0), (0, pages - 1));
         r.go_to(&mut s, Position { chapter: 0, offset: 0 }).unwrap();
         assert!(!r.turn(&mut s, false).unwrap(), "no page before the first");
+    }
+
+    /// Two contents entries on one page, as a flattened EPUB contents
+    /// gives ("Part Two" and "Chapter 2" at one file's start): back from
+    /// there reaches the entry before both, and then the book's start.
+    #[test]
+    fn previous_chapter_steps_past_entries_on_one_page() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
+        let Format::Txt(t) = &mut r.book.format else { panic!("a TXT book") };
+        t.toc_mut().insert(1, TocEntry { title: String::from("Part Two"), level: 0, chapter: 1, offset: 0 });
+        r.toc_offsets.insert(1, None);
+        r.go_to_toc(&mut s, 2).unwrap();
+        assert_eq!((r.position().chapter, r.page_in_chapter().0, r.toc_index()), (1, 0, Some(2)));
+        assert!(r.jump_chapter(&mut s, false).unwrap());
+        assert_eq!((r.position().chapter, r.page_in_chapter().0), (0, 0));
+        assert!(!r.jump_chapter(&mut s, false).unwrap(), "nothing before the first entry");
+        // Forward still steps entry by entry and lands on chapter 2's start.
+        assert!(r.jump_chapter(&mut s, true).unwrap());
+        assert_eq!((r.position().chapter, r.page_in_chapter().0), (1, 0));
     }
 
     #[test]

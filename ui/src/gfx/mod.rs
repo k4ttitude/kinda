@@ -96,6 +96,7 @@ pub fn dotted_vline<D>(target: &mut D, x: i32, top: i32, height: u32, color: Gra
 where
     D: DrawTarget<Color = Gray4>,
 {
+    // Fits: a line is at most the screen's 1216 px.
     target.draw_iter((top..top + height as i32).step_by(3).map(|y| Pixel(Point::new(x, y), color)))
 }
 

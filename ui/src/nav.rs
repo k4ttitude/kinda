@@ -1109,6 +1109,12 @@ impl<S: Storage> Ui<S> {
                     self.sleep_wanted = true;
                     return;
                 }
+                // Holding HOME set to sleep does what holding POWER does.
+                (Overlay::LowBattery(_), Event::KeyHold(Key::Home)) if self.device.controls.hold_home == HoldHome::Sleep => {
+                    self.close_overlay();
+                    self.sleep_wanted = true;
+                    return;
+                }
                 (Overlay::LowBattery(_), _) => return,
                 // The volume keys step the brightness; a swipe up closes.
                 (Overlay::Frontlight, Event::Key(Key::VolumeUp)) => return self.act(Action::LightStep { warmth: false, delta: light::STEP as i8 }),
@@ -1595,7 +1601,6 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Turns the page by `delta`, staying within the screen's pages.
     /// A mapped key's action in the reader or over its menu.
     fn mapped_key(&mut self, action: KeyAction) {
         match action {
@@ -1607,17 +1612,22 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Jumps a chapter forward or back. Over the menu, a jump closes it, as
-    /// go to does; at the book's first or last chapter nothing changes.
+    /// Jumps a chapter forward or back. On the page it shows like a page
+    /// turn: the same drive, and the look is unchanged, so a page drawn
+    /// ahead for another place is still usable. Over the menu a jump closes
+    /// it, as go to does. At the book's first or last chapter nothing changes.
     fn jump_chapter(&mut self, forward: bool) {
+        let from_page = self.screen() == Screen::Reader;
         let Some(reader) = &mut self.reader else { return };
         match reader.jump_chapter(&mut self.storage, forward) {
             Ok(false) => {}
+            Ok(true) if from_page => self.mark_same_style(Refresh::Turn),
             Ok(true) => self.after_jump(Ok(())),
             Err(e) => self.after_jump(Err(e)),
         }
     }
 
+    /// Turns the page by `delta`, staying within the screen's pages.
     fn turn(&mut self, delta: i8) {
         let screen = self.screen();
         match screen {
@@ -3374,7 +3384,7 @@ pub(super) mod tests {
         let second = at(&ui);
         assert_eq!(second.0, start.0.map(|i| i + 1));
         assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 2"));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn), "shown as a page turn");
         // Previous chapter from an entry's first page: the entry before.
         ui.handle(Event::Key(Key::Prev));
         assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 1"));
@@ -3461,6 +3471,12 @@ pub(super) mod tests {
         assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
         // Sleep, even over the pull-down.
         set_controls(&mut ui, Controls { hold_home: HoldHome::Sleep, ..Controls::default() });
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!((ui.overlay(), ui.wants_sleep()), (None, true));
+        // And over the low battery dialog, as holding POWER does.
+        let mut ui = new();
+        set_controls(&mut ui, Controls { hold_home: HoldHome::Sleep, ..Controls::default() });
+        ui.show(Overlay::LowBattery(5), None);
         ui.handle(Event::KeyHold(Key::Home));
         assert_eq!((ui.overlay(), ui.wants_sleep()), (None, true));
     }
