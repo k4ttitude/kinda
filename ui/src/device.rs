@@ -71,8 +71,8 @@ pub enum PageTurn {
     #[default]
     Fade,
     /// As `Fade`, with the gray edges' erase cut to the phases where black
-    /// and white change: no bolder old text or outline of the new text
-    /// before the crossfade.
+    /// and white change: no bolder old text, and only the faintest new
+    /// edges darken before the crossfade.
     Aligned,
     /// Every pixel at once, clearing the old text to white, then drawing
     /// the new text from white.

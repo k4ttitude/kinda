@@ -530,8 +530,9 @@ impl Screen {
         let started = Instant::now();
         let (all_phases, skip) = drive.waveform();
         // The phases before `phases` leave each pixel of the region alone,
-        // and so do those after it for `Fast`. `Fast` also scans
-        // `FAST_LEAD_PHASES` no-op phases first.
+        // and so do those after it for the page drives (`Fast`, `Aligned`,
+        // `Clear`, `Sweep`), which also scan `FAST_LEAD_PHASES` no-op
+        // phases first.
         let phases = match drive {
             Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
             Drive::Fast | Drive::Aligned | Drive::Clear | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
