@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     ROW_PIXELS,
     image::{CHUNKS, HEIGHT, WIDTH},
-    waveform::{CLEAR_DRAW, GC16_FAST},
+    waveform::{CLEAR_DRAW, CLEAR_PHASES, GC16_FAST},
 };
 
 const SWEEPS: [Sweep; 2] = [Sweep::Forward, Sweep::Back];
@@ -96,11 +96,11 @@ fn the_costliest_tick_builds_the_most_tables() {
         let most = (0..ripple.ticks()).map(|t| builds(t, &mut pairs)).max();
         assert_eq!(Some(timed), most);
     }
-    // In clear-then-draw that is a tick past the last band's start, where
-    // five bands run five different clear phases.
+    // In clear-then-draw that is a tick in the draw stage, where bands run
+    // different phases.
     let ripple = Ripple::new(&CLEAR_DRAW, Skip::Nothing);
     let tick = ripple.costliest_tick();
-    assert!(tick > 4, "tick {tick}");
+    assert!(tick > CLEAR_PHASES, "tick {tick}");
     assert_eq!(Ripple::new(&[], Skip::Nothing).costliest_tick(), 0);
 }
 
@@ -135,9 +135,13 @@ fn the_frame_is_rebuilt_only_when_the_next_tick_differs() {
 #[test]
 fn equal_phases_make_the_same_frame() {
     let rows = 0..GATE_ROWS;
+    // Every band in the clear stage, which is one phase repeated: the
+    // frame stays.
     let (a, b) = (Plan::at(10, 31, Sweep::Forward), Plan::at(11, 31, Sweep::Forward));
-    // Phases 6 to 11 of the clear stage differ (grays join at their counts).
-    assert!(!a.same_frame(&b, &CLEAR_DRAW, rows.clone()));
+    assert!(a.same_frame(&b, &CLEAR_DRAW, rows.clone()));
+    // In the draw stage grays join at their counts, so phases differ.
+    let (c, d) = (Plan::at(24, 31, Sweep::Forward), Plan::at(25, 31, Sweep::Forward));
+    assert!(!c.same_frame(&d, &CLEAR_DRAW, rows.clone()));
     // A waveform of one phase repeated: every running band has the same.
     let flat = [CLEAR_DRAW[0]; 31];
     assert!(a.same_frame(&b, &flat, rows.clone()));
@@ -243,16 +247,22 @@ fn a_frame_builds_a_table_per_band_at_most() {
     let mut pairs = Box::new(PairTable([0; 65536]));
     let active = old.active(&new, 0..GATE_ROWS, 0..CHUNKS, Skip::Nothing);
     let mut ripple = Ripple::new(&CLEAR_DRAW, Skip::Nothing);
-    let plan = ripple.plan(4, Sweep::Forward);
     let mut dst = [0u32; crate::ROW_WORDS];
-    for row in 0..GATE_ROWS {
-        ripple.row(&plan, &old, &new, &mut pairs, &active, 0, row, &mut dst);
-    }
-    // Phases 4, 3, 2, 1, 0, 0 of the clear stage. Phases 0 and 1 are the
-    // same (only black lightens; level 1 joins on phase 2), so four tables.
-    assert_eq!(CLEAR_DRAW[0], CLEAR_DRAW[1]);
-    assert!((1..4).all(|p| CLEAR_DRAW[p] != CLEAR_DRAW[p + 1]));
-    assert_eq!(ripple.builds(), 4);
+    let mut frame = |tick: usize, ripple: &mut Ripple<'_>| {
+        let plan = ripple.plan(tick, Sweep::Forward);
+        for row in 0..GATE_ROWS {
+            ripple.row(&plan, &old, &new, &mut pairs, &active, 0, row, &mut dst);
+        }
+    };
+    // Phases 4, 3, 2, 1, 0, 0: all the clear stage, one phase repeated, so
+    // one table.
+    frame(4, &mut ripple);
+    assert_eq!(ripple.builds(), 1);
+    // Phases 24, 23, 22, 21, 20, 20 of the draw stage, where a gray joins
+    // on each: five tables, the last two bands sharing one.
+    assert!((20..24).all(|p| CLEAR_DRAW[p] != CLEAR_DRAW[p + 1]));
+    frame(24, &mut ripple);
+    assert_eq!(ripple.builds(), 1 + 5);
 }
 
 /// With step 1's skip (`image::driven_phases`), a change that only darkens
@@ -260,7 +270,7 @@ fn a_frame_builds_a_table_per_band_at_most() {
 /// four ticks.
 #[test]
 fn a_sweep_skips_the_phases_no_pixel_needs() {
-    use crate::{image::driven_phases, waveform::{CLEAR_PHASES, DRAW_FRAMES, HOLD_PHASES}};
+    use crate::{image::driven_phases, waveform::{DRAW_FRAMES, HOLD_PHASES}};
     let (white, mut text) = (Gray::new(), Gray::new());
     text.fill_solid(&Rectangle::new(Point::new(100, 100), Size::new(200, 40)), Gray4::BLACK).unwrap();
     let all = (0..GATE_ROWS, 0..CHUNKS);

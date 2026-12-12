@@ -147,17 +147,22 @@ pub static GC16_FAST: [Phase; 36] = [
 /// `GC16_FAST`: every changed pixel is white at phase `CLEAR_PHASES`, and
 /// every pixel reaches its gray at `CLEAR_PHASES + DRAW_PHASES`.
 ///
-/// No balancing erase: a pixel gets as many frames as it moves, so grays
-/// rest on the counts below, worked out from `GC16_FAST`, not measured on
-/// the panel.
+/// No balancing erase: the draw gives a pixel as many frames as it moves,
+/// so grays rest on the counts below, worked out from `GC16_FAST`, not
+/// measured on the panel. The clear gives every changed pixel all 18
+/// frames, so it ends at white whatever gray it started from.
 pub static CLEAR_DRAW: [Phase; CLEAR_DRAW_PHASES] = clear_draw();
 
-/// Lighten frames from each gray to white (white needs none). Black: 18, as
-/// in `GC16_FAST` (black to white is 18 lighten frames). A gray `g`:
-/// `GC16_FAST` takes it to white with `d` darken frames, then 17 lighten,
-/// so it moves `17 - d` steps net, and that is its count here without the
-/// darken frames: level 1 has `d` 1, so 16; level 14 has `d` 11, so 6.
-pub const CLEAR_FRAMES: [u8; 16] = [18, 16, 15, 15, 15, 14, 14, 13, 13, 12, 12, 11, 10, 9, 6, 0];
+/// Lighten frames from each gray to white (white needs none): 18 for all,
+/// black's in `GC16_FAST` (black to white is 18 lighten frames). Extra
+/// lighten frames past white only hold a pixel there.
+///
+/// The first build cleared a gray `g` with its net drive in `GC16_FAST`,
+/// `17 - d` (it takes `g` to white with `d` darken frames, then 17
+/// lighten): 6 frames for level 14, 9 for 13. On the panel (2026-12-12) the
+/// sweep left some black on the white paper while it ran, which points at
+/// grays not reaching white before the draw.
+pub const CLEAR_FRAMES: [u8; 16] = [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 0];
 
 /// Darken frames from white to each gray. Black: 11, `GC16_FAST`'s white to
 /// black. A gray `g`: `GC16_FAST` takes white to it with `D` darken frames
@@ -314,9 +319,12 @@ mod tests {
         let black_to_white = codes(&GC16_FAST, 0, 15);
         assert_eq!(usize::from(CLEAR_FRAMES[0]), count(&black_to_white, LIGHT));
         assert_eq!(count(&black_to_white, DARK), 0);
-        for (gray, &clear) in CLEAR_FRAMES.iter().enumerate().take(15).skip(1) {
+        // Every gray clears as long as black, and at least as long as its
+        // net drive to white in `GC16_FAST`.
+        for (gray, &clear) in CLEAR_FRAMES.iter().enumerate().take(15) {
             let to_white = codes(&GC16_FAST, gray, 15);
-            assert_eq!(usize::from(clear), count(&to_white, LIGHT) - count(&to_white, DARK), "{gray} to white");
+            assert_eq!(clear, CLEAR_FRAMES[0], "{gray} to white");
+            assert!(usize::from(clear) >= count(&to_white, LIGHT) - count(&to_white, DARK), "{gray} to white");
         }
         for (gray, &draw) in DRAW_FRAMES.iter().enumerate().take(15) {
             let from_white = codes(&GC16_FAST, 15, gray);
