@@ -25,7 +25,7 @@ use crate::{
     device::Device,
     light::{self, Light},
     cover::{self, CoverError, Fit, Image},
-    device::{Display, LockSource, PageTurn, Power},
+    device::{AlignedScope, Display, LockSource, PageTurn, Power},
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
@@ -238,6 +238,12 @@ pub enum Action {
     SetRefreshEvery(u8),
     /// Display settings: how reader pages turn.
     SetPageTurn(PageTurn),
+    /// Temporary tuning (remove once values are picked): the phase Aligned
+    /// cuts erases before.
+    SetAlignedCutFrom(u8),
+    /// Temporary tuning (remove once values are picked): which transitions
+    /// Aligned cuts.
+    SetAlignedScope(AlignedScope),
     /// Display settings: open the frontlight pull-down.
     PullDown,
     /// Close the overlay (the low battery dialog's OK, a tap below the
@@ -918,7 +924,20 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// How often the firmware gives a screen change the full GC16.
+    /// Saves new display settings picked on the Display screen at once,
+    /// and redraws it: a page turn style change shows or hides Aligned's
+    /// tuning rows.
+    fn set_display(&mut self, display: Display) {
+        if display != self.device.display {
+            self.device.display = display;
+            self.device_unsaved.display = true;
+            self.save_device();
+            self.mark(Refresh::Partial);
+        }
+    }
+
+    /// The display settings: how often the firmware gives a screen change
+    /// the full GC16, and how it turns reader pages.
     pub fn display(&self) -> Display {
         self.device.display
     }
@@ -1186,14 +1205,9 @@ impl<S: Storage> Ui<S> {
                 }
                 self.act(Action::Back);
             }
-            Action::SetPageTurn(page_turn) => {
-                if page_turn != self.device.display.page_turn {
-                    self.device.display = Display { page_turn, ..self.device.display };
-                    self.device_unsaved.display = true;
-                    self.save_device();
-                    self.mark(Refresh::Partial);
-                }
-            }
+            Action::SetPageTurn(page_turn) => self.set_display(Display { page_turn, ..self.device.display }),
+            Action::SetAlignedCutFrom(aligned_cut_from) => self.set_display(Display { aligned_cut_from, ..self.device.display }),
+            Action::SetAlignedScope(aligned_scope) => self.set_display(Display { aligned_scope, ..self.device.display }),
             Action::PullDown => self.show(Overlay::Frontlight, None),
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
@@ -3249,44 +3263,64 @@ pub(super) mod tests {
         const ROW_PX: i32 = 96;
         const PILL_PX: i32 = 48;
         const INSIDE_PX: i32 = 4;
-        // Its third row, under Full refresh and Frontlight: two options in
-        // the last two of the three cells.
-        let top = HEADER_PX + 2 * ROW_PX;
         let label_w = CONTENT_WIDTH * 2 / 5;
         let column = ((CONTENT_WIDTH - label_w) / 3) as i32;
         let left = LEFT + label_w as i32;
-        let (aligned, sweep) = (left + column + column / 2, left + 2 * column + column / 2);
-        // Filled (black) is the option that's on: a pixel just inside each
+        // The middle of cell `i` of 3; a group of two takes cells 1 and 2.
+        let cell = |i: i32| left + i * column + column / 2;
+        // Its third row, under Full refresh and Frontlight: Fade, Aligned,
+        // Sweep. Aligned adds two tuning rows under it.
+        let top = HEADER_PX + 2 * ROW_PX;
+        let middle = |row: i32| top + row * ROW_PX + ROW_PX / 2;
+        // Filled (black) is the option that's on: a pixel just inside the
         // cell's top-left corner, away from its text.
-        let cell_top = top + (ROW_PX - PILL_PX) / 2 + INSIDE_PX;
-        let row_h = ROW_PX;
-        let filled = |ui: &Ui, x: i32| {
+        let filled = |ui: &Ui, row: i32, i: i32| {
             let pixels = full_frame(ui);
-            let at = |x: i32| pixels.0[(cell_top as u32 * crate::SCREEN_SIZE.width) as usize + x as usize];
-            at(x - column / 2 + INSIDE_PX) == 0
+            let y = top + row * ROW_PX + (ROW_PX - PILL_PX) / 2 + INSIDE_PX;
+            let x = cell(i) - column / 2 + INSIDE_PX;
+            pixels.0[(y as u32 * crate::SCREEN_SIZE.width) as usize + x as usize] == 0
         };
         let mut ui = new();
-        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
+        assert_eq!(ui.display().page_turn, PageTurn::Fade);
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        assert!(filled(&ui, aligned) && !filled(&ui, sweep));
-        tap(&mut ui, sweep, top + row_h / 2);
-        assert_eq!(ui.screen(), Screen::Display);
+        assert_eq!([0, 1, 2].map(|i| filled(&ui, 0, i)), [true, false, false]);
+        tap(&mut ui, cell(2), middle(0));
         assert_eq!(ui.display().page_turn, PageTurn::Sweep);
-        // The row changes in place.
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        assert!(!filled(&ui, aligned) && filled(&ui, sweep));
+        assert_eq!([0, 1, 2].map(|i| filled(&ui, 0, i)), [false, false, true]);
         assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Sweep);
         // The interval stays as it was.
         assert_eq!(ui.display().refresh_every, crate::device::DEFAULT_REFRESH_EVERY);
         // The option that's on again: nothing changes.
-        tap(&mut ui, sweep, top + row_h / 2);
+        tap(&mut ui, cell(2), middle(0));
         assert_eq!(rendered(&mut ui), None);
-        tap(&mut ui, aligned, top + row_h / 2);
+        // Aligned: its tuning rows show, cut from 16 and Edges.
+        tap(&mut ui, cell(1), middle(0));
         assert_eq!(ui.display().page_turn, PageTurn::Aligned);
+        rendered(&mut ui);
+        assert_eq!([1, 2].map(|i| filled(&ui, 2, i)), [true, false]);
+        // The cut-from row steps 16, 4, 8 on taps; the scope row picks All.
+        tap(&mut ui, 342, middle(1));
+        assert_eq!(ui.display().aligned_cut_from, 4);
+        rendered(&mut ui);
+        tap(&mut ui, 342, middle(1));
+        assert_eq!(ui.display().aligned_cut_from, 8);
+        rendered(&mut ui);
+        tap(&mut ui, cell(2), middle(2));
+        assert_eq!(ui.display().aligned_scope, AlignedScope::All);
+        rendered(&mut ui);
+        assert_eq!([1, 2].map(|i| filled(&ui, 2, i)), [false, true]);
+        let saved = Device::load(&mut ui.storage).unwrap().display;
+        assert_eq!((saved.page_turn, saved.aligned_cut_from, saved.aligned_scope), (PageTurn::Aligned, 8, AlignedScope::All));
+        // Fade again: the tuning rows go, their values stay.
+        tap(&mut ui, cell(0), middle(0));
+        rendered(&mut ui);
+        tap(&mut ui, 342, middle(1));
+        assert_eq!(ui.display().aligned_cut_from, 8, "no tuning row there now");
         let ui = Ui::new(ui.storage);
-        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
+        assert_eq!((ui.display().page_turn, ui.display().aligned_cut_from), (PageTurn::Fade, 8));
     }
 
     #[test]

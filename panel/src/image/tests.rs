@@ -104,6 +104,8 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
     let mut pairs = Box::new(PairTable([0; 65536]));
     // Gate rows 300..380 hold all three kinds of chunk.
     let rows = 300..380;
+    let aligned_all = aligned(16, waveform::AlignedScope::All);
+    let aligned_edges = aligned(8, waveform::AlignedScope::Edges);
     let cases = [
         (&waveform::DU[..], Skip::Nothing, 0..CHUNKS),
         (&waveform::GC16[..], Skip::Nothing, 0..CHUNKS),
@@ -112,7 +114,8 @@ fn frames_match_the_waveforms_pixel_by_pixel() {
         // A tap's region: chunks outside it stay no-ops.
         (&waveform::GC16_FAST[..], Skip::Nothing, 10..30),
         (&waveform::CLEAR_DRAW[..], Skip::Nothing, 0..CHUNKS),
-        (&waveform::ALIGNED[..], Skip::Nothing, 0..CHUNKS),
+        (&aligned_all[..], Skip::Nothing, 0..CHUNKS),
+        (&aligned_edges[..], Skip::Nothing, 0..CHUNKS),
     ];
     for (wf, skip, chunks) in cases {
         let active = old.active(&new, rows.clone(), chunks.clone(), skip);
@@ -158,11 +161,11 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         for to in (0..16).filter(|&to| to != from) {
             assert!(waveform::GC16_FAST.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
             assert!(waveform::CLEAR_DRAW.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
-            assert!(waveform::ALIGNED.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            assert!(aligned(16, waveform::AlignedScope::All).iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
         }
     }
     // No table uses the undefined code 11.
-    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::CLEAR_DRAW).chain(&waveform::ALIGNED) {
+    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::CLEAR_DRAW).chain(&aligned(16, waveform::AlignedScope::All)) {
         for to in 0..16 {
             for from in 0..16 {
                 assert_ne!(code(phase, from, to), 3);
@@ -436,17 +439,30 @@ fn driven_phases_skip_the_no_op_lead_in_and_tail() {
 }
 
 /// A page with every gray (`text_pages`, as anti-aliased text has): the
-/// trimmed GC16 starts at phase 0, `ALIGNED` where the faint grays' tails
-/// start (phase 12 for these pages' level 13 edges) less the lead phase.
-/// Black and white pages are the same in both.
+/// trimmed GC16 starts at phase 0, Aligned cutting every erase from 16
+/// where the faint grays' tails start (phase 12 for these pages' level 13
+/// edges) less the lead phase; cutting only edges to white leaves the other
+/// erases, so it starts at 0. Black and white pages are the same in all.
 #[test]
 fn aligned_starts_a_gray_page_at_the_window() {
     let all = || (0..GATE_ROWS, 0..CHUNKS);
     let (old, new) = text_pages();
     let ((rows, chunks), (rows2, chunks2)) = (all(), all());
     assert_eq!(driven_phases(&waveform::GC16_FAST, &old, &new, rows, chunks, 1), 0..35);
-    assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows2, chunks2, 1), 11..35);
+    let (all_cut, edges_cut) = (aligned(16, waveform::AlignedScope::All), aligned(16, waveform::AlignedScope::Edges));
+    assert_eq!(driven_phases(&all_cut, &old, &new, rows2, chunks2, 1), 11..35);
+    let (rows, chunks) = all();
+    assert_eq!(driven_phases(&edges_cut, &old, &new, rows, chunks, 1), 0..35);
     let (old, new) = black_text_pages();
-    let ((rows, chunks), (rows2, chunks2)) = (all(), all());
-    assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows, chunks, 1), driven_phases(&waveform::GC16_FAST, &old, &new, rows2, chunks2, 1));
+    let fast = driven_phases(&waveform::GC16_FAST, &old, &new, 0..GATE_ROWS, 0..CHUNKS, 1);
+    for table in [all_cut, edges_cut] {
+        assert_eq!(driven_phases(&table, &old, &new, 0..GATE_ROWS, 0..CHUNKS, 1), fast);
+    }
+}
+
+/// `waveform::aligned_into` into a fresh table.
+fn aligned(from_phase: usize, scope: waveform::AlignedScope) -> waveform::FastTable {
+    let mut table = waveform::GC16_FAST;
+    waveform::aligned_into(&mut table, waveform::AlignedCut { from_phase, scope });
+    table
 }

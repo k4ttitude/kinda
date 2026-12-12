@@ -179,7 +179,12 @@ pub const PAGES: &str = "pages";
 pub const OFF: &str = "Off";
 pub const PAGE_TURN: &str = "Page turn";
 /// The page turn styles, as `device::PageTurn` lists them.
-pub const PAGE_TURNS: [&str; 2] = ["Aligned", "Sweep"];
+pub const PAGE_TURNS: [&str; 3] = ["Fade", "Aligned", "Sweep"];
+// Temporary tuning rows for Aligned (remove once values are picked).
+pub const ALIGNED_CUT_FROM: &str = "Aligned cut from";
+pub const ALIGNED_CUTS: &str = "Aligned cuts";
+/// As `device::AlignedScope` lists them.
+pub const ALIGNED_SCOPES: [&str; 2] = ["Edges", "All"];
 pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
 // Library and book details (M4 round 4).

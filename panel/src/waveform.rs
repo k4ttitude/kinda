@@ -242,8 +242,40 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
     table
 }
 
-/// `GC16_FAST` with every transition moved inside the window where black
-/// and white change: no erase drive before `ALIGNED_FIRST_PHASE`. With
+/// Which transitions `aligned_into` cuts the erase of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignedScope {
+    /// Only grays going to white (old edges clearing): their pre-darken is
+    /// what makes old text look bolder before the crossfade.
+    Edges,
+    /// Every transition with an erase.
+    All,
+}
+
+/// How `aligned_into` trims `GC16_FAST`: the erase of the transitions
+/// `scope` names loses its phases before `from_phase`. A temporary tuning
+/// knob (2026-12-12): Aligned left white specks inside black strokes on the
+/// panel that the host can't explain, so the cut is tried on the device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AlignedCut {
+    pub from_phase: usize,
+    pub scope: AlignedScope,
+}
+
+/// For the update log line: `N=12, All`.
+impl core::fmt::Debug for AlignedCut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "N={}, {:?}", self.from_phase, self.scope)
+    }
+}
+
+/// The `from_phase` choices the tuning setting offers.
+pub const ALIGNED_CUT_PHASES: [usize; 4] = [4, 8, 12, 16];
+
+/// A table of `GC16_FAST`'s length, as `aligned_into` fills.
+pub type FastTable = [Phase; GC16_FAST.len()];
+
+/// Fills `table` with `GC16_FAST`, less the erase phases `cut` removes. With
 /// anti-aliasing on, `GC16_FAST` drives gray edges from phase 1: old edges
 /// darken before they clear (bolder old text), old black lightens towards a
 /// new edge, and new edges darken from phase 11, before the black and white
@@ -255,45 +287,49 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
 /// back to black for a gray, a gray darkens before it lightens to white.
 /// White starts at a rail and goes straight to black, so it has no erase.
 /// The rest, the run to a rail and the gray tail that sets the final level,
-/// is the tail. Phases of the erase before `ALIGNED_FIRST_PHASE` become
-/// no-ops; everything from there on, and the whole tail, stays as in
-/// `GC16_FAST`, so every transition ends on the same phase. Unchanged
-/// pixels (the reinforcement of black and white) stay as they are.
+/// is the tail. For each transition `cut.scope` names, phases of its erase
+/// before `cut.from_phase` become no-ops; everything from there on, and the
+/// whole tail, stays as in `GC16_FAST`, so every transition ends on the same
+/// phase. Unchanged pixels (the reinforcement of black and white) stay as
+/// they are. A `from_phase` of 0 gives `GC16_FAST` itself.
 ///
-/// One more change: a gray going to white (levels 1 to 14) loses its
-/// pre-darken with the erase, which left it 17 lighten frames, net -17
-/// against `GC16_FAST`'s -6 to -16. It now gets `GC16_FAST`'s net count
-/// (16 for level 1, 9 for 13, 6 for 14), the last of its lighten frames,
-/// so it still ends on phase 32 and starts at 17 to 27. Black to white is
-/// unchanged. 224 of the 240 changed transitions differ from `GC16_FAST`.
+/// Turn lengths on an anti-aliased page (Dune, `frame_bench`): `All` starts
+/// at phase 4, 8, 11 or 11 for a cut from 4, 8, 12 or 16, as the erases of
+/// darker targets start that late; `Edges` leaves those erases, so a page
+/// still starts at phase 0, `GC16_FAST`'s length, and only drops the
+/// pre-darken that makes old text bolder.
 ///
-/// History on the panel (2026-12-12): the first build (cut every erase,
-/// gray to white at 17 frames) left tiny white specks inside black strokes
-/// after a few turns, which a full GC16 cleared. Keeping the erase of every
-/// transition to black (round 5) didn't remove them, so a speck pixel's own
-/// drive isn't the cause. The guess now is the extra lightening of old edge
-/// pixels next to strokes pulling their black neighbours lighter.
-///
-/// Transitions to the light grays (levels 8 to 14) have tails that start
-/// before the window, at phase 11 to 15; new faint edges on white keep
-/// their `GC16_FAST` start (white to 13 at 12). The UI draws levels 0 to
-/// 10, 13 and 15 (`image::LEVEL`), so a page's first driven phase is 12,
-/// and the scan starts at 11 with the lead phase; level 14, which would
-/// start at 11, isn't drawn today. Grays lose part or all of their erase:
-/// watch for edge ghosting between full refreshes. The erase also balanced
-/// the drive. Counted in darken minus lighten frames, white to a gray and
-/// back nets as in `GC16_FAST` (-5 for level 13 or 8), but black to 8 and
-/// back nets +15 against -2, and level 7 to black and back +16 against -1.
-/// The worst round trip between levels the UI draws is 2 to 5 and back,
-/// +18 (`GC16_FAST`'s worst is -10, between 9 and 13).
-/// Anti-aliased edges make these round trips every turn, and a full GC16
-/// doesn't undo charge already applied, so long use may leave ghosting a
-/// refresh can't clear.
-pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned();
-
-/// The first phase `ALIGNED` lets an erase drive: the first phase that
-/// moves black or white in `GC16_FAST` (black to white starts at 16).
-const ALIGNED_FIRST_PHASE: usize = 16;
+/// History on the panel (2026-12-12): `All` from 16, with gray to white
+/// cleared by 17 frames, left tiny white specks inside black strokes after
+/// a few turns, which a full GC16 cleared. Keeping the erase of every
+/// transition to black (round 5) and clearing gray to white by its net
+/// drive (round 6) both still showed them. What's left in common is the cut
+/// erase of targets 1 to 14 and the missing pre-darken of gray to white,
+/// never tried apart: the two settings here try them on the panel. Cutting
+/// erases also worsens DC balance (black to level 8 and back nets +15
+/// darken frames with `All` from 16, against -2): watch for ghosting.
+pub fn aligned_into(table: &mut FastTable, cut: AlignedCut) {
+    *table = GC16_FAST;
+    for (p, phase) in table.iter_mut().enumerate() {
+        for (to, row) in phase.iter_mut().enumerate() {
+            let cuts = match cut.scope {
+                AlignedScope::Edges => to == WHITE,
+                AlignedScope::All => true,
+            };
+            if !cuts {
+                continue;
+            }
+            for (from, tails) in GC16_FAST_TAILS.iter().enumerate() {
+                let tail = tails.get(to).copied().unwrap_or(0);
+                if from != to && p < cut.from_phase.min(tail)
+                    && let Some(byte) = row.get_mut(from / 4)
+                {
+                    *byte &= !(0b11 << (6 - 2 * (from % 4)));
+                }
+            }
+        }
+    }
+}
 
 /// The code `table` gives `from` to `to` in phase `p`.
 const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
@@ -301,7 +337,7 @@ const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
 }
 
 /// The phase `from` to `to`'s tail starts on in `GC16_FAST`: after its
-/// erase if it has one (see `ALIGNED`), else its first drive phase.
+/// erase if it has one (see `aligned_into`), else its first drive phase.
 /// `GC16_FAST.len()` if no phase drives it.
 const fn gc16_fast_tail(from: usize, to: usize) -> usize {
     let len = GC16_FAST.len();
@@ -324,56 +360,20 @@ const fn gc16_fast_tail(from: usize, to: usize) -> usize {
     first
 }
 
-/// Phases of `table` that give `from` to `to` the code `code`.
-const fn count_code(table: &[Phase], from: usize, to: usize, code: u8) -> usize {
-    let (mut p, mut n) = (0, 0);
-    while p < table.len() {
-        if code_of(table, from, to, p) == code {
-            n += 1;
-        }
-        p += 1;
-    }
-    n
-}
-
-/// How far `GC16_FAST` moves `from` to white net: its lighten frames less
-/// its darken frames (17 less the pre-darken for a gray).
-const fn gc16_fast_net_lighten(from: usize) -> usize {
-    count_code(&GC16_FAST, from, WHITE, LIGHT).saturating_sub(count_code(&GC16_FAST, from, WHITE, DARK))
-}
-
-const fn aligned() -> [Phase; GC16_FAST.len()] {
-    let mut table = GC16_FAST;
+/// `gc16_fast_tail` for every `[from][to]`, worked out when building.
+const GC16_FAST_TAILS: [[usize; 16]; 16] = {
+    let mut tails = [[0; 16]; 16];
     let mut from = 0;
     while from < 16 {
         let mut to = 0;
         while to < 16 {
-            let tail = gc16_fast_tail(from, to);
-            let keep = if tail < ALIGNED_FIRST_PHASE { tail } else { ALIGNED_FIRST_PHASE };
-            let mut p = 0;
-            while from != to && p < keep {
-                table[p][to][from / 4] &= !(0b11 << (6 - 2 * (from % 4)));
-                p += 1;
-            }
-            if to == WHITE && from != BLACK && from != WHITE {
-                // Gray to white: as many lighten frames as `GC16_FAST`
-                // moves it net, the last ones, so it ends where it did.
-                let mut extra = count_code(&table, from, to, LIGHT) - gc16_fast_net_lighten(from);
-                let mut p = 0;
-                while extra > 0 && p < table.len() {
-                    if code_of(&table, from, to, p) == LIGHT {
-                        table[p][to][from / 4] &= !(0b11 << (6 - 2 * (from % 4)));
-                        extra -= 1;
-                    }
-                    p += 1;
-                }
-            }
+            tails[from][to] = gc16_fast_tail(from, to);
             to += 1;
         }
         from += 1;
     }
-    table
-}
+    tails
+};
 
 #[cfg(test)]
 mod tests {
@@ -475,115 +475,82 @@ mod tests {
         codes(table, from, to).iter().position(|&c| c != 0)
     }
 
+    /// `aligned_into` into a fresh table.
+    fn aligned(from_phase: usize, scope: AlignedScope) -> FastTable {
+        let mut table = GC16_FAST;
+        aligned_into(&mut table, AlignedCut { from_phase, scope });
+        table
+    }
+
+    const SCOPES: [AlignedScope; 2] = [AlignedScope::Edges, AlignedScope::All];
+
     #[test]
-    fn aligned_cuts_only_the_erase_before_the_window() {
-        let mut changed = 0;
-        for from in 0..16 {
-            for to in 0..16 {
-                let (fast, aligned) = (codes(&GC16_FAST, from, to), codes(&ALIGNED, from, to));
-                changed += usize::from(aligned != fast);
-                if from == to {
-                    assert_eq!(aligned, fast, "{from} stays");
-                    continue;
-                }
-                // Same last drive phase, so every transition ends together.
-                let last = |c: &[u8]| c.iter().rposition(|&x| x != 0);
-                assert_eq!(last(&aligned), last(&fast), "{from} to {to}");
-                assert!(last(&aligned).is_some(), "{from} to {to} still driven");
-                if to == 15 && from != 0 {
-                    // Gray to white: its own test below.
-                    continue;
-                }
-                let tail = gc16_fast_tail(from, to);
-                for (p, (&a, &f)) in aligned.iter().zip(&fast).enumerate() {
-                    if p >= ALIGNED_FIRST_PHASE.min(tail) {
-                        // The window and the whole tail: as in `GC16_FAST`.
-                        assert_eq!(a, f, "{from} to {to}, phase {p}");
-                    } else {
-                        assert_eq!(a, 0, "{from} to {to}, phase {p}: no drive before the window");
+    fn no_cut_is_gc16_fast() {
+        for scope in SCOPES {
+            assert_eq!(aligned(0, scope), GC16_FAST, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn aligned_cuts_only_the_erase_before_its_phase() {
+        for scope in SCOPES {
+            for n in ALIGNED_CUT_PHASES {
+                let table = aligned(n, scope);
+                for from in 0..16 {
+                    for to in 0..16 {
+                        let (fast, cut) = (codes(&GC16_FAST, from, to), codes(&table, from, to));
+                        let named = match scope {
+                            AlignedScope::Edges => to == 15,
+                            AlignedScope::All => true,
+                        };
+                        if from == to || !named {
+                            assert_eq!(cut, fast, "{scope:?} {n}: {from} to {to} untouched");
+                            continue;
+                        }
+                        let keep = n.min(gc16_fast_tail(from, to));
+                        for (p, (&c, &f)) in cut.iter().zip(&fast).enumerate() {
+                            // Before the cut nothing; from it on, and the
+                            // whole tail, as in `GC16_FAST`.
+                            assert_eq!(c, if p < keep { 0 } else { f }, "{scope:?} {n}: {from} to {to}, phase {p}");
+                        }
+                        let last = |c: &[u8]| c.iter().rposition(|&x| x != 0);
+                        assert_eq!(last(&cut), last(&fast), "{scope:?} {n}: {from} to {to}");
+                        assert!(last(&cut).is_some(), "{scope:?} {n}: {from} to {to} still driven");
                     }
                 }
             }
         }
-        // As the doc says.
-        assert_eq!(changed, 224);
     }
 
-    /// Gray to white: lighten only, as far as `GC16_FAST` moves it net,
-    /// ending where it did.
-    #[test]
-    fn aligned_clears_a_gray_to_white_by_its_net_drive() {
-        let mut counts = Vec::new();
-        for from in 1..15 {
-            let (fast, aligned) = (codes(&GC16_FAST, from, 15), codes(&ALIGNED, from, 15));
-            assert_eq!(count(&aligned, DARK), 0, "{from}: no pre-darken");
-            assert_eq!(count(&aligned, LIGHT), count(&fast, LIGHT) - count(&fast, DARK), "{from}: net drive");
-            assert!(first_drive(&ALIGNED, from, 15) >= Some(ALIGNED_FIRST_PHASE), "{from}");
-            // The last of `GC16_FAST`'s lighten frames, in one run.
-            let lights: Vec<usize> = (0..aligned.len()).filter(|&p| aligned[p] == LIGHT).collect();
-            assert!(lights.windows(2).all(|w| w[1] == w[0] + 1), "{from}: {aligned:?}");
-            assert!(lights.iter().all(|&p| fast[p] == LIGHT), "{from}");
-            counts.push(lights.len());
-        }
-        assert_eq!(counts, [16, 15, 15, 15, 14, 14, 13, 13, 12, 12, 11, 10, 9, 6]);
-        // Black to white stays as it was.
-        assert_eq!(codes(&ALIGNED, 0, 15), codes(&GC16_FAST, 0, 15));
+    /// The earliest phase any transition starts on, which is where an
+    /// anti-aliased page starts.
+    fn earliest(table: &[Phase]) -> Option<usize> {
+        (0..16).flat_map(|f| (0..16).filter(move |&t| t != f).map(move |t| (f, t))).filter_map(|(f, t)| first_drive(table, f, t)).min()
     }
 
     #[test]
-    fn aligned_moves_every_erase_into_the_window() {
-        // Black, white and levels 1 to 7: nothing before phase 16. To black
-        // that cuts the gray's lighten erase (11 frames from phase 10 for
-        // level 7) to the phases from 16.
-        for to in (0..8).chain([15]) {
-            for from in (0..16).filter(|&f| f != to) {
-                assert!(first_drive(&ALIGNED, from, to) >= Some(ALIGNED_FIRST_PHASE), "{from} to {to}");
-            }
+    fn aligned_starts_where_its_cut_lets_it() {
+        let all: Vec<Option<usize>> = ALIGNED_CUT_PHASES.iter().map(|&n| earliest(&aligned(n, AlignedScope::All))).collect();
+        assert_eq!(all, [Some(4), Some(8), Some(11), Some(11)]);
+        // `Edges` leaves the other erases, so a page starts at 0 as before.
+        for n in ALIGNED_CUT_PHASES {
+            assert_eq!(earliest(&aligned(n, AlignedScope::Edges)), Some(0), "{n}");
         }
-        assert_eq!(count(&codes(&GC16_FAST, 7, 0), LIGHT), 11);
-        assert_eq!(count(&codes(&ALIGNED, 7, 0), LIGHT), 5);
-        // Old black to a mid gray no longer erases from phase 1.
-        assert_eq!(first_drive(&GC16_FAST, 0, 11), Some(1));
-        assert!(first_drive(&ALIGNED, 0, 11) >= Some(12));
-        // The light grays' tails, the run to black and back, start before
-        // the window. Level 13 starts at 11, from 14 (its tail starts at 11
-        // after an erase on phases 2 to 10); from black it starts at 12,
-        // where it was 1, and from white at 12 as before. That is the
-        // earliest any transition starts.
-        let start = |to: usize| (0..16).filter(|&f| f != to).filter_map(|f| first_drive(&ALIGNED, f, to)).min();
-        let starts: Vec<Option<usize>> = (8..15).map(start).collect();
-        assert_eq!(starts, [Some(15), Some(15), Some(14), Some(12), Some(13), Some(11), Some(11)]);
-        assert_eq!(first_drive(&ALIGNED, 0, 13), Some(12));
-        assert_eq!(first_drive(&ALIGNED, 14, 13), Some(11));
-        assert_eq!(first_drive(&ALIGNED, 15, 13), Some(12));
-        // White has no erase: its transitions stay whole.
-        for to in 0..15 {
-            assert_eq!(codes(&ALIGNED, 15, to), codes(&GC16_FAST, 15, to), "white to {to}");
+        assert_eq!(earliest(&GC16_FAST), Some(0));
+        // From 16, old gray edges no longer darken before they clear: 13 to
+        // white was 8 darken phases from phase 8.
+        assert_eq!(count(&codes(&GC16_FAST, 13, 15), DARK), 8);
+        for scope in SCOPES {
+            assert_eq!(count(&codes(&aligned(16, scope), 13, 15), DARK), 0, "{scope:?}");
         }
+        // Black to white has no erase: untouched.
+        assert_eq!(codes(&aligned(16, AlignedScope::All), 0, 15), codes(&GC16_FAST, 0, 15));
     }
 
-    /// The round trips the doc counts: white to a gray and back nets as in
-    /// `GC16_FAST`, black to a gray and back doesn't.
     #[test]
-    fn aligned_round_trips_net_as_the_doc_says() {
-        let net = |table: &[Phase], a: usize, b: usize| {
-            let (there, back) = (codes(table, a, b), codes(table, b, a));
-            // At most 2 × 36 frames each way: they fit an `i32`.
-            let frames = |code| i32::try_from(count(&there, code) + count(&back, code)).unwrap_or(i32::MAX);
-            frames(DARK) - frames(LIGHT)
-        };
-        for gray in [8, 13] {
-            assert_eq!(net(&ALIGNED, 15, gray), net(&GC16_FAST, 15, gray), "white to {gray}");
-            assert_eq!(net(&GC16_FAST, 15, gray), -5);
-        }
-        assert_eq!((net(&ALIGNED, 0, 8), net(&GC16_FAST, 0, 8)), (15, -2));
-        assert_eq!((net(&ALIGNED, 7, 0), net(&GC16_FAST, 7, 0)), (16, -1));
-        // The worst pair among the levels the UI draws.
-        let mut drawn: Vec<usize> = crate::image::LEVEL.iter().map(|&l| usize::from(l)).collect();
-        drawn.dedup();
-        let worst = |table: &[Phase]| drawn.iter().flat_map(|&a| drawn.iter().map(move |&b| (a, b))).filter(|(a, b)| a < b).map(|(a, b)| net(table, a, b)).max_by_key(|n| n.abs());
-        assert_eq!((worst(&ALIGNED), worst(&GC16_FAST)), (Some(18), Some(-10)));
-        assert_eq!(net(&ALIGNED, 2, 5), 18);
+    fn the_cut_shows_in_the_log() {
+        let cut = AlignedCut { from_phase: 12, scope: AlignedScope::All };
+        assert_eq!(std::format!("{cut:?}"), "N=12, All");
     }
 
 }

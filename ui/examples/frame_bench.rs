@@ -29,7 +29,7 @@ use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
     image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     ripple::{Ripple, Sweep},
-    waveform,
+    waveform::{self, AlignedCut, AlignedScope},
 };
 use kinda_ui::{
     fonts::Family,
@@ -178,25 +178,37 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// page turn scans before the first driven one. Keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
-/// For the trimmed GC16 (`GC16_FAST`, page turns before Aligned, and other
-/// screens today) and Aligned (`ALIGNED`) on every phase at once:
-/// the phases each turn drives (`driven_phases` with the firmware's lead
+/// For Fade (`GC16_FAST`, also other screens) and Aligned at each of its
+/// tuning choices (`waveform::aligned_into`), on every phase at once: the
+/// phases each turn drives (`driven_phases` with the firmware's lead
 /// phases) and the tables it builds (one per phase that differs from the one
 /// before), as means over the turns.
 fn print_phase_counts(images: &[Gray]) {
-    for (name, table) in [("fade", &waveform::GC16_FAST[..]), ("aligned", &waveform::ALIGNED[..])] {
-        let (mut phases, mut tables, mut turns) = (0usize, 0usize, 0usize);
-        for w in images.windows(2) {
-            let [old, new] = w else { continue };
-            let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, FAST_LEAD_PHASES);
-            let run = table.get(driven).unwrap_or(&[]);
-            phases += run.len();
-            tables += run.iter().enumerate().filter(|&(i, p)| i == 0 || run.get(i - 1) != Some(p)).count();
-            turns += 1;
+    print_table_counts("fade", &waveform::GC16_FAST, images);
+    for scope in [AlignedScope::Edges, AlignedScope::All] {
+        for from_phase in waveform::ALIGNED_CUT_PHASES {
+            let mut table = waveform::GC16_FAST;
+            let cut = AlignedCut { from_phase, scope };
+            waveform::aligned_into(&mut table, cut);
+            print_table_counts(&format!("aligned({cut:?})"), &table, images);
         }
-        let turns = turns.max(1) as f64;
-        println!("{name}: {:.1} phases a turn, {:.1} tables", phases as f64 / turns, tables as f64 / turns);
     }
+}
+
+/// One line of `print_phase_counts`.
+fn print_table_counts(name: &str, table: &[waveform::Phase], images: &[Gray]) {
+    let (mut phases, mut tables, mut turns, mut first) = (0usize, 0usize, 0usize, usize::MAX);
+    for w in images.windows(2) {
+        let [old, new] = w else { continue };
+        let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, FAST_LEAD_PHASES);
+        first = first.min(driven.start);
+        let run = table.get(driven).unwrap_or(&[]);
+        phases += run.len();
+        tables += run.iter().enumerate().filter(|&(i, p)| i == 0 || run.get(i - 1) != Some(p)).count();
+        turns += 1;
+    }
+    let turns = turns.max(1) as f64;
+    println!("{name}: {:.1} phases a turn from phase {first}, {:.1} tables", phases as f64 / turns, tables as f64 / turns);
 }
 
 /// A forward sweep of clear-then-draw from `old` to `new`: the busiest
