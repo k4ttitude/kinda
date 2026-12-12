@@ -259,7 +259,8 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
 /// changed transitions lose 1 to 11 phases.
 ///
 /// Transitions to black keep their whole `GC16_FAST` sequence: a gray
-/// lightens for 8 to 11 phases from phase 10, then darkens to black. The
+/// lightens for 8 to 11 phases, starting at phase 10 to 13 (levels 1 to 12
+/// at 10, 13 at 11, 14 at 13), then darkens to black. The
 /// first build cut every erase, and on the panel (2026-12-12) tiny white
 /// specks showed inside black strokes after a few turns, which a full GC16
 /// cleared: old edge pixels that became stroke interior landed at a
@@ -451,8 +452,10 @@ mod tests {
         for from in 0..16 {
             for to in 0..16 {
                 let (fast, aligned) = (codes(&GC16_FAST, from, to), codes(&ALIGNED, from, to));
-                if from == to || to < ALIGNED_LIGHTEST_KEPT + 1 {
-                    // Unchanged pixels and dark targets: the whole sequence.
+                // The builder's own condition for a cut.
+                let is_cut = from != to && to > ALIGNED_LIGHTEST_KEPT;
+                if !is_cut {
+                    // Unchanged pixels and black: the whole sequence.
                     assert_eq!(aligned, fast, "{from} to {to}");
                     continue;
                 }
