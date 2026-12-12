@@ -140,7 +140,6 @@ pub const STUB_STATS: &str = "Reading stats will show how long you read each day
 pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";
-pub const STUB_CONTROLS: &str = "Controls will let you set the tap zones and choose what each key does.";
 pub const STUB_WIFI: &str = "Wi-Fi will connect Kinda to your network, to send books and get fonts.";
 pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
 pub const STUB_STATUS_BAR_OPTION: &str = "You will be able to choose what each corner of the status bar shows.";
@@ -209,6 +208,25 @@ pub const YESTERDAY: &str = "Yesterday";
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 pub const CANT_SAVE: &str = "Can't save to the card";
 
+// Controls (M7, `13-settings-controls.html`).
+pub const TAP_ZONES: &str = "Tap zones";
+pub const PREV_KEY: &str = "PREV key";
+pub const NEXT_KEY: &str = "NEXT key";
+pub const VOLUME_UP: &str = "Volume up";
+pub const VOLUME_DOWN: &str = "Volume down";
+pub const HOLD_HOME: &str = "Hold HOME";
+pub const LEFT_AND_RIGHT: &str = "Left and right";
+pub const PREVIOUS_PAGE: &str = "Previous page";
+pub const NEXT_PAGE: &str = "Next page";
+pub const PREVIOUS_CHAPTER: &str = "Previous chapter";
+pub const NEXT_CHAPTER: &str = "Next chapter";
+pub const NOTHING: &str = "Nothing";
+pub const SLEEP: &str = "Sleep";
+/// The tap zone diagram's labels.
+pub const ZONE_PREVIOUS: &str = "Previous";
+pub const ZONE_MENU: &str = "Menu";
+pub const ZONE_NEXT: &str = "Next";
+
 #[cfg(test)]
 mod tests {
     use alloc::{string::String, vec::Vec};
@@ -248,3 +266,4 @@ mod tests {
         assert!(named.is_empty(), "{named:?}");
     }
 }
+

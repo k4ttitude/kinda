@@ -1,6 +1,7 @@
 //! The screens, each composed from `view` components the way `design/build.py`
 //! composes the mockups.
 
+mod controls;
 mod display;
 mod home;
 mod library;
@@ -18,6 +19,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 pub use power::Lock;
 
 use crate::{
+    controls::Controls,
     cover::Image,
     device::{Display, Power},
     gfx::{Icon, INK, text::{self, Align}},
@@ -60,6 +62,8 @@ pub struct Ctx<'a> {
     pub page: Page,
     pub power: Power,
     pub display: Display,
+    /// The tap zones and key mapping, for the reader page and Controls.
+    pub controls: Controls,
     /// The frontlight, for Display's row.
     pub light: Light,
     /// What the lock screen shows, once worked out.
@@ -200,6 +204,8 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::SleepAfter => power::sleep_after(frame, ctx.power),
         Screen::Display => display::settings(frame, ctx.display, ctx.light),
         Screen::RefreshEvery => display::refresh_every(frame, ctx.display),
+        Screen::Controls => controls::settings(frame, ctx.controls),
+        Screen::ControlPick(setting) => controls::pick(frame, ctx.controls, setting),
         Screen::Lock => power::lock(frame, ctx.lock),
         Screen::Stub(stub) => self::stub(frame, stub),
     }
@@ -271,7 +277,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
     let groups = [
         (s::DISPLAY, open(Screen::Display)),
         (s::READER_DEFAULTS, open(Screen::ReaderDefaults)),
-        (s::CONTROLS, open(Screen::Stub(Stub::Controls))),
+        (s::CONTROLS, open(Screen::Controls)),
         (s::POWER, open(Screen::Power)),
         (s::WIFI, open(Screen::Stub(Stub::WiFi))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),
@@ -311,7 +317,6 @@ fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
-        Stub::Controls => (s::CONTROLS, Icon::Gear, s::STUB_CONTROLS),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
         Stub::StatusBarOption => (s::STATUS_BAR, Icon::Statusbar, s::STUB_STATUS_BAR_OPTION),
@@ -331,7 +336,6 @@ mod tests {
             Stub::FileBrowser,
             Stub::FileTransfer,
             Stub::TypographyOption,
-            Stub::Controls,
             Stub::WiFi,
             Stub::Fonts,
             Stub::StatusBarOption,

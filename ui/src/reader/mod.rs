@@ -502,6 +502,44 @@ impl Reader {
         Ok(())
     }
 
+    /// Jumps to the next chapter (`forward`) or back, for a key mapped to
+    /// it. Chapters are contents entries, or the book's chapters when it has
+    /// no contents, as in go to. Back goes to the start of the chapter the
+    /// page is in, and from its first page to the chapter before, as a
+    /// music player's back button does. Returns whether the page changed:
+    /// nothing changes past the first or last chapter.
+    pub fn jump_chapter(&mut self, storage: &mut impl Storage, forward: bool) -> Result<bool, OpenError> {
+        let before = (self.chapter, self.page);
+        let toc_len = self.book.toc().len();
+        if toc_len == 0 {
+            let target = match (forward, self.page) {
+                (true, _) => Some(self.chapter.saturating_add(1)).filter(|&c| c < self.book.chapter_count()),
+                (false, 0) => self.chapter.checked_sub(1),
+                (false, _) => Some(self.chapter),
+            };
+            let Some(chapter) = target else { return Ok(false) };
+            // `go_to` clamps to the last chapter, so a saturated index is safe.
+            self.go_to(storage, Position { chapter: u32::try_from(chapter).unwrap_or(u32::MAX), offset: 0 })?;
+        } else {
+            let target = match (forward, self.toc_index()) {
+                // Before the first entry (a cover page): the first entry.
+                (true, None) => Some(0),
+                (true, Some(i)) => Some(i.saturating_add(1)).filter(|&n| n < toc_len),
+                (false, None) => None,
+                (false, Some(i)) if self.on_entry_start(i) => i.checked_sub(1),
+                (false, Some(i)) => Some(i),
+            };
+            let Some(i) = target else { return Ok(false) };
+            self.go_to_toc(storage, i)?;
+        }
+        Ok((self.chapter, self.page) != before)
+    }
+
+    /// Whether the page shown is the one contents entry `i` starts on.
+    fn on_entry_start(&self, i: usize) -> bool {
+        self.book.toc().get(i).is_some_and(|e| e.chapter as usize == self.chapter && self.layout.page_of(self.toc_offset(i)) == self.page)
+    }
+
     /// Saves the position if it changed: every `SAVE_EVERY` turns, after a
     /// jump (`go_to`), or always when `force` (leaving the book, sleep).
     /// `now`: the clock, if set, for the library's "Last read".

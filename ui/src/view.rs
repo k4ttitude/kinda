@@ -39,6 +39,11 @@ const GROUP: u32 = 64;
 pub const PREVIEW: u32 = 250;
 /// Control outlines and the header line (`--line`).
 const LINE: u32 = 2;
+/// The tap zone diagram's square, and the space above and below it
+/// (`.zones` in `13-settings-controls`).
+const ZONES_SIDE: u32 = 300;
+const ZONES_TOP: u32 = 20;
+const ZONES_BOTTOM: u32 = 12;
 /// Squircle radius of controls and dialogs (`--radius`).
 pub const RADIUS: u32 = 12;
 /// Squircle radius of covers and small cells (`--radius-s`).
@@ -588,6 +593,31 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.preview_of(PREVIEW)
     }
 
+    /// The tap zone diagram (`.zones` in `13-settings-controls`): a
+    /// square standing for the screen, each zone scaled into it with its
+    /// label, a dotted line between neighbours.
+    pub fn zone_diagram(&mut self, zones: &[(Rectangle, &str)]) {
+        let area = self.take(ZONES_TOP + ZONES_SIDE + ZONES_BOTTOM);
+        // Fits: the side (300 px) is below the safe area's width.
+        let left = SAFE.top_left.x + (SAFE.size.width - ZONES_SIDE) as i32 / 2;
+        let outer = Rectangle::new(Point::new(left, area.top_left.y + ZONES_TOP as i32), Size::new(ZONES_SIDE, ZONES_SIDE));
+        self.paint(|t| gfx::outline_rounded(t, outer, RADIUS, LINE, STROKE, PAPER));
+        let font = &text::REGULAR_22;
+        for &(zone, label) in zones {
+            let r = scale_into(zone, outer);
+            // A zone that doesn't start at the box's edge has a neighbour
+            // before it: the dotted divider (`--divider-v`) between them.
+            if r.top_left.x > outer.top_left.x {
+                self.paint(|t| gfx::dotted_vline(t, r.top_left.x, r.top_left.y, r.size.height, INK));
+            }
+            if r.top_left.y > outer.top_left.y {
+                self.paint(|t| gfx::dotted_line(t, r.top_left.x, r.top_left.y, r.size.width, INK));
+            }
+            let top = r.top_left.y + (r.size.height as i32 - font.line_height()) / 2;
+            self.text(font, label, Point::new(r.top_left.x, top), r.size.width, Align::Center, INK);
+        }
+    }
+
     /// A preview box `height` px tall, for a screen whose rows leave less
     /// room than `preview` takes.
     pub fn preview_of(&mut self, height: u32) -> Rectangle {
@@ -596,6 +626,19 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.paint(|t| gfx::outline_rounded(t, outer, RADIUS, LINE, STROKE, PAPER));
         Rectangle::new(outer.top_left + Point::new(24, 16), outer.size - Size::new(48, 32))
     }
+}
+
+/// `zone`, a part of the screen, at the same place in `into`, which stands
+/// for the whole screen.
+fn scale_into(zone: Rectangle, into: Rectangle) -> Rectangle {
+    // The products fit i32: coordinates and sizes are below the screen's
+    // 1216 px, so each product stays under 1216 * 1216.
+    let sx = |v: i32| v * into.size.width as i32 / SCREEN_SIZE.width as i32;
+    let sy = |v: i32| v * into.size.height as i32 / SCREEN_SIZE.height as i32;
+    let end = zone.top_left + zone.size;
+    let (x0, y0) = (sx(zone.top_left.x), sy(zone.top_left.y));
+    let (x1, y1) = (sx(end.x), sy(end.y));
+    Rectangle::new(into.top_left + Point::new(x0, y0), Size::new((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32))
 }
 
 impl Frame<'static, NullTarget> {

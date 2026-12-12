@@ -1,11 +1,12 @@
 //! Device settings on the card, `/.kinda/device.json`: the frontlight,
-//! power and the lock screen, and the display. Kept apart from `state.json`, which
+//! power and the lock screen, the display, and the controls. Kept apart from `state.json`, which
 //! the reader writes on every book change.
 
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
+    controls::Controls,
     cover::Fit,
     light::Light,
     storage::{Storage, StorageError},
@@ -24,6 +25,9 @@ pub struct Device {
     pub power: Power,
     #[serde(default, deserialize_with = "lenient")]
     pub display: Display,
+    /// Added in M7: a file from before has none and loads the defaults.
+    #[serde(default, deserialize_with = "lenient")]
+    pub controls: Controls,
 }
 
 /// A group as any JSON value, then as `T`, field by field: each field from
@@ -48,7 +52,7 @@ fn lenient<'de, D: Deserializer<'de>, T: Serialize + DeserializeOwned + Default>
     Ok(T::deserialize(&merged).unwrap_or_default())
 }
 
-/// The file Kinda writes is about 150 bytes; anything far bigger is damaged,
+/// The file Kinda writes is about 300 bytes; anything far bigger is damaged,
 /// and reading it as a JSON tree could use up the heap at every boot.
 const MAX_FILE_BYTES: u64 = 4096;
 
@@ -143,20 +147,25 @@ impl Device {
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
         let display = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display } else { Display::default() };
-        Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display }
+        // Controls need no clamping: every value that parses is a choice.
+        Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display, controls: self.controls }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::MemStorage;
+    use crate::{
+        controls::{HoldHome, KeyAction},
+        storage::MemStorage,
+    };
 
     #[test]
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 } };
+        let controls = Controls { prev: KeyAction::PrevChapter, volume_down: KeyAction::Nothing, hold_home: HoldHome::Sleep, ..Controls::default() };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 }, controls };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -186,6 +195,7 @@ mod tests {
             light: Light { on: true, brightness: 70, warmth: 10 },
             power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
             display: Display { refresh_every: 15 },
+            controls: Controls::default(),
         };
         let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
@@ -223,6 +233,39 @@ mod tests {
         let mut storage = MemStorage::with(&[(PATH, json)]);
         assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 3 });
         assert_eq!(storage.read(PATH).unwrap(), json);
+    }
+
+    /// A file from before M7 has no `controls`: the defaults, the rest kept,
+    /// and loading writes nothing.
+    #[test]
+    fn a_file_without_controls_loads_the_default_controls() {
+        let json = br#"{"light":{"on":true,"brightness":70,"warmth":10},"power":{"sleep_after_min":30,"lock":"Art","cover":"Fit"},"display":{"refresh_every":15}}"#;
+        let mut storage = MemStorage::with(&[(PATH, json)]);
+        let device = Device::load(&mut storage).unwrap();
+        assert_eq!(device.controls, Controls::default());
+        assert_eq!(device.display, Display { refresh_every: 15 });
+        assert_eq!(device.light, Light { on: true, brightness: 70, warmth: 10 });
+        assert_eq!(storage.read(PATH).unwrap(), json);
+    }
+
+    #[test]
+    fn bad_controls_keep_their_good_fields() {
+        let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
+        let picked = Controls { next: KeyAction::NextChapter, hold_home: HoldHome::Nothing, ..Controls::default() };
+        let good = r#"{"display":{"refresh_every":3},"controls":{"tap_zones":"LeftRight","prev":"PrevPage","next":"NextChapter","volume_up":"PrevPage","volume_down":"NextPage","hold_home":"Nothing"}}"#;
+        assert_eq!(load(good).controls, picked);
+        // A variant from newer firmware, a bad type, a missing field: each
+        // takes its default, its neighbours stay.
+        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","tap_zones":"Corners"}}"#).controls, picked);
+        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","prev":7}}"#).controls, picked);
+        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","volume_up":null}}"#).controls, picked);
+        // Garbage in the group: the default controls, the other groups kept.
+        for garbage in [r#""x""#, "[1,2]", "42", "null", r#"{"prev":{"a":[]}}"#] {
+            let device = load(&alloc::format!(r#"{{"display":{{"refresh_every":3}},"controls":{garbage}}}"#));
+            assert_eq!((device.controls, device.display.refresh_every), (Controls::default(), 3), "{garbage}");
+        }
+        // Cut off in the middle: nothing parses, all defaults.
+        assert_eq!(load(&good[..good.len() - 30]), Device::default());
     }
 
     #[test]

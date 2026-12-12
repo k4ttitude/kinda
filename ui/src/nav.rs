@@ -22,6 +22,7 @@ use crate::{
         layout::{self, Settings, Side},
         progress,
     },
+    controls::{Controls, HoldHome, KeyAction, MappedKey, Setting},
     device::Device,
     light::{self, Light},
     cover::{self, CoverError, Fit, Image},
@@ -88,6 +89,10 @@ pub enum Screen {
     Display,
     /// Pick how often a full refresh comes.
     RefreshEvery,
+    /// Controls settings (`13-settings-controls.html`).
+    Controls,
+    /// Pick the value of one Controls row (`13-settings-key.html`).
+    ControlPick(Setting),
     /// The lock screen, drawn before power-off (`01-lock-*.html`).
     Lock,
     /// A screen that a later milestone builds.
@@ -138,7 +143,6 @@ pub enum Stub {
     FileTransfer,
     /// A typography setting other than font and size.
     TypographyOption,
-    Controls,
     WiFi,
     Fonts,
     StatusBarOption,
@@ -151,14 +155,14 @@ impl Screen {
         match self {
             Screen::StatusBar { .. } => 2,
             Screen::Typography { .. } => 3,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page } => page,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -166,7 +170,7 @@ impl Screen {
         match self {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -236,6 +240,8 @@ pub enum Action {
     SetSleepAfter(u16),
     /// A full refresh every this many screen changes, then back.
     SetRefreshEvery(u8),
+    /// Controls picker: use these controls, then back.
+    SetControls(Controls),
     /// Display settings: open the frontlight pull-down.
     PullDown,
     /// Close the overlay (the low battery dialog's OK, a tap below the
@@ -481,6 +487,11 @@ struct DeviceChanges {
     light: bool,
     power: bool,
     display: bool,
+    controls: bool,
+}
+
+impl DeviceChanges {
+    const NONE: Self = Self { light: false, power: false, display: false, controls: false };
 }
 
 
@@ -548,7 +559,7 @@ impl<S: Storage> Ui<S> {
             power: power::Monitor::default(),
             overlay: None,
             device: Device::default(),
-            device_unsaved: DeviceChanges { light: false, power: false, display: false },
+            device_unsaved: DeviceChanges::NONE,
             device_loaded: false,
             overlay_only: false,
             page_kept: false,
@@ -934,7 +945,7 @@ impl<S: Storage> Ui<S> {
     /// read at start and still can't: then the file on the card is kept.
     fn save_device(&mut self) {
         let changed = self.device_unsaved;
-        if !changed.light && !changed.power && !changed.display {
+        if !changed.light && !changed.power && !changed.display && !changed.controls {
             return;
         }
         if !self.device_loaded {
@@ -950,6 +961,9 @@ impl<S: Storage> Ui<S> {
                     if changed.display {
                         loaded.display = self.device.display;
                     }
+                    if changed.controls {
+                        loaded.controls = self.device.controls;
+                    }
                     self.device = loaded;
                     self.device_loaded = true;
                 }
@@ -958,7 +972,7 @@ impl<S: Storage> Ui<S> {
         }
         // A failed write tries again at the next change.
         if self.device.save(&mut self.storage).is_ok() {
-            self.device_unsaved = DeviceChanges { light: false, power: false, display: false };
+            self.device_unsaved = DeviceChanges::NONE;
         }
     }
 
@@ -1049,6 +1063,7 @@ impl<S: Storage> Ui<S> {
             page: Page::Draw,
             power: self.device.power,
             display: self.device.display,
+            controls: self.device.controls,
             light: self.device.light,
             lock: self.lock.as_ref(),
         }
@@ -1099,6 +1114,12 @@ impl<S: Storage> Ui<S> {
                 (Overlay::Frontlight, Event::Key(Key::VolumeUp)) => return self.act(Action::LightStep { warmth: false, delta: light::STEP as i8 }),
                 (Overlay::Frontlight, Event::Key(Key::VolumeDown)) => return self.act(Action::LightStep { warmth: false, delta: -(light::STEP as i8) }),
                 (Overlay::Frontlight, Event::Swipe(Swipe::Up)) => return self.close_overlay(),
+                // Holding HOME set to sleep still sleeps over the pull-down.
+                (Overlay::Frontlight, Event::KeyHold(Key::Home)) if self.device.controls.hold_home == HoldHome::Sleep => {
+                    self.close_overlay();
+                    self.sleep_wanted = true;
+                    return;
+                }
                 (Overlay::Frontlight, Event::PullDown | Event::KeyHold(Key::Home) | Event::Swipe(_) | Event::LongPress(_)) => return,
                 // A toast, or the pull-down on any other key: it goes, and
                 // the input does what it does.
@@ -1111,6 +1132,13 @@ impl<S: Storage> Ui<S> {
             Event::Key(Key::VolumeUp | Key::Next) if matches!(self.screen(), Screen::GoTo { .. }) => self.act(Action::GoStep(1)),
             Event::Key(Key::VolumeDown | Key::Prev) if matches!(self.screen(), Screen::GoTo { .. }) => self.act(Action::GoStep(-1)),
             Event::Key(Key::Boot) if matches!(self.screen(), Screen::GoTo { .. }) => self.act(Action::GoConfirm),
+            // In the reader (and over its menu) the page and volume keys do
+            // what Controls says; lists keep their fixed paging below.
+            Event::Key(key @ (Key::Prev | Key::Next | Key::VolumeUp | Key::VolumeDown)) if matches!(self.screen(), Screen::Reader | Screen::ReaderMenu) => {
+                if let Some(key) = MappedKey::of(key) {
+                    self.mapped_key(self.device.controls.key(key));
+                }
+            }
             Event::Key(Key::Prev | Key::VolumeUp) | Event::Swipe(Swipe::Right | Swipe::Down) => self.turn(-1),
             Event::Key(Key::Next | Key::VolumeDown) | Event::Swipe(Swipe::Left | Swipe::Up) => self.turn(1),
             Event::Tap(point) => {
@@ -1127,7 +1155,12 @@ impl<S: Storage> Ui<S> {
             // Holding POWER sleeps; a short press never arrives (see
             // `input::hold_ms`). BOOT confirms go to, above. Other holds and
             // long presses are kept for later shortcuts.
-            Event::PullDown | Event::KeyHold(Key::Home) => self.show(Overlay::Frontlight, None),
+            Event::PullDown => self.show(Overlay::Frontlight, None),
+            Event::KeyHold(Key::Home) => match self.device.controls.hold_home {
+                HoldHome::Frontlight => self.show(Overlay::Frontlight, None),
+                HoldHome::Sleep => self.sleep_wanted = true,
+                HoldHome::Nothing => {}
+            },
             Event::KeyHold(Key::Power) => self.sleep_wanted = true,
             // A long press on a library book opens its details; a tap opens it.
             Event::LongPress(point) if matches!(self.screen(), Screen::Library { .. }) => {
@@ -1155,7 +1188,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1171,6 +1204,14 @@ impl<S: Storage> Ui<S> {
                 if refresh_every != self.device.display.refresh_every {
                     self.device.display = Display { refresh_every };
                     self.device_unsaved.display = true;
+                    self.save_device();
+                }
+                self.act(Action::Back);
+            }
+            Action::SetControls(controls) => {
+                if controls != self.device.controls {
+                    self.device.controls = controls;
+                    self.device_unsaved.controls = true;
                     self.save_device();
                 }
                 self.act(Action::Back);
@@ -1438,7 +1479,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1456,7 +1497,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         let screen = match screen {
             Screen::Typography { .. } | Screen::Step(_) => {
@@ -1471,7 +1512,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1540,7 +1581,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1555,6 +1596,28 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Turns the page by `delta`, staying within the screen's pages.
+    /// A mapped key's action in the reader or over its menu.
+    fn mapped_key(&mut self, action: KeyAction) {
+        match action {
+            KeyAction::PrevPage => self.turn(-1),
+            KeyAction::NextPage => self.turn(1),
+            KeyAction::PrevChapter => self.jump_chapter(false),
+            KeyAction::NextChapter => self.jump_chapter(true),
+            KeyAction::Nothing => {}
+        }
+    }
+
+    /// Jumps a chapter forward or back. Over the menu, a jump closes it, as
+    /// go to does; at the book's first or last chapter nothing changes.
+    fn jump_chapter(&mut self, forward: bool) {
+        let Some(reader) = &mut self.reader else { return };
+        match reader.jump_chapter(&mut self.storage, forward) {
+            Ok(false) => {}
+            Ok(true) => self.after_jump(Ok(())),
+            Err(e) => self.after_jump(Err(e)),
+        }
+    }
+
     fn turn(&mut self, delta: i8) {
         let screen = self.screen();
         match screen {
@@ -1617,7 +1680,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -3267,6 +3330,10 @@ pub(super) mod tests {
         ui.act(Action::Open(Screen::Display));
         ui.act(Action::Open(Screen::RefreshEvery));
         ui.act(Action::SetRefreshEvery(15));
+        let picked = Controls { volume_up: KeyAction::Nothing, ..Controls::default() };
+        ui.act(Action::Open(Screen::Controls));
+        ui.act(Action::Open(Screen::ControlPick(Setting::Key(MappedKey::VolumeUp))));
+        ui.act(Action::SetControls(picked));
         assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
         // Now it reads: its light stays, the power and refresh just picked win.
         ui.storage.1.clear();
@@ -3277,6 +3344,169 @@ pub(super) mod tests {
         let saved = Device::load(&mut ui.storage).unwrap();
         assert_eq!((saved.light.on, saved.power.sleep_after_min, saved.power.cover), (card.light.on, 30, Fit::Fit));
         assert_eq!(saved.display.refresh_every, 15);
+        assert_eq!(saved.controls, picked);
+    }
+
+    fn set_controls(ui: &mut Ui, controls: Controls) {
+        ui.device.controls = controls;
+    }
+
+    /// The contents entry and the page in its chapter.
+    fn at(ui: &Ui) -> (Option<usize>, usize) {
+        let r = ui.reader().unwrap();
+        (r.toc_index(), r.page_in_chapter().0)
+    }
+
+    #[test]
+    fn the_reader_keys_do_what_controls_says() {
+        let mut ui = reading();
+        let start = at(&ui);
+        set_controls(&mut ui, Controls { next: KeyAction::Nothing, volume_down: KeyAction::NextChapter, prev: KeyAction::PrevChapter, volume_up: KeyAction::NextPage, ..Controls::default() });
+        // Nothing: the key is ignored, no redraw.
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!((at(&ui), rendered(&mut ui)), (start, None));
+        // Volume up turns forward now.
+        ui.handle(Event::Key(Key::VolumeUp));
+        assert_eq!(at(&ui), (start.0, start.1 + 1));
+        rendered(&mut ui);
+        // Next chapter: the next entry's first page.
+        ui.handle(Event::Key(Key::VolumeDown));
+        let second = at(&ui);
+        assert_eq!(second.0, start.0.map(|i| i + 1));
+        assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 2"));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        // Previous chapter from an entry's first page: the entry before.
+        ui.handle(Event::Key(Key::Prev));
+        assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 1"));
+        // From further in: back to the start of the entry it's in.
+        ui.handle(Event::Key(Key::VolumeDown));
+        ui.handle(Event::Key(Key::VolumeUp));
+        ui.handle(Event::Key(Key::VolumeUp));
+        assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 2"));
+        ui.handle(Event::Key(Key::Prev));
+        assert_eq!(at(&ui), second);
+        // Past the last chapter, nothing changes.
+        for _ in 0..12 {
+            ui.handle(Event::Key(Key::VolumeDown));
+        }
+        assert_eq!(ui.reader().unwrap().chapter_title(), Some("Chapter 12"));
+        let last = at(&ui);
+        rendered(&mut ui);
+        ui.handle(Event::Key(Key::VolumeDown));
+        assert_eq!((at(&ui), rendered(&mut ui)), (last, None));
+    }
+
+    #[test]
+    fn a_chapter_key_over_the_menu_closes_it_and_jumps() {
+        let mut ui = reading();
+        set_controls(&mut ui, Controls { next: KeyAction::NextChapter, ..Controls::default() });
+        tap(&mut ui, 342, 600);
+        assert_eq!(ui.screen(), Screen::ReaderMenu);
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!((ui.screen(), ui.reader().unwrap().chapter_title()), (Screen::Reader, Some("Chapter 2")));
+        // Nothing over the menu leaves it open.
+        set_controls(&mut ui, Controls { next: KeyAction::Nothing, ..Controls::default() });
+        tap(&mut ui, 342, 600);
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::ReaderMenu);
+    }
+
+    #[test]
+    fn chapter_keys_step_the_chapters_of_a_book_without_contents() {
+        // No headings: the TXT splits into sections of about 64 KB, at paragraphs.
+        let text = "Plain words without a heading anywhere in them go on and on.\n\n".repeat(4000);
+        let mut ui = Ui::new(MemStorage::with(&[("/plain.txt", text.as_bytes())]));
+        ui.open_book("/plain.txt");
+        let chapters = ui.reader().unwrap().book().chapter_count();
+        assert!(ui.reader().unwrap().book().toc().is_empty() && chapters >= 3, "{chapters} chapters");
+        set_controls(&mut ui, Controls { prev: KeyAction::PrevChapter, next: KeyAction::NextChapter, ..Controls::default() });
+        let chapter = |ui: &Ui| ui.reader().unwrap().position().chapter;
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!((chapter(&ui), at(&ui).1), (1, 0));
+        ui.handle(Event::Key(Key::VolumeDown));
+        ui.handle(Event::Key(Key::Prev));
+        assert_eq!((chapter(&ui), at(&ui).1), (1, 0), "back to the chapter's start");
+        ui.handle(Event::Key(Key::Prev));
+        assert_eq!(chapter(&ui), 0);
+        ui.handle(Event::Key(Key::Prev));
+        assert_eq!(chapter(&ui), 0, "nothing before the first");
+        for _ in 0..chapters + 2 {
+            ui.handle(Event::Key(Key::Next));
+        }
+        assert_eq!(chapter(&ui) as usize, chapters - 1);
+    }
+
+    #[test]
+    fn lists_keep_their_paging_whatever_the_keys_do_in_the_reader() {
+        let mut ui = new();
+        set_controls(&mut ui, Controls { prev: KeyAction::Nothing, next: KeyAction::Nothing, volume_up: KeyAction::Nothing, volume_down: KeyAction::NextChapter, ..Controls::default() });
+        ui.act(Action::Open(Screen::StatusBar { page: 0 }));
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::StatusBar { page: 1 });
+        ui.handle(Event::Key(Key::VolumeUp));
+        assert_eq!(ui.screen(), Screen::StatusBar { page: 0 });
+    }
+
+    #[test]
+    fn holding_home_does_what_controls_says() {
+        let mut ui = new();
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!((ui.overlay(), ui.wants_sleep()), (Some(Overlay::Frontlight), false), "the default");
+        ui.handle(Event::Swipe(Swipe::Up));
+        set_controls(&mut ui, Controls { hold_home: HoldHome::Nothing, ..Controls::default() });
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!((ui.overlay(), ui.wants_sleep(), ui.screen()), (None, false, Screen::Home));
+        // The pull-down from a swipe still opens.
+        ui.handle(Event::PullDown);
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        // Sleep, even over the pull-down.
+        set_controls(&mut ui, Controls { hold_home: HoldHome::Sleep, ..Controls::default() });
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!((ui.overlay(), ui.wants_sleep()), (None, true));
+    }
+
+    /// Where on `ui`'s screen a tap does `action`, if anywhere.
+    fn find_tap(ui: &Ui, action: Action) -> Option<Point> {
+        (0..1216).step_by(8).map(|y| Point::new(300, y)).find(|&p| {
+            let mut frame = Frame::hit_test(p);
+            screens::build(ui.screen(), &ui.ctx(), &mut frame);
+            frame.hit() == Some(action)
+        })
+    }
+
+    #[test]
+    fn a_pick_on_the_controls_screen_saves_and_goes_back() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        let row = find_tap(&ui, Action::Open(Screen::Controls)).expect("the Controls row");
+        ui.handle(Event::Tap(row));
+        assert_eq!(ui.screen(), Screen::Controls);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        // Every row opens its picker, and the current value is the checked one.
+        for setting in Setting::ALL {
+            assert!(find_tap(&ui, Action::Open(Screen::ControlPick(setting))).is_some(), "{setting:?}");
+        }
+        let pick = Screen::ControlPick(Setting::Key(MappedKey::Next));
+        ui.handle(Event::Tap(find_tap(&ui, Action::Open(pick)).unwrap()));
+        assert_eq!(ui.screen(), pick);
+        rendered(&mut ui);
+        let nothing = Controls { next: KeyAction::Nothing, ..Controls::default() };
+        assert!(find_tap(&ui, Action::SetControls(Controls::default())).is_some(), "Next page is a row too");
+        ui.handle(Event::Tap(find_tap(&ui, Action::SetControls(nothing)).unwrap()));
+        assert_eq!(ui.screen(), Screen::Controls);
+        assert_eq!(Device::load(&mut ui.storage).unwrap().controls, nothing);
+        // Hold HOME and the one-choice tap zones picker.
+        ui.act(Action::Open(Screen::ControlPick(Setting::HoldHome)));
+        let sleep = Controls { hold_home: HoldHome::Sleep, ..nothing };
+        ui.handle(Event::Tap(find_tap(&ui, Action::SetControls(sleep)).unwrap()));
+        ui.act(Action::Open(Screen::ControlPick(Setting::TapZones)));
+        ui.handle(Event::Tap(find_tap(&ui, Action::SetControls(sleep)).unwrap()));
+        assert_eq!((ui.screen(), Device::load(&mut ui.storage).unwrap().controls), (Screen::Controls, sleep));
+        // A new start reads them back.
+        let mut again = Ui::new(core::mem::take(&mut ui.storage));
+        again.tick(0);
+        again.work();
+        assert_eq!(Device::load(&mut again.storage).unwrap().controls, sleep);
     }
 
     /// A card with two books in folders, the library open and indexed.

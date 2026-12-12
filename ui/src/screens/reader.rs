@@ -1,6 +1,7 @@
 //! The reader page (`06-reader-page.html`): the book's text in the text
-//! area, the status bar above and below it, and tap zones: the left third
-//! turns back, the right third forward, the middle opens the menu.
+//! area, the status bar above and below it, and the tap zones Controls
+//! sets (by default the left third turns back, the right third forward,
+//! the middle opens the menu).
 
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
@@ -8,6 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use super::{Ctx, Page, statusbar::draw_bar};
 use crate::{
     SCREEN_SIZE,
+    controls::Zone,
     gfx::{
         INK,
         text::{self, Align, Buf},
@@ -27,11 +29,14 @@ const PROGRESS_BOTTOM: i32 = 4;
 
 pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
     page_under(frame, reader, ctx);
-    let w = SCREEN_SIZE.width / 3;
-    let h = SCREEN_SIZE.height;
-    frame.tappable(Rectangle::new(Point::zero(), Size::new(w, h)), Action::PrevPage);
-    frame.tappable(Rectangle::new(Point::new((SCREEN_SIZE.width - w) as i32, 0), Size::new(w, h)), Action::NextPage);
-    frame.tappable(Rectangle::new(Point::new(w as i32, 0), Size::new(SCREEN_SIZE.width - 2 * w, h)), Action::Menu(true));
+    for (area, zone) in ctx.controls.tap_zones.zones(SCREEN_SIZE) {
+        let action = match zone {
+            Zone::PrevPage => Action::PrevPage,
+            Zone::Menu => Action::Menu(true),
+            Zone::NextPage => Action::NextPage,
+        };
+        frame.tappable(area, action);
+    }
 }
 
 /// The page as drawn, with no tap zones: under the menu and go to. Ruled

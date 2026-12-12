@@ -91,6 +91,14 @@ where
     target.draw_iter((left..left + width as i32).step_by(3).map(|x| Pixel(Point::new(x, y), color)))
 }
 
+/// A 1 px dotted vertical line, 1 on and 2 off (`--divider-v`).
+pub fn dotted_vline<D>(target: &mut D, x: i32, top: i32, height: u32, color: Gray4) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    target.draw_iter((top..top + height as i32).step_by(3).map(|y| Pixel(Point::new(x, y), color)))
+}
+
 /// The built-in art's size (`design/logo/kinda-art.svg`).
 pub const ART_SIZE: Size = Size::new(assets::ART_SIZE.0, assets::ART_SIZE.1);
 const _: () = assert!(ART_SIZE.width <= crate::SCREEN_SIZE.width && ART_SIZE.height <= crate::SCREEN_SIZE.height, "the art must fit the panel");
