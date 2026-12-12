@@ -289,8 +289,8 @@ pub enum Refresh {
     /// A different screen, which may bring grays: the trimmed GC16 on every
     /// pixel, and every few screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn, which way: as `Screen`, or the clear or the
-    /// sweep the display settings pick (`device::PageTurn`); a sweep runs
+    /// A reader page turn, which way: as `Screen`, or the aligned, clear or
+    /// sweep turn the display settings pick (`device::PageTurn`); a sweep runs
     /// the turn's way.
     Turn(Turn),
 }
@@ -3249,12 +3249,15 @@ pub(super) mod tests {
         // Its third row, under Full refresh and Frontlight.
         tap(&mut ui, 342, 144 + 2 * 96 + 48);
         assert_eq!(ui.screen(), Screen::Display);
-        assert_eq!(ui.display().page_turn, PageTurn::Clear);
+        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
         // The row's value changes in place.
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Clear);
+        assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Aligned);
         // The interval stays as it was.
         assert_eq!(ui.display().refresh_every, crate::device::DEFAULT_REFRESH_EVERY);
+        tap(&mut ui, 342, 144 + 2 * 96 + 48);
+        assert_eq!(ui.display().page_turn, PageTurn::Clear);
+        rendered(&mut ui);
         tap(&mut ui, 342, 144 + 2 * 96 + 48);
         assert_eq!(ui.display().page_turn, PageTurn::Sweep);
         rendered(&mut ui);

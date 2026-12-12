@@ -70,6 +70,10 @@ pub enum PageTurn {
     /// with darker edges on both in between.
     #[default]
     Fade,
+    /// As `Fade`, with the gray edges' erase cut to the phases where black
+    /// and white change: no bolder old text or outline of the new text
+    /// before the crossfade.
+    Aligned,
     /// Every pixel at once, clearing the old text to white, then drawing
     /// the new text from white.
     Clear,
@@ -80,11 +84,12 @@ pub enum PageTurn {
 
 impl PageTurn {
     /// The style after this one, for the setting's row, which steps
-    /// through them on a tap: Fade, Clear, Sweep, then Fade again.
+    /// through them on a tap: Fade, Aligned, Clear, Sweep, then Fade again.
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
-            PageTurn::Fade => PageTurn::Clear,
+            PageTurn::Fade => PageTurn::Aligned,
+            PageTurn::Aligned => PageTurn::Clear,
             PageTurn::Clear => PageTurn::Sweep,
             PageTurn::Sweep => PageTurn::Fade,
         }
@@ -257,7 +262,8 @@ mod tests {
         assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Sweep, ..Display::default() });
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#)]);
         assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Clear);
-        assert_eq!(PageTurn::Fade.next(), PageTurn::Clear);
+        assert_eq!(PageTurn::Fade.next(), PageTurn::Aligned);
+        assert_eq!(PageTurn::Aligned.next(), PageTurn::Clear);
         assert_eq!(PageTurn::Clear.next(), PageTurn::Sweep);
         assert_eq!(PageTurn::Sweep.next(), PageTurn::Fade);
     }

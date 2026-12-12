@@ -44,9 +44,10 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
 }
 
 fn page_turn_label(style: PageTurn) -> &'static str {
-    let [fade, clear, sweep] = s::PAGE_TURNS;
+    let [fade, aligned, clear, sweep] = s::PAGE_TURNS;
     match style {
         PageTurn::Fade => fade,
+        PageTurn::Aligned => aligned,
         PageTurn::Clear => clear,
         PageTurn::Sweep => sweep,
     }

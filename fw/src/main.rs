@@ -410,6 +410,10 @@ enum Drive {
     /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
     /// change from black to white, 21 to 35 for white to black only.
     Tap,
+    /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
+    /// needs to the last: a reader page turn with the aligned style
+    /// (`PageTurn::Aligned`).
+    Aligned,
     /// Clear-then-draw on every pixel at once, from the first phase a pixel
     /// needs to the last: a reader page turn with the clear style
     /// (`PageTurn::Clear`).
@@ -426,7 +430,7 @@ impl Drive {
     fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast | Drive::Clear | Drive::Sweep(_) => before.saturating_add(1),
+            Drive::Fast | Drive::Aligned | Drive::Clear | Drive::Sweep(_) => before.saturating_add(1),
             Drive::Tap => before,
         }
     }
@@ -437,6 +441,7 @@ impl Drive {
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Fast | Drive::Tap => (&waveform::GC16_FAST, Skip::Nothing),
+            Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
             Drive::Clear | Drive::Sweep(_) => (&waveform::CLEAR_DRAW, Skip::Nothing),
         }
     }
@@ -529,7 +534,7 @@ impl Screen {
         // `FAST_LEAD_PHASES` no-op phases first.
         let phases = match drive {
             Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
-            Drive::Fast | Drive::Clear | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
+            Drive::Fast | Drive::Aligned | Drive::Clear | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
             Drive::Full | Drive::Gc16 => 0..all_phases.len(),
         };
         let from_phase = phases.start;
@@ -562,7 +567,7 @@ impl Screen {
                 }
                 period = match drive {
                     Drive::Sweep(sweep) => self.drive_ripple(panel, waveform, sweep, rows.clone(), chunks.clone(), &mut times).await,
-                    Drive::Full | Drive::Gc16 | Drive::Fast | Drive::Clear | Drive::Tap => self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await,
+                    Drive::Full | Drive::Gc16 | Drive::Fast | Drive::Aligned | Drive::Clear | Drive::Tap => self.drive_phases(panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await,
                 };
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
@@ -1046,6 +1051,7 @@ async fn ui_loop<S: Storage>(
 fn turn_drive(style: PageTurn, turn: Turn) -> Drive {
     match style {
         PageTurn::Fade => Drive::Fast,
+        PageTurn::Aligned => Drive::Aligned,
         PageTurn::Clear => Drive::Clear,
         PageTurn::Sweep => Drive::Sweep(match turn {
             Turn::Forward => Sweep::Forward,
