@@ -435,10 +435,10 @@ fn driven_phases_skip_the_no_op_lead_in_and_tail() {
     assert_eq!(driven_phases(fast, &white, &dot, 0..600, 0..CHUNKS, 1), 32..35);
 }
 
-/// A page with every gray (`text_pages`): the trimmed GC16 starts at phase
-/// 0. These pages turn no gray into black (whose erase starts at 10), so
-/// `ALIGNED` starts where their level 13 edges' tail does (phase 12), less
-/// the lead phase. Black and white pages are the same in both.
+/// A page with every gray (`text_pages`, as anti-aliased text has): the
+/// trimmed GC16 starts at phase 0, `ALIGNED` where the faint grays' tails
+/// start (phase 12 for these pages' level 13 edges) less the lead phase.
+/// Black and white pages are the same in both.
 #[test]
 fn aligned_starts_a_gray_page_at_the_window() {
     let all = || (0..GATE_ROWS, 0..CHUNKS);
