@@ -26,7 +26,7 @@ mod strings;
 pub mod view;
 
 pub use input::{Event, Gestures};
-pub use nav::{Refresh, Turn, Ui};
+pub use nav::{Refresh, Ui};
 
 use embedded_graphics::prelude::{Point, Size};
 

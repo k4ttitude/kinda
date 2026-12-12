@@ -25,7 +25,7 @@ use crate::{
     device::Device,
     light::{self, Light},
     cover::{self, CoverError, Fit, Image},
-    device::{Display, LockSource, PageTurn, Power},
+    device::{Display, LockSource, Power},
     power::{self, Battery, Notice},
     ruled,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
@@ -236,8 +236,6 @@ pub enum Action {
     SetSleepAfter(u16),
     /// A full refresh every this many screen changes, then back.
     SetRefreshEvery(u8),
-    /// Display settings: how reader pages turn.
-    SetPageTurn(PageTurn),
     /// Display settings: open the frontlight pull-down.
     PullDown,
     /// Close the overlay (the low battery dialog's OK, a tap below the
@@ -289,29 +287,20 @@ pub enum Refresh {
     /// A different screen, which may bring grays: the trimmed GC16 on every
     /// pixel, and every few screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn, which way: the aligned or sweep turn the display
-    /// settings pick (`device::PageTurn`); a sweep runs
-    /// the turn's way.
-    Turn(Turn),
-}
-
-/// Which way a reader page turned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Turn {
-    /// To the next page. A sweep runs from the right edge to the left.
-    Forward,
-    /// To the page before. A sweep runs from the left edge to the right.
-    Back,
+    /// A reader page turn: as `Screen`, but driven with the aligned table
+    /// (`kinda_panel::waveform::ALIGNED`), which is shorter and draws no
+    /// bolder old text.
+    Turn,
 }
 
 impl Refresh {
-    /// The refresh that covers both `self` and `other`, the later change.
-    /// A turn covers a partial change (the menu closing as a key turns the
-    /// page): it drives the whole screen too. Two turns are the last one's.
+    /// The refresh that covers both `self` and `other`. A turn covers a
+    /// partial change (the menu closing as a key turns the page): it drives
+    /// the whole screen too.
     const fn max(self, other: Refresh) -> Refresh {
         match (self, other) {
             (Refresh::Partial, Refresh::Partial) => Refresh::Partial,
-            (Refresh::Turn(turn), Refresh::Partial) | (Refresh::Turn(_) | Refresh::Partial, Refresh::Turn(turn)) => Refresh::Turn(turn),
+            (Refresh::Turn | Refresh::Partial, Refresh::Turn) | (Refresh::Turn, Refresh::Partial) => Refresh::Turn,
             (Refresh::Screen, _) | (_, Refresh::Screen) => Refresh::Screen,
         }
     }
@@ -918,19 +907,7 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Saves new display settings picked on the Display screen at once,
-    /// and redraws it.
-    fn set_display(&mut self, display: Display) {
-        if display != self.device.display {
-            self.device.display = display;
-            self.device_unsaved.display = true;
-            self.save_device();
-            self.mark(Refresh::Partial);
-        }
-    }
-
-    /// The display settings: how often the firmware gives a screen change
-    /// the full GC16, and how it turns reader pages.
+    /// How often the firmware gives a screen change the full GC16.
     pub fn display(&self) -> Display {
         self.device.display
     }
@@ -1192,13 +1169,12 @@ impl<S: Storage> Ui<S> {
             }
             Action::SetRefreshEvery(refresh_every) => {
                 if refresh_every != self.device.display.refresh_every {
-                    self.device.display = Display { refresh_every, ..self.device.display };
+                    self.device.display = Display { refresh_every };
                     self.device_unsaved.display = true;
                     self.save_device();
                 }
                 self.act(Action::Back);
             }
-            Action::SetPageTurn(page_turn) => self.set_display(Display { page_turn, ..self.device.display }),
             Action::PullDown => self.show(Overlay::Frontlight, None),
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
@@ -1591,7 +1567,7 @@ impl<S: Storage> Ui<S> {
                                 stats.record(event, &mut self.storage);
                             }
                             // Same look: the page key tells pages apart.
-                            self.mark_same_style(Refresh::Turn(if delta > 0 { Turn::Forward } else { Turn::Back }));
+                            self.mark_same_style(Refresh::Turn);
                         }
                         Ok(false) => {}
                         Err(_) => {
@@ -3245,74 +3221,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_page_turn_buttons_pick_the_style_and_save_it() {
-        use crate::view::{CONTENT_WIDTH, LEFT};
-        // `view`'s layout: the strip and header, a plain row, a button
-        // group's pill, and the label column (2/5 of the content width)
-        // before a control column of three even cells.
-        const HEADER_PX: i32 = 144;
-        const ROW_PX: i32 = 96;
-        const PILL_PX: i32 = 48;
-        const INSIDE_PX: i32 = 4;
-        let label_w = CONTENT_WIDTH * 2 / 5;
-        let column = ((CONTENT_WIDTH - label_w) / 3) as i32;
-        let left = LEFT + label_w as i32;
-        let cell = |i: i32| left + i * column + column / 2;
-        // Its third row, under Full refresh and Frontlight: Fade, Aligned,
-        // Sweep.
-        let top = HEADER_PX + 2 * ROW_PX;
-        let middle = top + ROW_PX / 2;
-        // Filled (black) is the option that's on: a pixel just inside the
-        // cell's top-left corner, away from its text.
-        let filled = |ui: &Ui, i: i32| {
-            let pixels = full_frame(ui);
-            let y = top + (ROW_PX - PILL_PX) / 2 + INSIDE_PX;
-            let x = cell(i) - column / 2 + INSIDE_PX;
-            pixels.0[(y as u32 * crate::SCREEN_SIZE.width) as usize + x as usize] == 0
-        };
-        let mut ui = new();
-        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
-        ui.act(Action::Open(Screen::Settings));
-        ui.act(Action::Open(Screen::Display));
-        rendered(&mut ui);
-        assert_eq!([0, 1, 2].map(|i| filled(&ui, i)), [false, true, false]);
-        tap(&mut ui, cell(2), middle);
-        assert_eq!(ui.display().page_turn, PageTurn::Sweep);
-        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        assert_eq!([0, 1, 2].map(|i| filled(&ui, i)), [false, false, true]);
-        assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Sweep);
-        // The interval stays as it was.
-        assert_eq!(ui.display().refresh_every, crate::device::DEFAULT_REFRESH_EVERY);
-        // The option that's on again: nothing changes.
-        tap(&mut ui, cell(2), middle);
-        assert_eq!(rendered(&mut ui), None);
-        tap(&mut ui, cell(0), middle);
-        assert_eq!(ui.display().page_turn, PageTurn::Fade);
-        let ui = Ui::new(ui.storage);
-        assert_eq!(ui.display().page_turn, PageTurn::Fade);
-    }
-
-    #[test]
-    fn a_reader_turn_says_which_way() {
+    fn a_reader_turn_is_a_turn() {
         let mut ui = reading();
         ui.handle(Event::Key(Key::Next));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Forward)));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn));
         ui.handle(Event::Key(Key::Prev));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Back)));
-        // Two turns before a draw: the later one's way.
-        ui.handle(Event::Key(Key::Next));
-        ui.handle(Event::Key(Key::Prev));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Turn(Turn::Back)));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Turn));
     }
 
     #[test]
     fn a_turn_covers_a_partial_change_and_a_screen_change_covers_a_turn() {
-        let (f, b) = (Refresh::Turn(Turn::Forward), Refresh::Turn(Turn::Back));
-        assert_eq!(Refresh::Partial.max(f), f);
-        assert_eq!(f.max(Refresh::Partial), f);
-        assert_eq!(f.max(b), b);
-        assert_eq!(f.max(Refresh::Screen), Refresh::Screen);
-        assert_eq!(Refresh::Screen.max(b), Refresh::Screen);
+        assert_eq!(Refresh::Partial.max(Refresh::Turn), Refresh::Turn);
+        assert_eq!(Refresh::Turn.max(Refresh::Partial), Refresh::Turn);
+        assert_eq!(Refresh::Turn.max(Refresh::Turn), Refresh::Turn);
+        assert_eq!(Refresh::Turn.max(Refresh::Screen), Refresh::Screen);
+        assert_eq!(Refresh::Screen.max(Refresh::Turn), Refresh::Screen);
         assert_eq!(Refresh::Partial.max(Refresh::Partial), Refresh::Partial);
     }
 
@@ -3347,7 +3270,7 @@ pub(super) mod tests {
         assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
         // Now it reads: its light stays, the power and refresh just picked win.
         ui.storage.1.clear();
-        let mut card = Device { display: Display { refresh_every: 3, ..Display::default() }, ..Device::default() };
+        let mut card = Device { display: Display { refresh_every: 3 }, ..Device::default() };
         card.light.on = !card.light.on;
         card.save(&mut ui.storage).unwrap();
         ui.set_power(Power { sleep_after_min: 30, cover: Fit::Fit, ..Power::default() });

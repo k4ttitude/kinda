@@ -5,7 +5,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{foot_note, open, strip};
 use crate::{
-    device::{Display, PageTurn, REFRESH_EVERY},
+    device::{Display, REFRESH_EVERY},
     gfx::text::Buf,
     light::Light,
     nav::{Action, Screen},
@@ -38,12 +38,6 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
     ]);
-    let on = match display.page_turn {
-        PageTurn::Fade => 0,
-        PageTurn::Aligned => 1,
-        PageTurn::Sweep => 2,
-    };
-    frame.choice(s::PAGE_TURN, &s::PAGE_TURNS, on, &[PageTurn::Fade, PageTurn::Aligned, PageTurn::Sweep].map(Action::SetPageTurn), false);
     foot_note(frame, s::REFRESH_NOTE);
 }
 

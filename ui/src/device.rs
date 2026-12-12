@@ -59,29 +59,6 @@ pub struct Display {
     /// A full GC16 replaces the trimmed one on every this many screen
     /// changes (page turns and new screens; taps and overlays don't count).
     pub refresh_every: u8,
-    /// How the panel turns a reader page.
-    pub page_turn: PageTurn,
-}
-
-/// How the panel shows a reader page turn. Other screen changes always use
-/// the trimmed GC16.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum PageTurn {
-    /// The trimmed GC16 as is: old and new text crossfade, with darker
-    /// edges on both in between.
-    Fade,
-    /// The trimmed GC16 with the erase cut to the phases where black and
-    /// white change (`kinda_panel::waveform::ALIGNED`): no bolder old text,
-    /// and a shorter turn. Crisp through a 50-page soak on the panel
-    /// (2026-12-12). Earlier builds offered Clear (clear-then-draw without
-    /// bands); a file that saved it loads as this.
-    #[default]
-    #[serde(alias = "Clear")]
-    Aligned,
-    /// Bands that start one after another across the page, the way the
-    /// page turns; each clears the old text to white, then draws the new
-    /// text from white.
-    Sweep,
 }
 
 /// Today's cadence before M5, one of `REFRESH_EVERY`.
@@ -90,7 +67,7 @@ const _: () = assert!(REFRESH_EVERY[2] == DEFAULT_REFRESH_EVERY);
 
 impl Default for Display {
     fn default() -> Self {
-        Self { refresh_every: DEFAULT_REFRESH_EVERY, page_turn: PageTurn::default() }
+        Self { refresh_every: DEFAULT_REFRESH_EVERY }
     }
 }
 
@@ -165,8 +142,7 @@ impl Device {
 
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
-        let refresh_every = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display.refresh_every } else { DEFAULT_REFRESH_EVERY };
-        let display = Display { refresh_every, ..self.display };
+        let display = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display } else { Display::default() };
         Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display }
     }
 }
@@ -180,7 +156,7 @@ mod tests {
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15, page_turn: PageTurn::Sweep } };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 } };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -209,7 +185,7 @@ mod tests {
         let good = Device {
             light: Light { on: true, brightness: 70, warmth: 10 },
             power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
-            display: Display { refresh_every: 15, ..Display::default() },
+            display: Display { refresh_every: 15 },
         };
         let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
@@ -232,44 +208,31 @@ mod tests {
         assert_eq!(load(&alloc::format!(r#"{{{light},"pad":[{pad}0]}}"#)), Device::default());
     }
 
+    /// Earlier builds saved a page turn style; every value of it loads,
+    /// ignored, and the file isn't written.
     #[test]
-    fn the_page_turn_style_is_saved_and_aligned_by_default() {
-        let mut storage = MemStorage::default();
-        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Aligned);
-        for style in [PageTurn::Fade, PageTurn::Sweep, PageTurn::Aligned] {
-            let display = Display { page_turn: style, ..Display::default() };
-            Device { display, ..Device::default() }.save(&mut storage).unwrap();
-            assert_eq!(Device::load(&mut storage).unwrap().display, display);
+    fn a_saved_page_turn_style_is_ignored() {
+        for style in ["Fade", "Aligned", "Sweep", "Clear", "Curl"] {
+            let json = alloc::format!(r#"{{"display":{{"refresh_every":15,"page_turn":"{style}"}}}}"#);
+            let mut storage = MemStorage::with(&[(PATH, json.as_bytes())]);
+            assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15 }, "{style}");
+            assert_eq!(storage.read(PATH).unwrap(), json.as_bytes(), "{style}: not written");
         }
-        let fifteen = Display { refresh_every: 15, ..Display::default() };
-        // A file from before the setting: the default, the interval kept.
-        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, fifteen);
-        // A style from newer firmware, Clear from earlier, and the tuning
-        // fields an earlier build saved: Aligned, the rest ignored, and the
-        // file left as it is (only a change in the settings writes it).
-        for json in [
-            br#"{"display":{"refresh_every":15,"page_turn":"Curl"}}"#.as_slice(),
-            br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#,
-            br#"{"display":{"refresh_every":15,"page_turn":"Aligned","aligned_cut_from":8,"aligned_scope":"Edges"}}"#,
-        ] {
-            let mut storage = MemStorage::with(&[(PATH, json)]);
-            assert_eq!(Device::load(&mut storage).unwrap().display, fifteen);
-            assert_eq!(storage.read(PATH).unwrap(), json);
-        }
-        // Fade loads as itself; an odd interval keeps the style.
-        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Fade"}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Fade, ..Display::default() });
+        // With the round 7 tuning fields too.
+        let json = br#"{"display":{"refresh_every":3,"page_turn":"Aligned","aligned_cut_from":8,"aligned_scope":"All"}}"#;
+        let mut storage = MemStorage::with(&[(PATH, json)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 3 });
+        assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
     #[test]
     fn a_full_refresh_comes_every_n_changes() {
         // Counted since the last full refresh: the 6th change is the full one.
         assert_eq!((0..30).find(|&since| Display::default().full_due(since)), Some(5));
-        assert!(Display { refresh_every: 1, ..Display::default() }.full_due(0));
+        assert!(Display { refresh_every: 1 }.full_due(0));
         // Lowered from 30 to 3 after 20 changes: the next one is full.
-        assert!(Display { refresh_every: 3, ..Display::default() }.full_due(20));
-        assert!(!Display { refresh_every: 30, ..Display::default() }.full_due(28));
-        assert!(Display { refresh_every: 30, ..Display::default() }.full_due(29));
+        assert!(Display { refresh_every: 3 }.full_due(20));
+        assert!(!Display { refresh_every: 30 }.full_due(28));
+        assert!(Display { refresh_every: 30 }.full_due(29));
     }
 }
