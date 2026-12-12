@@ -2,6 +2,13 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.3.0
+
+- Page turns are about twice as fast.
+- A page turn fades from the old page to the new one without the in-between flicker.
+- The next page is drawn ahead while you read.
+- Menus, taps and full refreshes update faster.
+
 ## v0.2.0
 
 - Pages draw about five times faster. Kinda keeps the letters it has drawn, so a page turn no longer redraws each one.
