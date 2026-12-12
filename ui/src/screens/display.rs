@@ -59,6 +59,8 @@ fn aligned_tuning<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, displa
     from.write_cut(format_args!("{}", display.aligned_cut_from));
     let at = ALIGNED_CUT_FROM.iter().position(|&n| n == display.aligned_cut_from).unwrap_or(0);
     let next = ALIGNED_CUT_FROM.get(at + 1).or(ALIGNED_CUT_FROM.first()).copied().unwrap_or(display.aligned_cut_from);
+    // A link row for its look, but a tap steps the value in place; it opens
+    // no screen.
     frame.row(&Row::link(s::ALIGNED_CUT_FROM, Action::SetAlignedCutFrom(next)).value(from.as_str()), true);
     let on = match display.aligned_scope {
         AlignedScope::Edges => 0,

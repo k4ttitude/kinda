@@ -1067,6 +1067,18 @@ async fn ui_loop<S: Storage>(
     }
 }
 
+// The UI's tuning choices are the cut phases the panel crate builds and
+// tests (`ui` can't depend on `kinda-panel`, so each keeps its own list).
+const _: () = {
+    let (ui, panel) = (kinda_ui::device::ALIGNED_CUT_FROM, waveform::ALIGNED_CUT_PHASES);
+    assert!(ui.len() == panel.len());
+    let mut i = 0;
+    while i < ui.len() {
+        assert!(ui[i] as usize == panel[i]);
+        i += 1;
+    }
+};
+
 /// How a reader page turned `turn` drives the panel with the page turn
 /// style and Aligned's tuning in `display` (when the full GC16 isn't due).
 fn turn_drive(display: Display, turn: Turn) -> Drive {

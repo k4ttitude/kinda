@@ -426,6 +426,10 @@ pub struct Ui<S: Storage> {
     /// land on a row the panel hasn't shown yet. Any other row that a
     /// toggle makes appear on its own screen needs the same.
     darkness_row_drawn: bool,
+    /// The same for Aligned's tuning rows on the Display screen (temporary,
+    /// with them): whether the last frame had Aligned picked, and so showed
+    /// them.
+    aligned_rows_drawn: bool,
     /// The size or `render` changed since they were saved; saved on leaving
     /// the screen that steps them.
     typography_unsaved: bool,
@@ -548,6 +552,7 @@ impl<S: Storage> Ui<S> {
             restyle: false,
             render: Render::default(),
             darkness_row_drawn: Render::default().antialias,
+            aligned_rows_drawn: false,
             typography_unsaved: false,
             reader: None,
             library: None,
@@ -587,6 +592,7 @@ impl<S: Storage> Ui<S> {
         if let Ok(device) = Device::load(&mut ui.storage) {
             ui.device = device;
             ui.device_loaded = true;
+            ui.aligned_rows_drawn = ui.aligned_rows_show();
         }
         ui
     }
@@ -924,6 +930,12 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Whether the Display screen shows Aligned's tuning rows (temporary,
+    /// with them).
+    fn aligned_rows_show(&self) -> bool {
+        self.device.display.page_turn == PageTurn::Aligned
+    }
+
     /// Saves new display settings picked on the Display screen at once,
     /// and redraws it: a page turn style change shows or hides Aligned's
     /// tuning rows.
@@ -1149,8 +1161,18 @@ impl<S: Storage> Ui<S> {
                 // The Text darkness row appears when anti-aliasing turns on.
                 // Until a frame has shown it, a tap there is one the user
                 // aimed at blank space: dropped.
-                let unseen = Action::Open(Screen::Step(Stepped::Darkness));
-                if let Some(action) = frame.hit().filter(|&action| action != unseen || self.darkness_row_drawn) {
+                // The same for Aligned's tuning rows, which appear when the
+                // page turn style becomes Aligned.
+                let drawn = |action: Action| {
+                    if action == Action::Open(Screen::Step(Stepped::Darkness)) {
+                        self.darkness_row_drawn
+                    } else if matches!(action, Action::SetAlignedCutFrom(_) | Action::SetAlignedScope(_)) {
+                        self.aligned_rows_drawn
+                    } else {
+                        true
+                    }
+                };
+                if let Some(action) = frame.hit().filter(|&action| drawn(action)) {
                     self.act(action);
                 }
             }
@@ -1757,6 +1779,7 @@ impl<S: Storage> Ui<S> {
         self.drawn = covered;
         // Only now: a draw that failed above showed nothing.
         self.darkness_row_drawn = self.render.antialias;
+        self.aligned_rows_drawn = self.aligned_rows_show();
         if let Some(overlay) = self.overlay {
             let mut frame = Frame::over(target).with_battery(battery);
             screens::overlay::build(&mut frame, overlay, self.device.light);
@@ -3268,6 +3291,8 @@ pub(super) mod tests {
         let left = LEFT + label_w as i32;
         // The middle of cell `i` of 3; a group of two takes cells 1 and 2.
         let cell = |i: i32| left + i * column + column / 2;
+        // A link row takes a tap anywhere: the middle of its label.
+        let label_x = LEFT + label_w as i32 / 2;
         // Its third row, under Full refresh and Frontlight: Fade, Aligned,
         // Sweep. Aligned adds two tuning rows under it.
         let top = HEADER_PX + 2 * ROW_PX;
@@ -3296,16 +3321,21 @@ pub(super) mod tests {
         // The option that's on again: nothing changes.
         tap(&mut ui, cell(2), middle(0));
         assert_eq!(rendered(&mut ui), None);
-        // Aligned: its tuning rows show, cut from 16 and Edges.
+        // Aligned, with a tap queued before the redraw where its scope row
+        // is about to appear: the panel hasn't shown that row, so the tap
+        // is dropped. After the redraw the rows show, cut from 16 and Edges.
         tap(&mut ui, cell(1), middle(0));
         assert_eq!(ui.display().page_turn, PageTurn::Aligned);
+        tap(&mut ui, cell(2), middle(2));
+        tap(&mut ui, label_x, middle(1));
+        assert_eq!((ui.display().aligned_scope, ui.display().aligned_cut_from), (AlignedScope::Edges, 16), "taps on rows not yet drawn");
         rendered(&mut ui);
         assert_eq!([1, 2].map(|i| filled(&ui, 2, i)), [true, false]);
         // The cut-from row steps 16, 4, 8 on taps; the scope row picks All.
-        tap(&mut ui, 342, middle(1));
+        tap(&mut ui, label_x, middle(1));
         assert_eq!(ui.display().aligned_cut_from, 4);
         rendered(&mut ui);
-        tap(&mut ui, 342, middle(1));
+        tap(&mut ui, label_x, middle(1));
         assert_eq!(ui.display().aligned_cut_from, 8);
         rendered(&mut ui);
         tap(&mut ui, cell(2), middle(2));
@@ -3317,7 +3347,7 @@ pub(super) mod tests {
         // Fade again: the tuning rows go, their values stay.
         tap(&mut ui, cell(0), middle(0));
         rendered(&mut ui);
-        tap(&mut ui, 342, middle(1));
+        tap(&mut ui, label_x, middle(1));
         assert_eq!(ui.display().aligned_cut_from, 8, "no tuning row there now");
         let ui = Ui::new(ui.storage);
         assert_eq!((ui.display().page_turn, ui.display().aligned_cut_from), (PageTurn::Fade, 8));
