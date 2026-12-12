@@ -132,7 +132,6 @@ impl<S: Storage> Ui<S> {
         // What `render` records about the frame it drew.
         self.drawn = self.covered();
         self.darkness_row_drawn = self.render.antialias;
-        self.aligned_rows_drawn = self.aligned_rows_show();
         Some(refresh)
     }
 }

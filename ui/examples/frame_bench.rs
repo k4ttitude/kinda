@@ -29,7 +29,7 @@ use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
     image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     ripple::{Ripple, Sweep},
-    waveform::{self, AlignedCut, AlignedScope},
+    waveform,
 };
 use kinda_ui::{
     fonts::Family,
@@ -178,21 +178,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// page turn scans before the first driven one. Keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
-/// For Fade (`GC16_FAST`, also other screens) and Aligned at each of its
-/// tuning choices (`waveform::aligned_into`), on every phase at once: the
-/// phases each turn drives (`driven_phases` with the firmware's lead
-/// phases) and the tables it builds (one per phase that differs from the one
-/// before), as means over the turns.
+/// For Fade (`GC16_FAST`, also other screens) and Aligned (`ALIGNED`), on
+/// every phase at once: the phases each turn drives (`driven_phases` with
+/// the firmware's lead phases) and the tables it builds (one per phase that
+/// differs from the one before), as means over the turns.
 fn print_phase_counts(images: &[Gray]) {
     print_table_counts("fade", &waveform::GC16_FAST, images);
-    for scope in [AlignedScope::Edges, AlignedScope::All] {
-        for from_phase in waveform::ALIGNED_CUT_PHASES {
-            let mut table = waveform::GC16_FAST;
-            let cut = AlignedCut { from_phase, scope };
-            waveform::aligned_into(&mut table, cut);
-            print_table_counts(&format!("aligned({cut:?})"), &table, images);
-        }
-    }
+    print_table_counts("aligned", &waveform::ALIGNED, images);
 }
 
 /// One line of `print_phase_counts`.

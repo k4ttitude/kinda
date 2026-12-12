@@ -61,28 +61,6 @@ pub struct Display {
     pub refresh_every: u8,
     /// How the panel turns a reader page.
     pub page_turn: PageTurn,
-    /// Temporary tuning (remove once values are picked): the phase
-    /// Aligned cuts erases before, one of `ALIGNED_CUT_FROM`.
-    pub aligned_cut_from: u8,
-    /// Temporary tuning (remove once values are picked): which transitions
-    /// Aligned cuts.
-    pub aligned_scope: AlignedScope,
-}
-
-/// Temporary tuning: the choices of "Aligned cut from", phases of the
-/// trimmed GC16 (`kinda_panel::waveform::ALIGNED_CUT_PHASES`, kept the same).
-pub const ALIGNED_CUT_FROM: [u8; 4] = [4, 8, 12, 16];
-const DEFAULT_ALIGNED_CUT_FROM: u8 = 16;
-
-/// Temporary tuning: which transitions Aligned cuts the erase of
-/// (`kinda_panel::waveform::AlignedScope`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum AlignedScope {
-    /// Only grays going to white: old text no longer darkens first.
-    #[default]
-    Edges,
-    /// Every transition with an erase.
-    All,
 }
 
 /// How the panel shows a reader page turn. Other screen changes always use
@@ -90,15 +68,15 @@ pub enum AlignedScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PageTurn {
     /// The trimmed GC16 as is: old and new text crossfade, with darker
-    /// edges on both in between. The only crisp one so far (2026-12-12).
-    /// Earlier builds offered Clear (clear-then-draw without bands); a file
-    /// that saved it loads as this.
+    /// edges on both in between.
+    Fade,
+    /// The trimmed GC16 with the erase cut to the phases where black and
+    /// white change (`kinda_panel::waveform::ALIGNED`): no bolder old text,
+    /// and a shorter turn. Crisp through a 50-page soak on the panel
+    /// (2026-12-12). Earlier builds offered Clear (clear-then-draw without
+    /// bands); a file that saved it loads as this.
     #[default]
     #[serde(alias = "Clear")]
-    Fade,
-    /// The trimmed GC16 with part of the erase cut, tuned by
-    /// `aligned_cut_from` and `aligned_scope`: shorter, and no bolder old
-    /// text, but it left white specks inside black strokes on the panel.
     Aligned,
     /// Bands that start one after another across the page, the way the
     /// page turns; each clears the old text to white, then draws the new
@@ -112,7 +90,7 @@ const _: () = assert!(REFRESH_EVERY[2] == DEFAULT_REFRESH_EVERY);
 
 impl Default for Display {
     fn default() -> Self {
-        Self { refresh_every: DEFAULT_REFRESH_EVERY, page_turn: PageTurn::default(), aligned_cut_from: DEFAULT_ALIGNED_CUT_FROM, aligned_scope: AlignedScope::default() }
+        Self { refresh_every: DEFAULT_REFRESH_EVERY, page_turn: PageTurn::default() }
     }
 }
 
@@ -188,8 +166,7 @@ impl Device {
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
         let refresh_every = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display.refresh_every } else { DEFAULT_REFRESH_EVERY };
-        let aligned_cut_from = if ALIGNED_CUT_FROM.contains(&self.display.aligned_cut_from) { self.display.aligned_cut_from } else { DEFAULT_ALIGNED_CUT_FROM };
-        let display = Display { refresh_every, aligned_cut_from, ..self.display };
+        let display = Display { refresh_every, ..self.display };
         Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display }
     }
 }
@@ -203,7 +180,7 @@ mod tests {
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15, page_turn: PageTurn::Sweep, aligned_cut_from: 8, aligned_scope: AlignedScope::All } };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15, page_turn: PageTurn::Sweep } };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -256,33 +233,33 @@ mod tests {
     }
 
     #[test]
-    fn the_page_turn_style_is_saved_and_fades_by_default() {
+    fn the_page_turn_style_is_saved_and_aligned_by_default() {
         let mut storage = MemStorage::default();
-        let loaded = Device::load(&mut storage).unwrap().display;
-        assert_eq!((loaded.page_turn, loaded.aligned_cut_from, loaded.aligned_scope), (PageTurn::Fade, 16, AlignedScope::Edges));
-        let display = Display { page_turn: PageTurn::Aligned, aligned_cut_from: 12, aligned_scope: AlignedScope::All, ..Display::default() };
-        Device { display, ..Device::default() }.save(&mut storage).unwrap();
-        assert_eq!(Device::load(&mut storage).unwrap().display, display);
+        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Aligned);
+        for style in [PageTurn::Fade, PageTurn::Sweep, PageTurn::Aligned] {
+            let display = Display { page_turn: style, ..Display::default() };
+            Device { display, ..Device::default() }.save(&mut storage).unwrap();
+            assert_eq!(Device::load(&mut storage).unwrap().display, display);
+        }
         let fifteen = Display { refresh_every: 15, ..Display::default() };
-        // A file from before the setting: the defaults, the interval kept.
+        // A file from before the setting: the default, the interval kept.
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15}}"#)]);
         assert_eq!(Device::load(&mut storage).unwrap().display, fifteen);
-        // A style from newer firmware, and Clear from earlier: Fade.
-        for json in [br#"{"display":{"refresh_every":15,"page_turn":"Curl"}}"#.as_slice(), br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#] {
+        // A style from newer firmware, Clear from earlier, and the tuning
+        // fields an earlier build saved: Aligned, the rest ignored, and the
+        // file left as it is (only a change in the settings writes it).
+        for json in [
+            br#"{"display":{"refresh_every":15,"page_turn":"Curl"}}"#.as_slice(),
+            br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#,
+            br#"{"display":{"refresh_every":15,"page_turn":"Aligned","aligned_cut_from":8,"aligned_scope":"Edges"}}"#,
+        ] {
             let mut storage = MemStorage::with(&[(PATH, json)]);
             assert_eq!(Device::load(&mut storage).unwrap().display, fifteen);
-            // Loading leaves the file as it is.
             assert_eq!(storage.read(PATH).unwrap(), json);
         }
-        // Aligned and Sweep load as themselves.
-        for (name, style) in [("Aligned", PageTurn::Aligned), ("Sweep", PageTurn::Sweep), ("Fade", PageTurn::Fade)] {
-            let json = alloc::format!(r#"{{"display":{{"page_turn":"{name}"}}}}"#);
-            assert_eq!(Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap().display.page_turn, style);
-        }
-        // An odd interval keeps the style; an odd cut phase, or a bad scope,
-        // falls back to its default and keeps the rest.
-        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Sweep","aligned_cut_from":5,"aligned_scope":"Some"}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Sweep, ..Display::default() });
+        // Fade loads as itself; an odd interval keeps the style.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Fade"}}"#)]);
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Fade, ..Display::default() });
     }
 
     #[test]

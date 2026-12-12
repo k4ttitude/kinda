@@ -37,7 +37,7 @@ use kinda_panel::{
     FrameRow,
     image::{self, Gray, PairTable, Skip},
     ripple::{Ripple, Sweep},
-    waveform::{self, AlignedCut},
+    waveform,
 };
 use embassy_futures::{
     join::join3,
@@ -52,7 +52,7 @@ use embassy_sync::{
 };
 use kinda_ui::{
     Event, Gestures, Inputs, Key, Refresh, Turn, Ui,
-    device::{AlignedScope, Display, PageTurn},
+    device::PageTurn,
     light::Light,
     power::Battery,
     storage::{NoCard, Storage, StorageError},
@@ -186,11 +186,8 @@ async fn main(_spawner: Spawner) {
     };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
-    // Aligned's table, rebuilt when its tuning changes: 2,304 bytes of
-    // internal RAM, read once per phase by `PairTable::build`.
-    static ALIGNED: ConstStaticCell<waveform::FastTable> = ConstStaticCell::new(waveform::GC16_FAST);
     // Each `Gray` is 415,872 bytes on the heap, the PSRAM: three of them.
-    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take(), aligned: ALIGNED.take(), aligned_cut: None };
+    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take() };
     let started = Instant::now();
     let mut ui = Ui::new(storage);
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
@@ -413,11 +410,10 @@ enum Drive {
     /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
     /// change from black to white, 21 to 35 for white to black only.
     Tap,
-    /// Aligned (`waveform::aligned_into` with this cut) on every pixel, from
-    /// the first phase a pixel needs to the last: a reader page turn with
-    /// the aligned style (`PageTurn::Aligned`). The cut shows in the update
-    /// log line, `Aligned(N=12, All)`.
-    Aligned(AlignedCut),
+    /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
+    /// needs to the last: a reader page turn with the aligned style
+    /// (`PageTurn::Aligned`, the default).
+    Aligned,
     /// Clear-then-draw on every pixel, in bands that start one tick after
     /// another the way `Sweep` says (`kinda_panel::ripple`): a reader page
     /// turn with the sweep style (`PageTurn::Sweep`).
@@ -430,20 +426,19 @@ impl Drive {
     fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast | Drive::Aligned(_) | Drive::Sweep(_) => before.saturating_add(1),
+            Drive::Fast | Drive::Aligned | Drive::Sweep(_) => before.saturating_add(1),
             Drive::Tap => before,
         }
     }
 
-    /// The table this drive runs and the pixels it leaves alone; `aligned`
-    /// is Aligned's table, built for this drive's cut.
-    fn waveform(self, aligned: &waveform::FastTable) -> (&[waveform::Phase], Skip) {
+    /// The table this drive runs and the pixels it leaves alone.
+    fn waveform(self) -> (&'static [waveform::Phase], Skip) {
         match self {
             // The panel is white after the clear: no need to flash white again.
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Fast | Drive::Tap => (&waveform::GC16_FAST, Skip::Nothing),
-            Drive::Aligned(_) => (aligned, Skip::Nothing),
+            Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
             Drive::Sweep(_) => (&waveform::CLEAR_DRAW, Skip::Nothing),
         }
     }
@@ -503,10 +498,6 @@ struct Screen {
     /// `next` is, so it needn't be in internal RAM.
     ahead: Gray,
     pairs: &'static mut PairTable,
-    /// Aligned's table (`waveform::aligned_into`) for `aligned_cut`, built
-    /// on the first Aligned turn and again only when its tuning changes.
-    aligned: &'static mut waveform::FastTable,
-    aligned_cut: Option<AlignedCut>,
 }
 
 /// What `drive_phases` and `drive_ripple` build frames from: the image on
@@ -542,19 +533,13 @@ impl Screen {
         // Named, not `_`: a `_` pattern drops the guard at once.
         let _running = updating.start();
         let started = Instant::now();
-        if let Drive::Aligned(cut) = drive
-            && self.aligned_cut != Some(cut)
-        {
-            waveform::aligned_into(self.aligned, cut);
-            self.aligned_cut = Some(cut);
-        }
-        let (all_phases, skip) = drive.waveform(self.aligned);
+        let (all_phases, skip) = drive.waveform();
         // The phases before `phases` leave each pixel of the region alone,
         // and so do those after it for the page drives (`Fast`, `Aligned`,
         // `Sweep`), which also scan `FAST_LEAD_PHASES` no-op phases first.
         let phases = match drive {
             Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
-            Drive::Fast | Drive::Aligned(_) | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
+            Drive::Fast | Drive::Aligned | Drive::Sweep(_) => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
             Drive::Full | Drive::Gc16 => 0..all_phases.len(),
         };
         let from_phase = phases.start;
@@ -588,7 +573,7 @@ impl Screen {
                 let frames = Frames { old: &self.shown, new: &self.next, pairs: &mut *self.pairs };
                 period = match drive {
                     Drive::Sweep(sweep) => Self::drive_ripple(frames, panel, waveform, sweep, rows.clone(), chunks.clone(), &mut times).await,
-                    Drive::Full | Drive::Gc16 | Drive::Fast | Drive::Aligned(_) | Drive::Tap => Self::drive_phases(frames, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await,
+                    Drive::Full | Drive::Gc16 | Drive::Fast | Drive::Aligned | Drive::Tap => Self::drive_phases(frames, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await,
                 };
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
@@ -977,7 +962,7 @@ async fn ui_loop<S: Storage>(
                 _ if first => Some((Drive::Full, all)),
                 (_, None) => None,
                 (Refresh::Screen | Refresh::Turn(_), Some(_)) if ui.display().full_due(since_full) => Some((Drive::Gc16, all)),
-                (Refresh::Turn(turn), Some(_)) => Some((turn_drive(ui.display(), turn), all)),
+                (Refresh::Turn(turn), Some(_)) => Some((turn_drive(ui.display().page_turn, turn), all)),
                 (Refresh::Screen, Some(_)) => Some((Drive::Fast, all)),
                 (Refresh::Partial, Some(rows)) => {
                     // Only taps look for the changed chunks: a page turn would read the whole page again.
@@ -1067,30 +1052,12 @@ async fn ui_loop<S: Storage>(
     }
 }
 
-// The UI's tuning choices are the cut phases the panel crate builds and
-// tests (`ui` can't depend on `kinda-panel`, so each keeps its own list).
-const _: () = {
-    let (ui, panel) = (kinda_ui::device::ALIGNED_CUT_FROM, waveform::ALIGNED_CUT_PHASES);
-    assert!(ui.len() == panel.len());
-    let mut i = 0;
-    while i < ui.len() {
-        assert!(ui[i] as usize == panel[i]);
-        i += 1;
-    }
-};
-
-/// How a reader page turned `turn` drives the panel with the page turn
-/// style and Aligned's tuning in `display` (when the full GC16 isn't due).
-fn turn_drive(display: Display, turn: Turn) -> Drive {
-    match display.page_turn {
+/// How a reader page turned `turn` drives the panel in the page turn
+/// style `style` (when the full GC16 isn't due).
+fn turn_drive(style: PageTurn, turn: Turn) -> Drive {
+    match style {
         PageTurn::Fade => Drive::Fast,
-        PageTurn::Aligned => Drive::Aligned(AlignedCut {
-            from_phase: usize::from(display.aligned_cut_from),
-            scope: match display.aligned_scope {
-                AlignedScope::Edges => waveform::AlignedScope::Edges,
-                AlignedScope::All => waveform::AlignedScope::All,
-            },
-        }),
+        PageTurn::Aligned => Drive::Aligned,
         PageTurn::Sweep => Drive::Sweep(match turn {
             Turn::Forward => Sweep::Forward,
             Turn::Back => Sweep::Back,
