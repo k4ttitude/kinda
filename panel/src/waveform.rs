@@ -239,12 +239,13 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
     table
 }
 
-/// `GC16_FAST` with every transition moved inside the window where black
-/// and white change: no erase drive before `ALIGNED_FIRST_PHASE`. With
-/// anti-aliasing on, `GC16_FAST` drives gray edges from phase 1: old edges
-/// darken (bolder old text), old black lightens towards a new edge, and new
-/// edges darken from phase 11, before the black and white crossfade starts
-/// at phase 16. Here the erase is cut down to that window.
+/// `GC16_FAST` with the erase of transitions to light targets moved inside
+/// the window where black and white change: no erase drive before
+/// `ALIGNED_FIRST_PHASE` for a target of level `ALIGNED_LIGHTEST_KEPT` + 1
+/// or lighter (13, 14 and white). With anti-aliasing on, `GC16_FAST` drives
+/// gray edges from phase 1: old edges darken before they clear (bolder old
+/// text), old black lightens towards a new faint edge, and new edges darken
+/// from phase 11, before the black and white crossfade starts at phase 16.
 ///
 /// A transition's erase is its first run of drive (darken or lighten, with
 /// no-op phases inside a run ignored) when another run follows and it
@@ -252,26 +253,41 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
 /// back to black for a gray, a gray darkens before it lightens to white.
 /// White starts at a rail and goes straight to black, so it has no erase.
 /// The rest, the run to a rail and the gray tail that sets the final level,
-/// is the tail. Phases of the erase before `ALIGNED_FIRST_PHASE` become
-/// no-ops; everything from `ALIGNED_FIRST_PHASE` on, and the whole tail,
-/// stays as in `GC16_FAST`, so every transition ends on the same phase.
-/// Unchanged pixels (the reinforcement of black and white) stay as they are.
+/// is the tail. For a light target, phases of the erase before
+/// `ALIGNED_FIRST_PHASE` become no-ops; everything from there on, and the
+/// whole tail, stays as in `GC16_FAST`, so every transition ends on the
+/// same phase. 42 of the 240 changed transitions lose 1 to 11 phases.
 ///
-/// Transitions to the light grays (levels 8 to 14) have tails that start
-/// before the window, at phase 11 to 15, so they still start there; new
-/// faint edges on white keep their `GC16_FAST` start (white to 14 at 11).
-/// Grays lose part or all of their erase (up to 11 phases): watch for edge
-/// ghosting between full refreshes. The erase also balanced the drive, so
-/// DC balance gets worse. Counted in darken minus lighten frames, white to
-/// level 13 and back nets -13 here against -5 in `GC16_FAST` (0 in full
-/// GC16), and black to 8 and back +15 against -2. Anti-aliased edges make
-/// these round trips every turn, and a full GC16 doesn't undo charge
-/// already applied, so long use may leave ghosting a refresh can't clear.
+/// Transitions to darker targets keep their whole `GC16_FAST` sequence,
+/// erase included. The first build cut every erase, and on the panel
+/// (2026-12-12) tiny white specks showed inside black strokes after a few
+/// turns, which a full GC16 cleared: old edge pixels that became stroke
+/// interior landed at a darkness that depended on earlier pages, because
+/// the erase is what resets a pixel to a known state. Light targets have
+/// no stroke interior to lose. Unchanged pixels (the reinforcement of black
+/// and white) stay as they are.
+///
+/// New faint edges keep their `GC16_FAST` start (white to 14 at 11), and
+/// dark targets keep theirs (old black to level 10 at 3), so an
+/// anti-aliased page still starts early. Light targets lose part or all of
+/// their erase: watch for edge ghosting between full refreshes. The erase
+/// also balanced the drive. Counted in darken minus lighten frames, white
+/// to level 13 and back nets -13 here against -5 in `GC16_FAST` (0 in full
+/// GC16), black to 13 and back +6 against -5, and black to 8 and back -2
+/// as in `GC16_FAST`. Anti-aliased edges make these round trips every turn,
+/// and a full GC16 doesn't undo charge already applied, so long use may
+/// leave ghosting a refresh can't clear.
 pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned();
 
 /// The first phase `ALIGNED` lets an erase drive: the first phase that
 /// moves black or white in `GC16_FAST` (black to white starts at 16).
 const ALIGNED_FIRST_PHASE: usize = 16;
+
+/// The lightest target `ALIGNED` leaves whole, erase included: level 12.
+/// Targets 13, 14 and white (faint edges and paper) get the cut. Level 12
+/// and darker are stroke interiors and darker edges, which need the erase
+/// to land at the same darkness whatever came before.
+const ALIGNED_LIGHTEST_KEPT: usize = 12;
 
 /// The code `table` gives `from` to `to` in phase `p`.
 const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
@@ -312,7 +328,7 @@ const fn aligned() -> [Phase; GC16_FAST.len()] {
             let tail = gc16_fast_tail(from, to);
             let keep = if tail < ALIGNED_FIRST_PHASE { tail } else { ALIGNED_FIRST_PHASE };
             let mut p = 0;
-            while from != to && p < keep {
+            while from != to && to > ALIGNED_LIGHTEST_KEPT && p < keep {
                 table[p][to][from / 4] &= !(0b11 << (6 - 2 * (from % 4)));
                 p += 1;
             }
@@ -427,14 +443,17 @@ mod tests {
     }
 
     #[test]
-    fn aligned_cuts_only_the_erase_before_the_window() {
+    fn aligned_cuts_only_the_erase_before_the_window_of_light_targets() {
+        let mut cut = 0;
         for from in 0..16 {
             for to in 0..16 {
                 let (fast, aligned) = (codes(&GC16_FAST, from, to), codes(&ALIGNED, from, to));
-                if from == to {
-                    assert_eq!(aligned, fast, "{from} stays");
+                if from == to || to <= ALIGNED_LIGHTEST_KEPT {
+                    // Unchanged pixels and dark targets: the whole sequence.
+                    assert_eq!(aligned, fast, "{from} to {to}");
                     continue;
                 }
+                cut += usize::from(aligned != fast);
                 let tail = gc16_fast_tail(from, to);
                 for (p, (&a, &f)) in aligned.iter().zip(&fast).enumerate() {
                     if p >= ALIGNED_FIRST_PHASE.min(tail) {
@@ -450,27 +469,29 @@ mod tests {
                 assert!(last(&aligned).is_some(), "{from} to {to} still driven");
             }
         }
+        // As the doc says: 42 transitions lose part of their erase.
+        assert_eq!(cut, 42);
     }
 
     #[test]
-    fn aligned_moves_black_and_white_and_dark_grays_into_the_window() {
-        // To black, white and levels 1 to 7: nothing before phase 16.
-        for to in (0..8).chain([15]) {
-            for from in (0..16).filter(|&f| f != to) {
-                assert!(first_drive(&ALIGNED, from, to) >= Some(ALIGNED_FIRST_PHASE), "{from} to {to}");
-            }
+    fn aligned_moves_light_targets_into_the_window_and_keeps_dark_ones() {
+        // To white: nothing before phase 16, so old gray edges no longer
+        // darken before they clear.
+        for from in 0..15 {
+            assert!(first_drive(&ALIGNED, from, 15) >= Some(ALIGNED_FIRST_PHASE), "{from} to white");
         }
-        // Black and white already were: the window is where they start.
         assert_eq!(first_drive(&GC16_FAST, 0, 15), Some(ALIGNED_FIRST_PHASE));
-        assert_eq!(first_drive(&ALIGNED, 0, 15), first_drive(&GC16_FAST, 0, 15));
-        assert_eq!(first_drive(&ALIGNED, 15, 0), first_drive(&GC16_FAST, 15, 0));
-        // The light grays' tails start earlier: the run to black and back.
-        // Level 13 (UI luma 14, faint edges) starts at 11, from 14 (its
+        // Black and dark grays keep their erase: a gray to black still
+        // lightens first (the reset that keeps stroke interiors even).
+        assert_eq!(codes(&ALIGNED, 7, 0), codes(&GC16_FAST, 7, 0));
+        assert_eq!(count(&codes(&ALIGNED, 7, 0), LIGHT), 11);
+        assert_eq!(first_drive(&ALIGNED, 0, 10), Some(3));
+        // Levels 13 and 14 (faint edges): their tails, the run to black and
+        // back, start before the window. Level 13 starts at 11, from 14 (its
         // tail starts at 11 after an erase on phases 2 to 10); from black it
         // starts at 12, where it was 1, and from white at 12 as before.
         let start = |to: usize| (0..16).filter(|&f| f != to).filter_map(|f| first_drive(&ALIGNED, f, to)).min();
-        let starts: Vec<Option<usize>> = (8..15).map(start).collect();
-        assert_eq!(starts, [Some(15), Some(15), Some(14), Some(12), Some(13), Some(11), Some(11)]);
+        assert_eq!([start(13), start(14)], [Some(11), Some(11)]);
         assert_eq!(first_drive(&GC16_FAST, 0, 13), Some(1));
         assert_eq!(first_drive(&ALIGNED, 0, 13), Some(12));
         assert_eq!(first_drive(&ALIGNED, 14, 13), Some(11));
