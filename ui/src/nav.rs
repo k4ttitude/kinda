@@ -3242,20 +3242,28 @@ pub(super) mod tests {
     #[test]
     fn the_page_turn_buttons_pick_the_style_and_save_it() {
         use crate::view::{CONTENT_WIDTH, LEFT};
-        // Its third row, under Full refresh and Frontlight: a button group
-        // of two in the last two of three columns of the control column.
-        let (top, row_h) = (144 + 2 * 96, 96);
+        // `view`'s layout: the strip and header, a plain row, a button
+        // group's pill, and the label column (2/5 of the content width)
+        // before a control column of three even cells.
+        const HEADER_PX: i32 = 144;
+        const ROW_PX: i32 = 96;
+        const PILL_PX: i32 = 48;
+        const INSIDE_PX: i32 = 4;
+        // Its third row, under Full refresh and Frontlight: two options in
+        // the last two of the three cells.
+        let top = HEADER_PX + 2 * ROW_PX;
         let label_w = CONTENT_WIDTH * 2 / 5;
         let column = ((CONTENT_WIDTH - label_w) / 3) as i32;
         let left = LEFT + label_w as i32;
         let (aligned, sweep) = (left + column + column / 2, left + 2 * column + column / 2);
-        // Filled (black) is the option that's on; a corner of each cell,
-        // away from its text.
-        let cell_top = top + (row_h - 48) / 2 + 4;
+        // Filled (black) is the option that's on: a pixel just inside each
+        // cell's top-left corner, away from its text.
+        let cell_top = top + (ROW_PX - PILL_PX) / 2 + INSIDE_PX;
+        let row_h = ROW_PX;
         let filled = |ui: &Ui, x: i32| {
             let pixels = full_frame(ui);
             let at = |x: i32| pixels.0[(cell_top as u32 * crate::SCREEN_SIZE.width) as usize + x as usize];
-            at(x - column / 2 + 4) == 0
+            at(x - column / 2 + INSIDE_PX) == 0
         };
         let mut ui = new();
         assert_eq!(ui.display().page_turn, PageTurn::Aligned);
