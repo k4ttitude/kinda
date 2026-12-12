@@ -19,6 +19,13 @@
 /// One phase: `[to][from / 4]`.
 pub type Phase = [[u8; 4]; 16];
 
+/// The pixel codes, and the grays at the two rails, for the tables built
+/// here.
+const DARK: u8 = 0b01;
+const LIGHT: u8 = 0b10;
+const BLACK: usize = 0;
+const WHITE: usize = 15;
+
 /// DU: black and white only, fast, no flash. A gray target is drawn as the
 /// nearer of black and white. The firmware doesn't use it: on this panel it
 /// left ghosts and a lighter black than the trimmed GC16.
@@ -200,10 +207,6 @@ const fn max_frames(frames: &[u8; 16]) -> usize {
 
 /// The pixel code `CLEAR_DRAW` gives `from` to `to` in phase `p`.
 const fn clear_draw_code(from: usize, to: usize, p: usize) -> u8 {
-    const DARK: u8 = 0b01;
-    const LIGHT: u8 = 0b10;
-    const BLACK: usize = 0;
-    const WHITE: usize = 15;
     let hold = CLEAR_PHASES + DRAW_PHASES;
     if from == to {
         return match from {
@@ -273,12 +276,16 @@ const fn clear_draw() -> [Phase; CLEAR_DRAW_PHASES] {
 ///
 /// Transitions to the light grays (levels 8 to 14) have tails that start
 /// before the window, at phase 11 to 15; new faint edges on white keep
-/// their `GC16_FAST` start (white to 14 at 11), so an anti-aliased page
-/// starts at phase 11. Grays lose part or all of their erase: watch for
-/// edge ghosting between full refreshes. The erase also balanced the
-/// drive. Counted in darken minus lighten frames, white to a gray and back
-/// nets as in `GC16_FAST` (-5 for level 13 or 8), but black to 8 and back
-/// nets +15 against -2, and level 7 to black and back +16 against -1.
+/// their `GC16_FAST` start (white to 13 at 12). The UI draws levels 0 to
+/// 10, 13 and 15 (`image::LEVEL`), so a page's first driven phase is 12,
+/// and the scan starts at 11 with the lead phase; level 14, which would
+/// start at 11, isn't drawn today. Grays lose part or all of their erase:
+/// watch for edge ghosting between full refreshes. The erase also balanced
+/// the drive. Counted in darken minus lighten frames, white to a gray and
+/// back nets as in `GC16_FAST` (-5 for level 13 or 8), but black to 8 and
+/// back nets +15 against -2, and level 7 to black and back +16 against -1.
+/// The worst round trip between levels the UI draws is 2 to 5 and back,
+/// +18 (`GC16_FAST`'s worst is -10, between 9 and 13).
 /// Anti-aliased edges make these round trips every turn, and a full GC16
 /// doesn't undo charge already applied, so long use may leave ghosting a
 /// refresh can't clear.
@@ -297,7 +304,6 @@ const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
 /// erase if it has one (see `ALIGNED`), else its first drive phase.
 /// `GC16_FAST.len()` if no phase drives it.
 const fn gc16_fast_tail(from: usize, to: usize) -> usize {
-    const WHITE: usize = 15;
     let len = GC16_FAST.len();
     let mut p = 0;
     while p < len && code_of(&GC16_FAST, from, to, p) == 0 {
@@ -333,14 +339,10 @@ const fn count_code(table: &[Phase], from: usize, to: usize, code: u8) -> usize 
 /// How far `GC16_FAST` moves `from` to white net: its lighten frames less
 /// its darken frames (17 less the pre-darken for a gray).
 const fn gc16_fast_net_lighten(from: usize) -> usize {
-    const WHITE: usize = 15;
-    count_code(&GC16_FAST, from, WHITE, 0b10).saturating_sub(count_code(&GC16_FAST, from, WHITE, 0b01))
+    count_code(&GC16_FAST, from, WHITE, LIGHT).saturating_sub(count_code(&GC16_FAST, from, WHITE, DARK))
 }
 
 const fn aligned() -> [Phase; GC16_FAST.len()] {
-    const BLACK: usize = 0;
-    const WHITE: usize = 15;
-    const LIGHT: u8 = 0b10;
     let mut table = GC16_FAST;
     let mut from = 0;
     while from < 16 {
@@ -380,9 +382,6 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-
-    const DARK: u8 = 0b01;
-    const LIGHT: u8 = 0b10;
 
     /// The codes `table` drives `from` to `to` with, phase by phase.
     fn codes(table: &[Phase], from: usize, to: usize) -> Vec<u8> {
@@ -569,7 +568,9 @@ mod tests {
     fn aligned_round_trips_net_as_the_doc_says() {
         let net = |table: &[Phase], a: usize, b: usize| {
             let (there, back) = (codes(table, a, b), codes(table, b, a));
-            (count(&there, DARK) + count(&back, DARK)) as i32 - (count(&there, LIGHT) + count(&back, LIGHT)) as i32
+            // At most 2 × 36 frames each way: they fit an `i32`.
+            let frames = |code| i32::try_from(count(&there, code) + count(&back, code)).unwrap_or(i32::MAX);
+            frames(DARK) - frames(LIGHT)
         };
         for gray in [8, 13] {
             assert_eq!(net(&ALIGNED, 15, gray), net(&GC16_FAST, 15, gray), "white to {gray}");
@@ -577,6 +578,12 @@ mod tests {
         }
         assert_eq!((net(&ALIGNED, 0, 8), net(&GC16_FAST, 0, 8)), (15, -2));
         assert_eq!((net(&ALIGNED, 7, 0), net(&GC16_FAST, 7, 0)), (16, -1));
+        // The worst pair among the levels the UI draws.
+        let mut drawn: Vec<usize> = crate::image::LEVEL.iter().map(|&l| usize::from(l)).collect();
+        drawn.dedup();
+        let worst = |table: &[Phase]| drawn.iter().flat_map(|&a| drawn.iter().map(move |&b| (a, b))).filter(|(a, b)| a < b).map(|(a, b)| net(table, a, b)).max_by_key(|n| n.abs());
+        assert_eq!((worst(&ALIGNED), worst(&GC16_FAST)), (Some(18), Some(-10)));
+        assert_eq!(net(&ALIGNED, 2, 5), 18);
     }
 
 }
