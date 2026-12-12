@@ -79,7 +79,7 @@ The reviewer reads these in full when a change touches them, not only the diff, 
 
 4.3 **A buffer is never touched while DMA uses it.** Where DMA uses PSRAM, write the cache back first. *Blocking.*
 
-4.4 **Tasks share state only through Embassy `Signal`, `Channel` or `Mutex`.** Each channel has a fixed size and a full policy (drop the oldest, or wait). *Blocking.*
+4.4 **Tasks share state only through Embassy `Signal`, `Channel` or `Mutex`.** Each channel has a fixed size and a full policy (drop the oldest, or wait). *Blocking.* Known exception, accepted by the user on 2026-12-12: the per-phase handover between core 0 and core 1 during a panel update (`fw/src/core1.rs`, `kinda_panel::handshake`) uses atomics, because a `Signal` wakes through an interrupt and the handover must land within µs of the scan's start. Between updates core 1 sleeps on a `Signal`. The handshake's host tests, the timeout and the one-core fallback keep it safe.
 
 4.5 **Every hardware wait has a timeout and an error path**: SD ready, I2C, panel busy. Power sequences follow the datasheet order, named in a comment. *Blocking.*
 
