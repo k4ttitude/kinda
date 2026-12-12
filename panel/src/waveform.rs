@@ -154,8 +154,12 @@ pub static GC16_FAST: [Phase; 36] = [
 pub static CLEAR_DRAW: [Phase; CLEAR_DRAW_PHASES] = clear_draw();
 
 /// Lighten frames from each gray to white (white needs none): 18 for all,
-/// black's in `GC16_FAST` (black to white is 18 lighten frames). Extra
-/// lighten frames past white only hold a pixel there.
+/// black's in `GC16_FAST` (black to white is 18 lighten frames). That
+/// trades DC balance for a clean white: a light gray gets more lighten
+/// frames than it moves (level 14, 12 more than its net drive), and over
+/// many turns between full GC16s that may show as ghosting or retention.
+/// To watch on the panel; a count per gray between the net drive and 18,
+/// chosen there, is the way back. The test keeps the net drive as the floor.
 ///
 /// The first build cleared a gray `g` with its net drive in `GC16_FAST`,
 /// `17 - d` (it takes `g` to white with `d` darken frames, then 17

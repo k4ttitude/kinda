@@ -471,6 +471,7 @@ const POLL_SPARE_US: u32 = 1_500;
 /// turn plan, with no datasheet reason behind it: taps start at the first
 /// driven phase and look right. Set it to 0 once a device test shows the
 /// first driven phase lands the same.
+// `ui/examples/frame_bench.rs` copies it: keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
 /// Waits until `at`: yields to the input poller while there's room for a

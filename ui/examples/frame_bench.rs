@@ -174,16 +174,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The firmware's `FAST_LEAD_PHASES` (`fw/src/main.rs`): no-op phases a
+/// page turn scans before the first driven one. Keep the two the same.
+const FAST_LEAD_PHASES: usize = 1;
+
 /// For Fade (`GC16_FAST`) and Clear (`CLEAR_DRAW`) on every phase at once:
-/// the phases each turn drives (`driven_phases` with the firmware's one lead
-/// phase) and the tables it builds (one per phase that differs from the one
+/// the phases each turn drives (`driven_phases` with the firmware's lead
+/// phases) and the tables it builds (one per phase that differs from the one
 /// before), as means over the turns.
 fn print_phase_counts(images: &[Gray]) {
     for (name, table) in [("fade", &waveform::GC16_FAST[..]), ("clear", &waveform::CLEAR_DRAW[..])] {
         let (mut phases, mut tables, mut turns) = (0usize, 0usize, 0usize);
         for w in images.windows(2) {
             let [old, new] = w else { continue };
-            let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, 1);
+            let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, FAST_LEAD_PHASES);
             let run = table.get(driven).unwrap_or(&[]);
             phases += run.len();
             tables += run.iter().enumerate().filter(|&(i, p)| i == 0 || run.get(i - 1) != Some(p)).count();
