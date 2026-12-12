@@ -27,7 +27,7 @@ use std::{error::Error, rc::Rc, time::Instant};
 
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
-    image::{Active, CHUNKS, Gray, PairTable, Skip},
+    image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     ripple::{Ripple, Sweep},
     waveform,
 };
@@ -170,7 +170,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         sum_tick / turns_f,
         f64::from(sum_tables) / turns_f
     );
+    print_phase_counts(&images);
     Ok(())
+}
+
+/// For Fade (`GC16_FAST`) and Clear (`CLEAR_DRAW`) on every phase at once:
+/// the phases each turn drives (`driven_phases` with the firmware's one lead
+/// phase) and the tables it builds (one per phase that differs from the one
+/// before), as means over the turns.
+fn print_phase_counts(images: &[Gray]) {
+    for (name, table) in [("fade", &waveform::GC16_FAST[..]), ("clear", &waveform::CLEAR_DRAW[..])] {
+        let (mut phases, mut tables, mut turns) = (0usize, 0usize, 0usize);
+        for w in images.windows(2) {
+            let [old, new] = w else { continue };
+            let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, 1);
+            let run = table.get(driven).unwrap_or(&[]);
+            phases += run.len();
+            tables += run.iter().enumerate().filter(|&(i, p)| i == 0 || run.get(i - 1) != Some(p)).count();
+            turns += 1;
+        }
+        let turns = turns.max(1) as f64;
+        println!("{name}: {:.1} phases a turn, {:.1} tables", phases as f64 / turns, tables as f64 / turns);
+    }
 }
 
 /// A forward sweep of clear-then-draw from `old` to `new`: the busiest
