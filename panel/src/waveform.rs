@@ -336,7 +336,6 @@ const fn gc16_fast_tail(from: usize, to: usize) -> usize {
     first
 }
 
-
 #[cfg(test)]
 mod tests {
     extern crate std;
