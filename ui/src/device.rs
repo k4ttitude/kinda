@@ -63,37 +63,25 @@ pub struct Display {
     pub page_turn: PageTurn,
 }
 
-/// How the panel shows a reader page turn. Other screen changes always fade.
+/// How the panel shows a reader page turn. Other screen changes always use
+/// the trimmed GC16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PageTurn {
-    /// The trimmed GC16 on every pixel at once: old and new text crossfade,
-    /// with darker edges on both in between.
+    /// The trimmed GC16 with the gray edges' erase cut to the phases where
+    /// black and white change: old and new text crossfade with no bolder
+    /// old text, and only the faintest new edges darken before. The
+    /// fastest and, on the panel, the calmest (2026-12-12).
+    ///
+    /// Earlier builds also offered Fade (the trimmed GC16 as is) and Clear
+    /// (clear-then-draw without bands); a file that saved either loads as
+    /// this.
     #[default]
-    Fade,
-    /// As `Fade`, with the gray edges' erase cut to the phases where black
-    /// and white change: no bolder old text, and only the faintest new
-    /// edges darken before the crossfade.
+    #[serde(alias = "Fade", alias = "Clear")]
     Aligned,
-    /// Every pixel at once, clearing the old text to white, then drawing
-    /// the new text from white.
-    Clear,
-    /// As `Clear`, in bands that start one after another across the page,
-    /// the way the page turns.
+    /// Bands that start one after another across the page, the way the
+    /// page turns; each clears the old text to white, then draws the new
+    /// text from white.
     Sweep,
-}
-
-impl PageTurn {
-    /// The style after this one, for the setting's row, which steps
-    /// through them on a tap: Fade, Aligned, Clear, Sweep, then Fade again.
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            PageTurn::Fade => PageTurn::Aligned,
-            PageTurn::Aligned => PageTurn::Clear,
-            PageTurn::Clear => PageTurn::Sweep,
-            PageTurn::Sweep => PageTurn::Fade,
-        }
-    }
 }
 
 /// Today's cadence before M5, one of `REFRESH_EVERY`.
@@ -221,7 +209,7 @@ mod tests {
         let good = Device {
             light: Light { on: true, brightness: 70, warmth: 10 },
             power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
-            display: Display { refresh_every: 15, page_turn: PageTurn::Fade },
+            display: Display { refresh_every: 15, page_turn: PageTurn::Aligned },
         };
         let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
@@ -245,27 +233,33 @@ mod tests {
     }
 
     #[test]
-    fn the_page_turn_style_is_saved_and_fades_by_default() {
+    fn the_page_turn_style_is_saved_and_aligned_by_default() {
         let mut storage = MemStorage::default();
-        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Fade);
+        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Aligned);
         let device = Device { display: Display { page_turn: PageTurn::Sweep, ..Display::default() }, ..Device::default() };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Sweep);
         // A file from before the setting: the default, the interval kept.
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Fade });
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Aligned });
         // A style from newer firmware: the default, the interval kept.
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15,"page_turn":"Curl"}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Fade });
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Aligned });
         // An odd interval keeps the style.
         let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":7,"page_turn":"Sweep"}}"#)]);
         assert_eq!(Device::load(&mut storage).unwrap().display, Display { page_turn: PageTurn::Sweep, ..Display::default() });
-        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"refresh_every":15,"page_turn":"Clear"}}"#)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display.page_turn, PageTurn::Clear);
-        assert_eq!(PageTurn::Fade.next(), PageTurn::Aligned);
-        assert_eq!(PageTurn::Aligned.next(), PageTurn::Clear);
-        assert_eq!(PageTurn::Clear.next(), PageTurn::Sweep);
-        assert_eq!(PageTurn::Sweep.next(), PageTurn::Fade);
+        // Styles earlier builds saved: Aligned, the interval kept, and the
+        // file left as it is (only a change in the settings writes it).
+        for old in ["Fade", "Clear"] {
+            let json = alloc::format!(r#"{{"display":{{"refresh_every":15,"page_turn":"{old}"}}}}"#);
+            let mut storage = MemStorage::with(&[(PATH, json.as_bytes())]);
+            assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, page_turn: PageTurn::Aligned }, "{old}");
+            assert_eq!(storage.read(PATH).unwrap(), json.as_bytes(), "{old}: not written");
+        }
+        // Saved again, it's written as Aligned.
+        let mut storage = MemStorage::with(&[(PATH, br#"{"display":{"page_turn":"Fade"}}"#)]);
+        Device::load(&mut storage).unwrap().save(&mut storage).unwrap();
+        assert!(alloc::string::String::from_utf8_lossy(&storage.read(PATH).unwrap()).contains(r#""page_turn":"Aligned""#));
     }
 
     #[test]

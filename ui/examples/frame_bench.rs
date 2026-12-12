@@ -178,13 +178,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// page turn scans before the first driven one. Keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
-/// For Fade (`GC16_FAST`), Aligned (`ALIGNED`) and Clear (`CLEAR_DRAW`) on
-/// every phase at once:
+/// For the trimmed GC16 (`GC16_FAST`, page turns before Aligned, and other
+/// screens today) and Aligned (`ALIGNED`) on every phase at once:
 /// the phases each turn drives (`driven_phases` with the firmware's lead
 /// phases) and the tables it builds (one per phase that differs from the one
 /// before), as means over the turns.
 fn print_phase_counts(images: &[Gray]) {
-    for (name, table) in [("fade", &waveform::GC16_FAST[..]), ("aligned", &waveform::ALIGNED[..]), ("clear", &waveform::CLEAR_DRAW[..])] {
+    for (name, table) in [("fade", &waveform::GC16_FAST[..]), ("aligned", &waveform::ALIGNED[..])] {
         let (mut phases, mut tables, mut turns) = (0usize, 0usize, 0usize);
         for w in images.windows(2) {
             let [old, new] = w else { continue };

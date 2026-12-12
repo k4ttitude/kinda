@@ -289,8 +289,8 @@ pub enum Refresh {
     /// A different screen, which may bring grays: the trimmed GC16 on every
     /// pixel, and every few screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn, which way: as `Screen`, or the aligned, clear or
-    /// sweep turn the display settings pick (`device::PageTurn`); a sweep runs
+    /// A reader page turn, which way: the aligned or sweep turn the display
+    /// settings pick (`device::PageTurn`); a sweep runs
     /// the turn's way.
     Turn(Turn),
 }
@@ -3240,31 +3240,45 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_page_turn_row_switches_the_style_and_saves_it() {
+    fn the_page_turn_buttons_pick_the_style_and_save_it() {
+        use crate::view::{CONTENT_WIDTH, LEFT};
+        // Its third row, under Full refresh and Frontlight: a button group
+        // of two in the last two of three columns of the control column.
+        let (top, row_h) = (144 + 2 * 96, 96);
+        let label_w = CONTENT_WIDTH * 2 / 5;
+        let column = ((CONTENT_WIDTH - label_w) / 3) as i32;
+        let left = LEFT + label_w as i32;
+        let (aligned, sweep) = (left + column + column / 2, left + 2 * column + column / 2);
+        // Filled (black) is the option that's on; a corner of each cell,
+        // away from its text.
+        let cell_top = top + (row_h - 48) / 2 + 4;
+        let filled = |ui: &Ui, x: i32| {
+            let pixels = full_frame(ui);
+            let at = |x: i32| pixels.0[(cell_top as u32 * crate::SCREEN_SIZE.width) as usize + x as usize];
+            at(x - column / 2 + 4) == 0
+        };
         let mut ui = new();
-        assert_eq!(ui.display().page_turn, PageTurn::Fade);
+        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        // Its third row, under Full refresh and Frontlight.
-        tap(&mut ui, 342, 144 + 2 * 96 + 48);
+        assert!(filled(&ui, aligned) && !filled(&ui, sweep));
+        tap(&mut ui, sweep, top + row_h / 2);
         assert_eq!(ui.screen(), Screen::Display);
-        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
-        // The row's value changes in place.
+        assert_eq!(ui.display().page_turn, PageTurn::Sweep);
+        // The row changes in place.
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Aligned);
+        assert!(!filled(&ui, aligned) && filled(&ui, sweep));
+        assert_eq!(Device::load(&mut ui.storage).unwrap().display.page_turn, PageTurn::Sweep);
         // The interval stays as it was.
         assert_eq!(ui.display().refresh_every, crate::device::DEFAULT_REFRESH_EVERY);
-        tap(&mut ui, 342, 144 + 2 * 96 + 48);
-        assert_eq!(ui.display().page_turn, PageTurn::Clear);
-        rendered(&mut ui);
-        tap(&mut ui, 342, 144 + 2 * 96 + 48);
-        assert_eq!(ui.display().page_turn, PageTurn::Sweep);
-        rendered(&mut ui);
-        tap(&mut ui, 342, 144 + 2 * 96 + 48);
-        assert_eq!(ui.display().page_turn, PageTurn::Fade);
+        // The option that's on again: nothing changes.
+        tap(&mut ui, sweep, top + row_h / 2);
+        assert_eq!(rendered(&mut ui), None);
+        tap(&mut ui, aligned, top + row_h / 2);
+        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
         let ui = Ui::new(ui.storage);
-        assert_eq!(ui.display().page_turn, PageTurn::Fade);
+        assert_eq!(ui.display().page_turn, PageTurn::Aligned);
     }
 
     #[test]
