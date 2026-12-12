@@ -23,7 +23,7 @@ use std::{error::Error, rc::Rc, time::Instant};
 
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
-    image::{CHUNKS, Gray, PairTable, Skip, driven_phases},
+    image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     waveform,
 };
 use kinda_ui::{
@@ -163,12 +163,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// page turn scans before the first driven one. Keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
-/// For Fade (`GC16_FAST`, also other screens) and Aligned (`ALIGNED`), on
-/// every phase at once: the phases each turn drives (`driven_phases` with
-/// the firmware's lead phases) and the tables it builds (one per phase that
-/// differs from the one before), as means over the turns.
+/// For the trimmed GC16 (`GC16_FAST`, new screens and taps) and `ALIGNED`
+/// (reader page turns), on every phase at once: the phases each turn drives
+/// (`driven_phases` with the firmware's lead phases) and the tables it
+/// builds (one per phase that differs from the one before), as means over
+/// the turns.
 fn print_phase_counts(images: &[Gray]) {
-    print_table_counts("fade", &waveform::GC16_FAST, images);
+    print_table_counts("gc16_fast", &waveform::GC16_FAST, images);
     print_table_counts("aligned", &waveform::ALIGNED, images);
 }
 
@@ -190,7 +191,7 @@ fn print_table_counts(name: &str, table: &[waveform::Phase], images: &[Gray]) {
 
 /// One phase's rows, as `scan_rewriting` rebuilds them: the table, then
 /// every gate row.
-fn build(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &kinda_panel::image::Active, frame: &mut [FrameRow], phase: &waveform::Phase) {
+fn build(old: &Gray, new: &Gray, pairs: &mut PairTable, active: &Active, frame: &mut [FrameRow], phase: &waveform::Phase) {
     pairs.build(phase, Skip::Nothing);
     for (row, words) in frame.iter_mut().enumerate() {
         old.phase_row(new, pairs, active, 0, row, words);

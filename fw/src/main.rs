@@ -391,8 +391,9 @@ fn battery_of(r: gauge::Reading) -> Battery {
     Battery { percent: r.percent, charging: r.usb }
 }
 
-/// How an update drives the panel. Following CrossPoint on this panel: page
-/// turns and taps drive every pixel with the trimmed `GC16`, since driving
+/// How an update drives the panel. Following CrossPoint on this panel: new
+/// screens and taps drive every pixel with the trimmed `GC16`, and reader
+/// page turns with `ALIGNED`, a cut-down copy of it, since driving
 /// only the changed ones leaves traces of earlier pages (DU and the trimmed
 /// `GC16` on changed pixels left ghosts, a gradient of blacks and halos).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -401,7 +402,7 @@ enum Drive {
     Full,
     /// GC16 on every pixel: the cleanest update, with a full flash.
     Gc16,
-    /// Trimmed GC16 on every pixel: a new screen or page.
+    /// Trimmed GC16 on every pixel: a new screen.
     Fast,
     /// Trimmed GC16 on every pixel of the changed region, from the first
     /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
@@ -612,6 +613,7 @@ impl Screen {
         let mut row_done = Vec::with_capacity(rows.len());
         for (row, words) in rows.clone().zip(&mut panel.frame_rows_mut()[rows.clone()]) {
             old.phase_row(new, pairs, &active, rows.start, row, words);
+            // A frame takes about 15 ms; a u32 of µs holds 71 minutes.
             row_done.push(built.elapsed().as_micros() as u32);
         }
         times.first = built.elapsed();
