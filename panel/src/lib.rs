@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod handshake;
 pub mod image;
 pub mod schedule;
 pub mod waveform;

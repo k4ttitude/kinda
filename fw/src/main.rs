@@ -344,8 +344,8 @@ struct Links {
 
 /// Whether a panel update is running. While it is, the input loop leaves the
 /// gauge and the charger alone: a gauge read takes 3.3 ms on the bus
-/// (measured), more than the `POLL_SPARE_US` a phase leaves the poller, so
-/// one that lands in an update starts a phase late and drives it longer.
+/// (measured), far more than the `POLL_US` the poller gets once per phase
+/// inside the scan, so one that lands in an update starts a phase late.
 ///
 /// A `Cell` behind a `NoopRawMutex` blocking mutex: both loops run on one
 /// executor (joined in `main`), so the lock is never contended. A `Signal`
@@ -458,19 +458,25 @@ fn custom_halt() -> ! {
 /// One gate row on the bus, in µs: 338 clocks at 20 MHz.
 const ROW_US: f32 = 16.9;
 /// The panel's timing for `schedule::phase_period`: SPV and CKV start 32 µs
-/// before the LCD (`Epd::send`), and 100 µs for interrupts and timer jitter.
+/// before the LCD (`Epd::send`), plus 8 µs of margin for the critical
+/// section around them; and 100 µs for interrupts and timer jitter.
 const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 40, jitter_us: 100 };
 /// How long the input poller holds core 0 when it polls during a scan: an
 /// I²C read of the keys and one of touch, at most 0.23 ms each (measured).
 /// The gauge and the charger wait for the update to end (see `Updating`).
+/// A log line for a gesture can hold it longer; then core 1 takes more of
+/// the rows, and a frame that ends late delays the next phase, which still
+/// drives a whole period.
 const POLL_US: u32 = 460;
-/// Time `wait_until` must have left before it yields to the poller.
+/// Time `wait_until` must have left before it yields to the poller. At
+/// the 12 ms floor a scan leaves about 160 µs, so the poller runs inside the
+/// scans instead (`Poll::Yield`, `Epd::scan_polling`).
 const POLL_SPARE_US: u32 = 1_500;
 /// A phase that starts this late gets a warning in the log.
 const LATE_WARN_US: u64 = 500;
 
 /// No-op phases a `Fast` update scans before the first phase that drives a
-/// pixel. Each costs one phase period, about 18 ms. A guess from the page
+/// pixel. Each costs one phase period, 12 ms at the floor. A guess from the page
 /// turn plan, with no datasheet reason behind it: taps start at the first
 /// driven phase and look right. Set it to 0 once a device test shows the
 /// first driven phase lands the same.
@@ -515,7 +521,8 @@ impl Screen {
     /// phase drives from its scan to the next one. Every phase therefore
     /// starts a fixed period after the last: a scan, or the time a frame
     /// takes to build if that's longer. The next phase's frame is built row
-    /// by row behind the scan, and the input poller runs in the waits.
+    /// by row behind the scan on both cores, and the input poller runs once
+    /// per scan while core 1 builds the table.
     async fn update(
         &mut self,
         panel: &mut Epd<'_>,
@@ -650,7 +657,8 @@ impl Screen {
                     // From the phase's planned start: a late start eats the slack too.
                     times.rewritten_max = times.rewritten_max.max(planned.elapsed());
                 }
-                _ => panel.scan().await,
+                // The frame repeats: core 1 isn't needed, and the poller gets its turn.
+                _ => panel.scan_polling().await,
             }
         }
         // End the last phase's drive if it drives.

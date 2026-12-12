@@ -135,6 +135,17 @@ impl<'d> Epd<'d> {
         self.frame = Some(frame);
     }
 
+    /// Scans the frame once and yields once to other tasks (the input
+    /// poller, under 0.5 ms) while the DMA sends it, so a run of phases that
+    /// repeat the frame doesn't shut the poller out. The scan takes 11.8 ms,
+    /// and it ends after the yield returns, so a slow task only delays its
+    /// end, never cuts it short.
+    pub async fn scan_polling(&mut self) {
+        let frame = self.frame.take().expect("frame is back after every scan");
+        let (frame, ()) = self.send(frame, async |_| embassy_futures::yield_now().await).await;
+        self.frame = Some(frame);
+    }
+
     /// Scans a frame of no-ops, which ends the previous scan's drive: a pixel
     /// keeps the voltage of its last scan until it's scanned again.
     pub async fn scan_noop(&mut self) {
