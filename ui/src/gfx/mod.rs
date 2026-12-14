@@ -138,6 +138,33 @@ const fn size_index(size: IconSize) -> usize {
     }
 }
 
+/// The inked pixels of a 4-bit bitmap (ink levels, two to a byte, first in
+/// the high nibble, rows padded to bytes) placed at `at`. A pixel of level
+/// `n` blends `color` over a background taken to be white for dark colors
+/// and black for light ones, so dark text on paper and paper text on black
+/// both come out right.
+fn gray_pixels(bits: &[u8], width: usize, height: usize, at: Point, color: Gray4) -> impl Iterator<Item = Pixel<Gray4>> + '_ {
+    let row_bytes = width.div_ceil(2);
+    let fg = u32::from(color.luma());
+    let bg = if fg < 8 { 15 } else { 0 };
+    // The luma of each ink level, so a pixel is a lookup, not a division.
+    let mut luma = [0u8; 16];
+    for (level, out) in (0..16u32).zip(&mut luma) {
+        // At most 15: it blends two levels of 0 to 15.
+        *out = ((bg * (15 - level) + fg * level + 7) / 15) as u8;
+    }
+    bits.chunks_exact(row_bytes.max(1)).take(height).enumerate().flat_map(move |(y, row)| {
+        row.iter().enumerate().filter(|&(_, &pair)| pair != 0).flat_map(move |(i, &pair)| {
+            // The high nibble is the left pixel; the low one of the last byte
+            // is padding when the width is odd.
+            [(i * 2, pair >> 4), (i * 2 + 1, pair & 0x0F)]
+                .into_iter()
+                .filter(move |&(x, level)| level != 0 && x < width)
+                .map(move |(x, level)| Pixel(at + Point::new(x as i32, y as i32), Gray4::new(luma[usize::from(level)])))
+        })
+    })
+}
+
 /// The set pixels of a 1-bit bitmap (rows padded to bytes, first pixel in the
 /// top bit) placed at `at`.
 fn ink_pixels(bits: &[u8], width: usize, height: usize, at: Point, color: Gray4) -> impl Iterator<Item = Pixel<Gray4>> + '_ {

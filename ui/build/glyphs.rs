@@ -1,0 +1,209 @@
+//! The bake-time half of the UI text: Inter's outlines to anti-aliased
+//! 4-bit glyphs and the kerning pairs of its GPOS table. `build.rs` includes
+//! this file, and `tests/bake_glyphs.rs` includes it too so the host tests
+//! cover it (a build script has no tests of its own).
+//!
+//! Hinting runs here, on the build machine, so it costs nothing on the
+//! device. `skrifa`'s auto-hinter snaps heights and baselines to whole
+//! pixels (light mode) or stems too (full mode).
+
+use skrifa::{
+    FontRef, GlyphId,
+    outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target},
+    prelude::{LocationRef, Size},
+};
+use zeno::{Command, Mask, Vector};
+
+/// How the auto-hinter snaps a glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// Outlines as designed.
+    Off,
+    /// Heights and the baseline snap to whole pixels, stems keep their x.
+    Light,
+    /// Vertical stems snap to whole pixels too.
+    Full,
+}
+
+/// A rasterized glyph: `levels` holds `width * height` ink levels, 0 for
+/// paper to 15 for full ink, row by row.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Glyph {
+    /// The bitmap's left edge from the pen, in px.
+    pub left: i32,
+    /// Rows from the baseline up to the top row.
+    pub top: i32,
+    pub width: usize,
+    pub height: usize,
+    pub levels: Vec<u8>,
+}
+
+/// The hinter for `font` at `size` px, `None` for `Hint::Off`.
+pub fn hinter(font: &FontRef<'_>, size: f32, hint: Hint) -> Option<HintingInstance> {
+    use skrifa::MetadataProvider;
+    let mode = match hint {
+        Hint::Off => return None,
+        Hint::Light => SmoothMode::Light,
+        Hint::Full => SmoothMode::Normal,
+    };
+    let options = HintingOptions { engine: Engine::Auto(None), target: Target::from(mode) };
+    HintingInstance::new(&font.outline_glyphs(), Size::new(size), LocationRef::default(), options).ok()
+}
+
+/// Ink for a coverage of `cov` (0 to 255): `1 - (1 - c)^k` as one of 16
+/// levels. `k` above 1 darkens the gray edges, as the reader's text darkness
+/// does, because e-paper prints light grays lighter than a screen does.
+pub fn ink_level(cov: u8, darkness: f32) -> u8 {
+    let c = f32::from(cov) / 255.0;
+    let ink = 1.0 - (1.0 - c).powf(darkness);
+    // In 0..=15 by construction.
+    (ink * 15.0).round().clamp(0.0, 15.0) as u8
+}
+
+/// Two levels to a byte, the first in the high nibble; rows padded to whole
+/// bytes (an odd width leaves the last low nibble 0).
+pub fn pack_nibbles(levels: &[u8], width: usize) -> Vec<u8> {
+    if width == 0 {
+        return Vec::new();
+    }
+    levels.chunks(width).flat_map(|row| row.chunks(2).map(|p| p[0] << 4 | p.get(1).copied().unwrap_or(0))).collect()
+}
+
+/// Rasterizes `glyph` at `size` px with the pen `x_offset` px right of a
+/// whole pixel, hinted by `hint` if given, with the darkness curve applied.
+/// A glyph without an outline (space) gives `None`.
+pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&HintingInstance>, x_offset: f32, darkness: f32) -> Option<Glyph> {
+    use skrifa::MetadataProvider;
+    let outline = font.outline_glyphs().get(GlyphId::new(u32::from(glyph)))?;
+    let settings = match hint {
+        Some(h) => DrawSettings::hinted(h, false),
+        None => DrawSettings::unhinted(Size::new(size), LocationRef::default()),
+    };
+    let mut pen = Pen::default();
+    outline.draw(settings, &mut pen).ok()?;
+    if pen.points.is_empty() {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in &mut pen.points {
+        p.0 += x_offset;
+        x0 = x0.min(p.0);
+        x1 = x1.max(p.0);
+        y0 = y0.min(-p.1);
+        y1 = y1.max(-p.1);
+    }
+    if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
+        return None;
+    }
+    let (left, top) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
+    let (right, bottom) = (x1.ceil() as i32 + 1, y1.ceil() as i32 + 1);
+    let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+    let commands = pen.commands();
+    let mut coverage = vec![0u8; width * height];
+    Mask::new(&commands[..])
+        .size(width as u32, height as u32)
+        .offset(Vector::new(-left as f32, -top as f32))
+        .render_into(&mut coverage, None);
+    let levels = coverage.iter().map(|&c| ink_level(c, darkness)).collect();
+    Some(trim(&Glyph { left, top: -top, width, height, levels }))
+}
+
+/// Cuts blank rows and columns off the edges.
+fn trim(g: &Glyph) -> Glyph {
+    let used = |x: usize, y: usize| g.levels[y * g.width + x] != 0;
+    let rows: Vec<usize> = (0..g.height).filter(|&y| (0..g.width).any(|x| used(x, y))).collect();
+    let cols: Vec<usize> = (0..g.width).filter(|&x| (0..g.height).any(|y| used(x, y))).collect();
+    let (Some(&y0), Some(&y1), Some(&x0), Some(&x1)) = (rows.first(), rows.last(), cols.first(), cols.last()) else {
+        return Glyph { left: g.left, top: g.top, width: 0, height: 0, levels: Vec::new() };
+    };
+    let levels = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))).map(|(x, y)| g.levels[y * g.width + x]).collect();
+    Glyph { left: g.left + x0 as i32, top: g.top - y0 as i32, width: x1 - x0 + 1, height: y1 - y0 + 1, levels }
+}
+
+/// The key of a kerning pair of printable ASCII, in `0..95 * 95`. The
+/// firmware computes the same (`Font::kern16`).
+pub fn pair_key(a: char, b: char) -> Option<u16> {
+    let idx = |c: char| (' '..='~').contains(&c).then(|| c as u16 - 0x20);
+    Some(idx(a)? * 95 + idx(b)?)
+}
+
+/// Every pair of printable ASCII the font kerns: (key, adjustment of the
+/// first letter's advance in 1/16 px at `size`), sorted by key. Shaped with
+/// `rustybuzz`, so it holds what GPOS `kern` says. An adjustment too large
+/// for a byte is clamped; none in Inter comes near it.
+pub fn kern_pairs(data: &[u8], size: f32) -> Vec<(u16, i8)> {
+    let Some(face) = rustybuzz::Face::from_slice(data, 0) else { return Vec::new() };
+    let scale = size / face.units_per_em() as f32;
+    let advance = |text: &str| -> Option<f32> {
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        let out = rustybuzz::shape(&face, &[], buf);
+        let first = out.glyph_positions().first()?;
+        Some(f32::from(i16::try_from(first.x_advance).ok()?))
+    };
+    let mut pairs = Vec::new();
+    for a in ' '..='~' {
+        for b in ' '..='~' {
+            let (Some(alone), Some(paired), Some(key)) = (advance(&a.to_string()), advance(&format!("{a}{b}")), pair_key(a, b)) else {
+                continue;
+            };
+            let delta16 = ((paired - alone) * scale * 16.0).round();
+            if delta16 != 0.0 {
+                pairs.push((key, delta16.clamp(-128.0, 127.0) as i8));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
+/// An outline pen that keeps points (y up, px) and verbs.
+#[derive(Default)]
+struct Pen {
+    points: Vec<(f32, f32)>,
+    verbs: Vec<(u8, usize)>,
+}
+
+impl Pen {
+    /// zeno commands, y down, from the points as they are now.
+    fn commands(&self) -> Vec<Command> {
+        let v = |i: usize| Vector::new(self.points[i].0, -self.points[i].1);
+        self.verbs
+            .iter()
+            .map(|&(verb, at)| match verb {
+                0 => Command::MoveTo(v(at)),
+                1 => Command::LineTo(v(at)),
+                2 => Command::QuadTo(v(at), v(at + 1)),
+                3 => Command::CurveTo(v(at), v(at + 1), v(at + 2)),
+                _ => Command::Close,
+            })
+            .collect()
+    }
+
+    fn push(&mut self, verb: u8, pts: &[(f32, f32)]) {
+        self.verbs.push((verb, self.points.len()));
+        self.points.extend_from_slice(pts);
+    }
+}
+
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.push(0, &[(x, y)]);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.push(1, &[(x, y)]);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.push(2, &[(cx0, cy0), (x, y)]);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.push(3, &[(cx0, cy0), (cx1, cy1), (x, y)]);
+    }
+
+    fn close(&mut self) {
+        self.push(4, &[]);
+    }
+}

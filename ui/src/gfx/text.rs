@@ -1,6 +1,8 @@
-//! Baked UI text: `build.rs` turns Inter into
-//! 1-bit glyphs, one `Font` per size and face. Advances are kept in 1/16 px
-//! so spacing doesn't drift.
+//! Baked UI text: `build.rs` turns Inter into anti-aliased glyphs (16 levels,
+//! hinted by the auto-hinter), one `Font` per size and face. Each glyph is
+//! baked at a few sub-pixel pen positions (`Font::phases`), so spacing stays
+//! even without a whole-pixel advance. Advances are kept in 1/16 px, and the
+//! font's kerning pairs apply to printable ASCII.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
@@ -10,7 +12,8 @@ pub use super::assets::{
     BOLD_22, BOLD_26, BOLD_30, BOLD_38, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
 };
 
-/// One baked glyph. The bitmap's rows are padded to whole bytes.
+/// One baked glyph at one sub-pixel pen position. The bitmap holds 4-bit ink
+/// levels, two to a byte (first in the high nibble), rows padded to whole bytes.
 #[derive(Debug)]
 pub struct Glyph {
     /// Pen advance in 1/16 px.
@@ -37,6 +40,12 @@ pub struct Font {
     pub ascii: [u16; 95],
     /// (code point, glyph index) for everything else, sorted.
     pub extra: &'static [(u32, u16)],
+    /// Kerning: (`pair_key`, change to the first letter's advance in 1/16 px),
+    /// sorted by key.
+    pub kerns: &'static [(u16, i8)],
+    /// Bitmaps baked per glyph, at pen positions 1/`phases` px apart.
+    pub phases: u8,
+    /// `phases` entries for each glyph index, one per pen position.
     pub glyphs: &'static [Glyph],
     pub bits: &'static [u8],
 }
@@ -61,11 +70,31 @@ impl Font {
         } else {
             self.extra.binary_search_by_key(&cp, |&(c, _)| c).map_or(u16::MAX, |i| self.extra[i].1)
         };
-        (usize::from(index) < self.glyphs.len()).then_some(index)
+        (usize::from(index) * usize::from(self.phases) < self.glyphs.len()).then_some(index)
     }
 
+    /// The glyph of `c` at the whole-pixel pen position (all positions share
+    /// its advance).
     fn glyph(&self, c: char) -> Option<&Glyph> {
-        self.index(c).map(|i| &self.glyphs[usize::from(i)])
+        self.index(c).map(|i| &self.glyphs[usize::from(i) * usize::from(self.phases)])
+    }
+
+    /// The kerning between `a` and `b` in 1/16 px, to add to `a`'s advance.
+    /// Only pairs of printable ASCII are kerned.
+    pub fn kern16(&self, a: char, b: char) -> i32 {
+        let key = |c: char| (0x20..0x7F).contains(&(c as u32)).then(|| c as u16 - 0x20);
+        let (Some(a), Some(b)) = (key(a), key(b)) else { return 0 };
+        let want = a * 95 + b;
+        self.kerns.binary_search_by_key(&want, |&(k, _)| k).map_or(0, |i| i32::from(self.kerns[i].1))
+    }
+
+    /// The whole pixel and the glyph entry for a pen at `pen16` (1/16 px):
+    /// the pen rounds to the nearest of the `phases` positions.
+    fn place(&self, pen16: i32, index: u16) -> (i32, &Glyph) {
+        let phases = i32::from(self.phases);
+        let step = (pen16 * phases + 8).div_euclid(16);
+        let (x, phase) = (step.div_euclid(phases), step.rem_euclid(phases));
+        (x, &self.glyphs[usize::from(index) * usize::from(self.phases) + phase as usize])
     }
 
     /// Ascent in whole pixels, rounded.
@@ -78,29 +107,27 @@ impl Font {
         (self.content16 - self.ascent16 + 8) / 16
     }
 
-    /// Draws glyph `index` with the pen at `x16` (in 1/16 px) on baseline `y`.
-    #[inline]
-    pub fn draw_glyph<D>(&self, target: &mut D, index: u16, x16: i32, y: i32, color: Gray4) -> Result<(), D::Error>
-    where
-        D: DrawTarget<Color = Gray4>,
-    {
-        let Some(g) = self.glyphs.get(usize::from(index)) else { return Ok(()) };
-        let (w, h) = (usize::from(g.width), usize::from(g.height));
-        if w == 0 || h == 0 {
-            return Ok(());
-        }
-        let at = Point::new((x16 + 8).div_euclid(16) + i32::from(g.left), y - i32::from(g.top));
-        let start = g.offset as usize;
-        target.draw_iter(super::ink_pixels(&self.bits[start..start + w.div_ceil(8) * h], w, h, at, color))
-    }
-
     /// The glyph for `c`, or `?` when the font lacks it.
     fn glyph_or_fallback(&self, c: char) -> &Glyph {
         self.glyph(c).or_else(|| self.glyph('?')).expect("every font has '?'")
     }
 
+    /// The advance of `c` after `prev`, with their kerning.
+    fn step16(&self, prev: Option<char>, c: char) -> i32 {
+        i32::from(self.glyph_or_fallback(c).advance) + prev.map_or(0, |p| self.kern16(p, c))
+    }
+
+    /// The pen's distance from the start of `s` to the start of the next
+    /// character, kerned.
     fn advance16(&self, s: &str) -> i32 {
-        s.chars().map(|c| i32::from(self.glyph_or_fallback(c).advance)).sum()
+        let mut prev = None;
+        let mut sum = 0;
+        for c in s.chars() {
+            // Kerning changes the previous letter's advance, so it adds here.
+            sum += self.step16(prev, c);
+            prev = Some(c);
+        }
+        sum
     }
 
     /// Width of `s` in pixels.
@@ -124,22 +151,27 @@ impl Font {
         self.baseline_in(self.line_height())
     }
 
-    /// Draws `s` with the pen starting at `origin` on the baseline.
+    /// Draws `s` with the pen starting at `origin` on the baseline. Black
+    /// text (`INK`) blends to white and `PAPER` text to black; other colors
+    /// blend toward white if dark and toward black if light.
     pub fn draw<D>(&self, target: &mut D, s: &str, origin: Point, color: Gray4) -> Result<(), D::Error>
     where
         D: DrawTarget<Color = Gray4>,
     {
         let mut pen16 = origin.x * 16;
+        let mut prev = None;
         let glyphs = s.chars().map(move |c| {
-            let g = self.glyph_or_fallback(c);
-            let x = (pen16 + 8) / 16 + i32::from(g.left);
+            pen16 += prev.map_or(0, |p| self.kern16(p, c));
+            let index = self.index(c).or_else(|| self.index('?')).expect("every font has '?'");
+            let (x, g) = self.place(pen16, index);
             pen16 += i32::from(g.advance);
-            (g, Point::new(x, origin.y - i32::from(g.top)))
+            prev = Some(c);
+            (g, Point::new(x + i32::from(g.left), origin.y - i32::from(g.top)))
         });
         target.draw_iter(glyphs.flat_map(|(g, at)| {
             let (w, h) = (usize::from(g.width), usize::from(g.height));
             let start = g.offset as usize;
-            super::ink_pixels(&self.bits[start..start + w.div_ceil(8) * h], w, h, at, color)
+            super::gray_pixels(&self.bits[start..start + w.div_ceil(2) * h], w, h, at, color)
         }))
     }
 
@@ -152,8 +184,10 @@ impl Font {
         let room16 = (max - self.width(ELLIPSIS)) * 16;
         let mut used16 = 0;
         let mut end = 0;
+        let mut prev = None;
         for (i, c) in s.char_indices() {
-            used16 += i32::from(self.glyph_or_fallback(c).advance);
+            used16 += self.step16(prev, c);
+            prev = Some(c);
             if used16 > room16 {
                 break;
             }
@@ -213,12 +247,13 @@ impl<'a> Iterator for Lines<'a> {
         }
         // Break at the last space, or after the last hyphen, that still fits.
         let room16 = self.max * 16 + 8;
-        let (mut used16, mut last_break) = (0, None);
+        let (mut used16, mut last_break, mut prev) = (0, None, None);
         for (i, c) in self.rest.char_indices() {
             if c == ' ' && i > 0 {
                 last_break = Some(i);
             }
-            used16 += i32::from(self.font.glyph_or_fallback(c).advance);
+            used16 += self.font.step16(prev, c);
+            prev = Some(c);
             if used16 > room16 {
                 break;
             }
@@ -285,6 +320,7 @@ mod tests {
     use core::fmt::Write as _;
 
     use super::*;
+    use crate::gfx::{INK, PAPER};
 
     #[test]
     fn buf_formats_and_cuts_at_a_character() {
@@ -297,6 +333,77 @@ mod tests {
         let mut b = Buf::<4>::new();
         b.write_cut(format_args!("a{}b", 'ế'));
         assert_eq!(b.as_str(), "aế");
+    }
+
+    /// A target that keeps every pixel drawn.
+    struct Collect(alloc::vec::Vec<Pixel<Gray4>>);
+
+    impl OriginDimensions for Collect {
+        fn size(&self) -> Size {
+            Size::new(700, 100)
+        }
+    }
+
+    impl DrawTarget for Collect {
+        type Color = Gray4;
+        type Error = core::convert::Infallible;
+
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+            self.0.extend(pixels);
+            Ok(())
+        }
+    }
+
+    fn drawn(font: &Font, s: &str, color: Gray4) -> alloc::vec::Vec<Pixel<Gray4>> {
+        let mut t = Collect(alloc::vec::Vec::new());
+        font.draw(&mut t, s, Point::new(10, 40), color).unwrap();
+        t.0
+    }
+
+    #[test]
+    fn kerned_pairs_sit_closer_and_others_do_not_move() {
+        for font in [&REGULAR_20, &REGULAR_30, &BOLD_38] {
+            assert!(font.kern16('A', 'V') < 0, "{}: AV", font.size);
+            assert_eq!(font.advance16("AV"), font.step16(None, 'A') + font.step16(Some('A'), 'V'));
+            assert!(font.advance16("AV") < font.advance16("A") + font.advance16("V"));
+            assert_eq!(font.kern16('l', 'l'), 0);
+            // Outside printable ASCII nothing is kerned.
+            assert_eq!(font.kern16('é', 'V'), 0);
+            assert_eq!(font.kern16('A', 'ế'), 0);
+        }
+    }
+
+    #[test]
+    fn a_pen_rounds_to_the_nearest_baked_position() {
+        let font = &REGULAR_30;
+        assert_eq!(font.phases, 4);
+        let index = font.index('o').unwrap();
+        let phase_of = |pen16: i32| {
+            let (x, g) = font.place(pen16, index);
+            (x, core::ptr::from_ref(g) as usize - core::ptr::from_ref(&font.glyphs[usize::from(index) * 4]) as usize)
+        };
+        let step = core::mem::size_of::<Glyph>();
+        // 0 and 1/16 px stay on the pixel, 2/16 px rounds up to the quarter.
+        assert_eq!(phase_of(160), (10, 0));
+        assert_eq!(phase_of(161), (10, 0));
+        assert_eq!(phase_of(162), (10, step));
+        // 14/16 px is nearer the next whole pixel than the last quarter.
+        assert_eq!(phase_of(174), (11, 0));
+        assert_eq!(phase_of(-2), (0, 0));
+    }
+
+    #[test]
+    fn text_has_gray_edges_and_blends_by_its_color() {
+        let dark = drawn(&REGULAR_30, "Hello", INK);
+        assert!(dark.iter().any(|p| p.1 == INK), "a solid core");
+        assert!(dark.iter().any(|p| p.1 != INK && p.1 != PAPER), "anti-aliased edges");
+        // Paper text on black has the same pixels, mirrored: full ink is white.
+        let light = drawn(&REGULAR_30, "Hello", PAPER);
+        assert_eq!(dark.len(), light.len());
+        for (d, l) in dark.iter().zip(&light) {
+            assert_eq!(d.0, l.0);
+            assert_eq!(u16::from(d.1.luma()) + u16::from(l.1.luma()), 15);
+        }
     }
 
     #[test]

@@ -44,6 +44,9 @@ kinda-panel = { path = "../panel" }
 # These run on the build machine only, never on the device.
 [build-dependencies]
 fontdue = "0.9"
+rustybuzz = { version = "0.20", default-features = false }
+skrifa = { version = "0.49", default-features = false, features = ["libm", "autohint_shaping"] }
+zeno = { version = "0.3", default-features = false, features = ["eval", "libm"] }
 resvg = { version = "0.50", default-features = false, features = ["text"] }
 unicode-normalization = "0.1"
 
