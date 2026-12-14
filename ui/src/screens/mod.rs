@@ -16,6 +16,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
+pub use controls::PAGES as CONTROLS_PAGES;
 pub use power::Lock;
 
 use crate::{

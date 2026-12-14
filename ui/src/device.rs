@@ -52,7 +52,7 @@ fn lenient<'de, D: Deserializer<'de>, T: Serialize + DeserializeOwned + Default>
     Ok(T::deserialize(&merged).unwrap_or_default())
 }
 
-/// The file Kinda writes is about 300 bytes; anything far bigger is damaged,
+/// The file Kinda writes is about 900 bytes (the controls take most); anything far bigger is damaged,
 /// and reading it as a JSON tree could use up the heap at every boot.
 const MAX_FILE_BYTES: u64 = 4096;
 

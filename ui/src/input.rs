@@ -60,6 +60,11 @@ impl KeySet {
     }
 
     #[must_use]
+    pub const fn without(self, key: Key) -> Self {
+        Self(self.0 & !(1 << key as u8))
+    }
+
+    #[must_use]
     pub const fn contains(self, key: Key) -> bool {
         self.0 & 1 << key as u8 != 0
     }
@@ -106,6 +111,10 @@ pub struct Gestures {
     started: bool,
     /// Keys besides HOME and POWER that have a hold (`Ui::hold_keys`).
     holds: KeySet,
+    /// The keys that went down while they had a hold: a key keeps the way
+    /// it started until released, so a change of `holds` mid-press can't
+    /// fire its press twice or lose it.
+    down_with_hold: KeySet,
 }
 
 impl Gestures {
@@ -132,7 +141,6 @@ impl Gestures {
                 }
             }
         }
-        let holds = self.holds;
         for key in Key::ALL {
             let (was, is) = (self.last.is_pressed(key), now.is_pressed(key));
             let i = key as usize;
@@ -141,15 +149,17 @@ impl Gestures {
                 (false, true) => {
                     self.down_since[i] = now_ms;
                     self.held &= !bit;
-                    if !has_hold(key, holds) {
+                    let with_hold = has_hold(key, self.holds);
+                    self.down_with_hold = if with_hold { self.down_with_hold.with(key) } else { self.down_with_hold.without(key) };
+                    if !with_hold {
                         emit(Event::Key(key));
                     }
                 }
-                (true, true) if has_hold(key, holds) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
+                (true, true) if self.down_with_hold.contains(key) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
                     self.held |= bit;
                     emit(Event::KeyHold(key));
                 }
-                (true, false) if has_hold(key, holds) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
+                (true, false) if self.down_with_hold.contains(key) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
                 _ => {}
             }
         }
@@ -288,6 +298,29 @@ mod tests {
         assert_eq!(run_with(next, &[(10, key(Key::Next)), (700, key(Key::Next)), (900, NONE)]), [Event::KeyHold(Key::Next)]);
         // PREV has no hold: it still fires on the way down, and never holds.
         assert_eq!(run_with(next, &[(10, key(Key::Prev)), (700, key(Key::Prev)), (900, NONE)]), [Event::Key(Key::Prev)]);
+    }
+
+    /// A key keeps the way it went down when the holds change mid-press
+    /// (a Controls pick, or the settings read after boot).
+    #[test]
+    fn holds_changed_mid_press_apply_from_the_next_press() {
+        let next = KeySet::EMPTY.with(Key::Next);
+        let mut g = Gestures::new();
+        let mut out = Vec::new();
+        g.update(NONE, 0, |e| out.push(e));
+        g.update(key(Key::Next), 10, |e| out.push(e));
+        g.set_holds(next);
+        g.update(key(Key::Next), 700, |e| out.push(e));
+        g.update(NONE, 800, |e| out.push(e));
+        assert_eq!(out, [Event::Key(Key::Next)], "one press, no hold, no second press");
+        out.clear();
+        g.update(key(Key::Next), 900, |e| out.push(e));
+        g.set_holds(KeySet::EMPTY);
+        g.update(NONE, 1000, |e| out.push(e));
+        assert_eq!(out, [Event::Key(Key::Next)], "a press that went down with a hold isn't lost");
+        out.clear();
+        g.update(key(Key::Next), 1100, |e| out.push(e));
+        assert_eq!(out, [Event::Key(Key::Next)], "the new holds apply to the next press");
     }
 
     #[test]

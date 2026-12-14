@@ -46,6 +46,16 @@ impl Command {
         Command::Sleep,
     ];
 
+    /// Whether this does something off the reader: Home, the frontlight
+    /// and sleep. Navigation and the menu work in the reader only.
+    #[must_use]
+    pub const fn works_anywhere(self) -> bool {
+        match self {
+            Command::Home | Command::Frontlight | Command::Sleep => true,
+            Command::PrevPage | Command::NextPage | Command::PrevChapter | Command::NextChapter | Command::Nothing | Command::ReaderMenu => false,
+        }
+    }
+
     /// Whether a touch area may do this.
     #[must_use]
     pub const fn is_navigation(self) -> bool {

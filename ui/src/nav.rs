@@ -155,7 +155,8 @@ impl Screen {
     pub const fn pages(self) -> u8 {
         match self {
             Screen::StatusBar { .. } => 2,
-            Screen::Typography { .. } | Screen::Controls { .. } => 3,
+            Screen::Typography { .. } => 3,
+            Screen::Controls { .. } => screens::CONTROLS_PAGES,
             Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
@@ -1130,7 +1131,10 @@ impl<S: Storage> Ui<S> {
                     self.sleep_wanted = true;
                     return;
                 }
-                (Overlay::Frontlight, Event::PullDown | Event::KeyHold(Key::Home) | Event::Swipe(_) | Event::LongPress(_)) => return,
+                // A hold that opens the pull-down leaves it open; any other
+                // hold closes it below and runs.
+                (Overlay::Frontlight, Event::KeyHold(key)) if self.device.controls.hold(key) == Some(Command::Frontlight) => return,
+                (Overlay::Frontlight, Event::PullDown | Event::Swipe(_) | Event::LongPress(_)) => return,
                 // A toast, or the pull-down on any other key: it goes, and
                 // the input does what it does.
                 _ => self.close_overlay(),
@@ -1646,10 +1650,17 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// The buttons with a hold set, for `Gestures::set_holds`: the firmware
-    /// and the sim pass them on whenever they change.
+    /// The buttons whose hold does something on this screen, for
+    /// `Gestures::set_holds`: those act on release. A navigation or menu
+    /// hold does nothing outside the reader, so there the button keeps
+    /// acting the moment it goes down. The firmware and the sim pass the set
+    /// on whenever it changes.
     pub fn hold_keys(&self) -> KeySet {
-        self.device.controls.hold_keys()
+        let controls = &self.device.controls;
+        if self.in_reader() {
+            return controls.hold_keys();
+        }
+        Key::ALL.into_iter().filter(|&key| controls.hold_keys().contains(key) && controls.hold(key).is_some_and(Command::works_anywhere)).fold(KeySet::EMPTY, KeySet::with)
     }
 
     /// Jumps a chapter forward or back. On the page it shows like a page
@@ -3619,12 +3630,35 @@ pub(super) mod tests {
         set_controls(&mut ui, controls(&[(Slot::ButtonHold(Button::VolumeDown), Command::Sleep)]));
         ui.handle(Event::KeyHold(Key::VolumeDown));
         assert_eq!((ui.overlay(), ui.wants_sleep()), (None, true));
+        // Another hold over the pull-down closes it and runs; one set to the
+        // frontlight leaves it open.
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        set_controls(&mut ui, controls(&[(Slot::HomeHold, Command::Home), (Slot::ButtonHold(Button::Boot), Command::Frontlight)]));
+        ui.handle(Event::PullDown);
+        ui.handle(Event::KeyHold(Key::Boot));
+        assert_eq!((ui.overlay(), ui.screen()), (Some(Overlay::Frontlight), Screen::Settings));
+        ui.handle(Event::KeyHold(Key::Home));
+        assert_eq!((ui.overlay(), ui.screen()), (None, Screen::Home));
         // And over the low battery dialog, as holding POWER does.
         let mut ui = new();
         set_controls(&mut ui, controls(&[(Slot::HomeHold, Command::Sleep)]));
         ui.show(Overlay::LowBattery(5), None);
         ui.handle(Event::KeyHold(Key::Home));
         assert_eq!((ui.overlay(), ui.wants_sleep()), (None, true));
+    }
+
+    #[test]
+    fn only_holds_that_work_here_make_a_button_wait_for_release() {
+        let mut ui = reading();
+        set_controls(&mut ui, controls(&[(Slot::ButtonHold(Button::Next), Command::NextChapter), (Slot::ButtonHold(Button::Prev), Command::ReaderMenu), (Slot::ButtonHold(Button::Boot), Command::Sleep)]));
+        let keys = ui.hold_keys();
+        assert!(keys.contains(Key::Next) && keys.contains(Key::Prev) && keys.contains(Key::Boot), "all work in the reader");
+        // Off the reader, navigation and menu holds do nothing: those
+        // buttons act on the way down again.
+        ui.handle(Event::Key(Key::Home));
+        let keys = ui.hold_keys();
+        assert!(!keys.contains(Key::Next) && !keys.contains(Key::Prev) && keys.contains(Key::Boot));
     }
 
     /// Where on `ui`'s screen a tap does `action`, if anywhere.
