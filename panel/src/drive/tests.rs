@@ -1,0 +1,151 @@
+//! The drive, region and phases each kind of update gets, as the firmware
+//! runs them.
+
+use embedded_graphics::{
+    pixelcolor::Gray4,
+    prelude::*,
+    primitives::Rectangle,
+};
+
+use super::*;
+
+/// A white image with a `w`×`h` rectangle of UI luma `luma` at (`x`, `y`).
+fn with_rect(x: i32, y: i32, w: u32, h: u32, luma: u8) -> Gray {
+    let mut image = Gray::new();
+    let Ok(()) = image.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(w, h)), Gray4::new(luma));
+    image
+}
+
+/// A row of glyph edges: one 1 px column of each UI luma, 0 to 15, or with
+/// every luma `k` swapped for `15 - k` (the row selected or pressed).
+fn edge_row(inverted: bool) -> Gray {
+    let mut image = Gray::new();
+    for k in 0..16u8 {
+        let luma = if inverted { 15 - k } else { k };
+        let Ok(()) = image.fill_solid(&Rectangle::new(Point::new(100 + i32::from(k), 100), Size::new(1, 30)), Gray4::new(luma));
+    }
+    image
+}
+
+/// Drives that have shown one update, so the next isn't the first.
+fn after_boot() -> Drives {
+    let mut drives = Drives::new();
+    drives.shown(Drive::Full);
+    drives
+}
+
+const NEVER: fn(u32) -> bool = |_| false;
+
+#[test]
+fn the_first_update_clears_the_whole_panel_with_gc16() {
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    for change in [Change::Partial, Change::Screen, Change::Turn] {
+        // Even with nothing changed: the panel's state at boot is unknown.
+        for next in [&white, &black] {
+            let update = Drives::new().plan(&white, next, change, NEVER);
+            assert_eq!(update, Some(Update::whole(Drive::Full)), "{change:?}");
+        }
+    }
+    let update = Update::whole(Drive::Full);
+    assert_eq!(update.phases(&white, &black), 0..waveform::GC16.len());
+    assert_eq!(Drive::Full.waveform().1, Skip::White);
+}
+
+#[test]
+fn nothing_changed_means_no_update() {
+    let image = with_rect(100, 100, 40, 30, 0);
+    for change in [Change::Partial, Change::Screen, Change::Turn] {
+        assert_eq!(after_boot().plan(&image, &image, change, |_| true), None, "{change:?}");
+    }
+}
+
+#[test]
+fn a_tap_drives_its_region_with_the_tap_table_from_its_first_phase() {
+    let drives = after_boot();
+    // A row of anti-aliased text inverts: the tap table starts it at 12.
+    let (row, inverted) = (edge_row(false), edge_row(true));
+    let update = drives.plan(&row, &inverted, Change::Partial, |_| true).expect("the row changed");
+    assert_eq!(update.drive(), Drive::Tap);
+    let (table, skip) = update.drive().waveform();
+    assert!(core::ptr::eq(table, waveform::TAP), "a tap runs `waveform::TAP`");
+    assert_eq!(skip, Skip::Nothing);
+    // Portrait x 100..116 is gate rows 568..584; y 100..130 chunks 6..9.
+    // The region adds 16 rows and one chunk each side.
+    assert_eq!(update.rows(), 552..600);
+    assert_eq!(update.chunks(), 5..10);
+    assert_eq!(update.phases(&row, &inverted), 12..table.len());
+    // Black on white: white to black starts at 21, black to white at 16.
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let to_black = drives.plan(&white, &black, Change::Partial, NEVER).expect("changed");
+    assert_eq!(to_black.phases(&white, &black), 21..table.len());
+    let to_white = drives.plan(&black, &white, Change::Partial, NEVER).expect("changed");
+    assert_eq!(to_white.phases(&black, &white), 16..table.len());
+}
+
+#[test]
+fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
+    let drives = after_boot();
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let turn = drives.plan(&black, &white, Change::Turn, NEVER).expect("changed");
+    assert_eq!(turn, Update::whole(Drive::Aligned));
+    assert!(core::ptr::eq(turn.drive().waveform().0, &waveform::ALIGNED[..]));
+    // Black to white starts at 16; one no-op phase before it.
+    let phases = turn.phases(&black, &white);
+    assert_eq!(phases.start, 16 - FAST_LEAD_PHASES);
+    assert!(phases.end <= waveform::ALIGNED.len());
+    let screen = drives.plan(&black, &white, Change::Screen, NEVER).expect("changed");
+    assert_eq!(screen, Update::whole(Drive::Fast));
+    assert!(core::ptr::eq(screen.drive().waveform().0, &waveform::GC16_FAST[..]));
+    assert_eq!(screen.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
+}
+
+#[test]
+fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
+    let drives = after_boot();
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    for change in [Change::Screen, Change::Turn] {
+        assert_eq!(drives.plan(&white, &black, change, |_| true), Some(Update::whole(Drive::Gc16)), "{change:?}");
+    }
+    assert_eq!(drives.plan(&white, &black, Change::Partial, |_| true).map(|u| u.drive()), Some(Drive::Tap));
+    assert_eq!(Update::whole(Drive::Gc16).phases(&white, &black), 0..waveform::GC16.len());
+}
+
+#[test]
+fn screen_changes_count_toward_the_next_full_refresh() {
+    // A full GC16 every third screen, as `Display::full_due` with 3.
+    let every_3 = |since: u32| since + 1 >= 3;
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let mut drives = Drives::new();
+    let step = |drives: &mut Drives, change, next_black: bool| {
+        let (shown, next) = if next_black { (&white, &black) } else { (&black, &white) };
+        let drive = drives.plan(shown, next, change, every_3).expect("changed").drive();
+        drives.shown(drive);
+        (drive, drives.since_full())
+    };
+    assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Full, 0));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Fast, 1));
+    assert_eq!(step(&mut drives, Change::Partial, true), (Drive::Tap, 1));
+    assert_eq!(step(&mut drives, Change::Turn, false), (Drive::Aligned, 2));
+    assert_eq!(step(&mut drives, Change::Turn, true), (Drive::Gc16, 0));
+}
+
+#[test]
+fn only_a_shown_update_ends_the_first_one() {
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let mut drives = Drives::new();
+    // The first update failed (the panel didn't power): `shown` isn't
+    // called, so the next update clears the panel again.
+    let failed = drives.plan(&white, &black, Change::Screen, NEVER).expect("first");
+    assert_eq!(failed.drive(), Drive::Full);
+    assert_eq!(drives.plan(&black, &white, Change::Partial, NEVER).map(|u| u.drive()), Some(Drive::Full));
+    // Once one shows, even a tap, the next follows the UI's change.
+    drives.shown(Drive::Tap);
+    assert_eq!(drives.plan(&black, &white, Change::Partial, NEVER).map(|u| u.drive()), Some(Drive::Tap));
+}
+
+#[test]
+fn the_least_drive_time_is_the_phase_floor_per_phase() {
+    assert_eq!(min_drive_us(0), 0);
+    assert_eq!(min_drive_us(24), 288_000);
+    assert_eq!(min_drive_us(usize::MAX), u64::MAX);
+}

@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 kinda-ui = { path = "../ui" }
+# The firmware's drive choice and panel image, for the update time model.
+kinda-panel = { path = "../panel" }
 embedded-graphics.workspace = true
 # pkg-config finds the system SDL2 (Homebrew on macOS, the distro package on Linux).
 sdl2 = { version = "0.38", features = ["use-pkgconfig"] }

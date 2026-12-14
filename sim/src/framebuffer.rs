@@ -8,6 +8,7 @@ use embedded_graphics::{
     prelude::*,
     primitives::Rectangle,
 };
+use kinda_panel::image::Gray;
 use kinda_ui::gfx::dither_ink;
 
 const BYTES_PER_PIXEL: usize = 3;
@@ -44,6 +45,16 @@ impl Framebuffer {
     /// Bytes per RGB row, as SDL's texture upload wants it.
     pub fn pitch(&self) -> usize {
         self.size.width as usize * BYTES_PER_PIXEL
+    }
+
+    /// Draws the screen into `panel` through its own `DrawTarget`, as the
+    /// firmware's UI draws: the same gray levels (`image::LEVEL`) and the
+    /// same rotation into gate rows.
+    pub fn draw_panel(&self, panel: &mut Gray) {
+        let width = self.size.width as usize;
+        let Ok(()) = panel.draw_iter(self.gray.chunks_exact(width).zip(0..).flat_map(|(row, y)| {
+            row.iter().zip(0..).map(move |(&luma, x)| Pixel(Point::new(x, y), Gray4::new(luma)))
+        }));
     }
 
     /// The screen as a binary PGM image (8-bit gray).
@@ -103,6 +114,21 @@ mod tests {
         fb.rgb(false, &mut rgb);
         assert_eq!(rgb, [255, 255, 255, 0, 0, 0, 187, 187, 187, 255, 255, 255]);
         assert_eq!(fb.pitch(), 6);
+    }
+
+    /// The panel image built from the screen is the one the firmware's UI
+    /// would draw straight into it.
+    #[test]
+    fn the_panel_image_matches_drawing_on_the_panel() {
+        let size = Size::new(kinda_panel::image::WIDTH, kinda_panel::image::HEIGHT);
+        let (mut fb, mut direct, mut built) = (Framebuffer::new(size), Gray::new(), Gray::new());
+        for (i, luma) in (0..16u8).enumerate() {
+            let area = Rectangle::new(Point::new(3 * i as i32, 7 + 5 * i as i32), Size::new(3, 40));
+            let Ok(()) = fb.fill_solid(&area, Gray4::new(luma));
+            let Ok(()) = direct.fill_solid(&area, Gray4::new(luma));
+        }
+        fb.draw_panel(&mut built);
+        assert_eq!(built.as_bytes(), direct.as_bytes());
     }
 
     #[test]

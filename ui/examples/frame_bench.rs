@@ -25,6 +25,7 @@ use std::{error::Error, rc::Rc, time::Instant};
 
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
+    drive::FAST_LEAD_PHASES,
     image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     schedule, waveform,
 };
@@ -193,10 +194,6 @@ fn device_periods(active: &Active) -> (u32, u32) {
     let two = schedule::phase_period(costs, 0, DEVICE_TABLE_US, DEVICE_POLL_US, schedule::Cores::Two, &DEVICE_TIMING);
     (one, two)
 }
-
-/// The firmware's `FAST_LEAD_PHASES` (`fw/src/main.rs`): no-op phases a
-/// page turn scans before the first driven one. Keep the two the same.
-const FAST_LEAD_PHASES: usize = 1;
 
 /// For the trimmed GC16 (`GC16_FAST`, new screens) and `ALIGNED` (reader
 /// page turns, and taps from their first phase), on every phase at once: the phases each turn drives

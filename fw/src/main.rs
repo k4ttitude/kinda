@@ -36,7 +36,8 @@ use embedded_graphics::prelude::Point;
 use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
-    image::{self, Gray, PairTable, Skip},
+    drive::{Change, Drive, Drives, Update},
+    image::{Gray, PairTable, Skip},
     schedule::{self, Cores, Timing},
     waveform,
 };
@@ -405,54 +406,6 @@ fn battery_of(r: gauge::Reading) -> Battery {
     Battery { percent: r.percent, charging: r.usb }
 }
 
-/// How an update drives the panel. Following CrossPoint on this panel: new
-/// screens drive every pixel with the trimmed `GC16`, and reader page turns
-/// and taps with `ALIGNED`, a cut-down copy of it, since driving only the
-/// changed ones leaves traces of earlier pages (DU and the trimmed `GC16` on
-/// changed pixels left ghosts, a gradient of blacks and halos).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Drive {
-    /// Clear to white, then GC16 from white: the first update after boot.
-    Full,
-    /// GC16 on every pixel: the cleanest update, with a full flash.
-    Gc16,
-    /// Trimmed GC16 on every pixel: a new screen.
-    Fast,
-    /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
-    /// from the first phase a pixel there needs: taps and overlays. Phases
-    /// 16 to 35 for a change from black to white, 21 to 35 for white to
-    /// black only, 12 to 35 once anti-aliased text inverts or changes (the
-    /// trimmed GC16 needed phase 1 or 8 there).
-    Tap,
-    /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
-    /// needs to the last: a reader page turn.
-    Aligned,
-}
-
-impl Drive {
-    /// Screen changes since the last full GC16 after this drive, from
-    /// `before`. Only a screen change drives `Fast`; taps don't count.
-    fn since_full(self, before: u32) -> u32 {
-        match self {
-            Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast | Drive::Aligned => before.saturating_add(1),
-            Drive::Tap => before,
-        }
-    }
-
-    /// The table this drive runs and the pixels it leaves alone.
-    fn waveform(self) -> (&'static [waveform::Phase], Skip) {
-        match self {
-            // The panel is white after the clear: no need to flash white again.
-            Drive::Full => (&waveform::GC16, Skip::White),
-            Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
-            Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
-            Drive::Tap => (waveform::TAP, Skip::Nothing),
-            Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
-        }
-    }
-}
-
 /// After a panic (esp-backtrace calls this once it has logged it): turn the
 /// gate driver off, XOE (GPIO18) and MODE (GPIO19) low, so no pixel keeps
 /// the voltage of a phase cut short, then restart. Boot powers the panel's
@@ -487,14 +440,6 @@ const POLL_SPARE_US: u32 = 1_500;
 /// A phase that starts this late gets a warning in the log.
 const LATE_WARN_US: u64 = 500;
 
-/// No-op phases a `Fast` update scans before the first phase that drives a
-/// pixel. Each costs one phase period, 12 ms at the floor. A guess from the page
-/// turn plan, with no datasheet reason behind it: taps start at the first
-/// driven phase and look right. Set it to 0 once a device test shows the
-/// first driven phase lands the same.
-// `ui/examples/frame_bench.rs` copies it: keep the two the same.
-const FAST_LEAD_PHASES: usize = 1;
-
 /// Waits until `at`: yields to the input poller while there's room for a
 /// poll, then spins, so a poll never pushes a phase late.
 async fn wait_until(at: Instant) {
@@ -522,12 +467,9 @@ struct Screen {
 }
 
 impl Screen {
-    /// Powers the panel, turns `shown` into `next` in gate rows `rows` and
-    /// chunks `chunks` with `drive`, and powers it off again. A tap starts at
-    /// the first phase a pixel in its region needs; a fast update also starts
-    /// there (less `FAST_LEAD_PHASES`) and ends at the last phase that
-    /// drives one. Returns whether the panel shows `next` now. Pixels
-    /// outside `chunks` must be the same in both images.
+    /// Powers the panel, turns `shown` into `next` with `update` (its
+    /// phases from `Update::phases`), and powers it off again. Returns
+    /// whether the panel shows `next` now.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -540,22 +482,14 @@ impl Screen {
         panel: &mut Epd<'_>,
         board: &Shared<Board>,
         updating: &Updating,
-        drive: Drive,
-        rows: Range<usize>,
-        chunks: Range<usize>,
+        update: Update,
     ) -> bool {
         // Named, not `_`: a `_` pattern drops the guard at once.
         let _running = updating.start();
         let started = Instant::now();
+        let phases = update.phases(&self.shown, &self.next);
+        let (drive, rows, chunks) = update.into_parts();
         let (all_phases, skip) = drive.waveform();
-        // The phases before `phases` leave each pixel of the region alone,
-        // and so do those after it for the page drives (`Fast`, `Aligned`),
-        // which also scan `FAST_LEAD_PHASES` no-op phases first.
-        let phases = match drive {
-            Drive::Tap => image::first_phase(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone())..all_phases.len(),
-            Drive::Fast | Drive::Aligned => image::driven_phases(all_phases, &self.shown, &self.next, rows.clone(), chunks.clone(), FAST_LEAD_PHASES),
-            Drive::Full | Drive::Gc16 => 0..all_phases.len(),
-        };
         let from_phase = phases.start;
         // Both helpers return a range inside the waveform. If one ever
         // didn't, the whole waveform still shows `next`.
@@ -893,9 +827,7 @@ async fn ui_loop<S: Storage>(
     let mut light = ui.light();
     let mut holds = ui.hold_keys();
     // The first update clears the panel; later ones follow the UI's refresh.
-    let mut first = true;
-    // Screen changes (the `Fast` drive) since the last full GC16 (see `Display::full_due`).
-    let mut since_full = 0u32;
+    let mut drives = Drives::new();
     loop {
         // POWER pressed, or the sleep time passed: go the power-off way.
         if ui.wants_sleep() && !power.signaled() {
@@ -909,27 +841,17 @@ async fn ui_loop<S: Storage>(
             let heap = esp_alloc::HEAP.used() / 1024;
             let (ms, how) = (drawn.elapsed().as_millis(), how.label());
             log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}, heap {heap} KB", ui.screen());
-            let changed = screen.shown.changed_rows(&screen.next);
-            let all = (0..epd::GATE_ROWS, 0..image::CHUNKS);
-            // Taps (and overlays opening or closing) drive only their region,
-            // which may hold gray text: `waveform::TAP` draws it.
-            let update = match (refresh, changed) {
-                _ if first => Some((Drive::Full, all)),
-                (_, None) => None,
-                (Refresh::Screen | Refresh::Turn, Some(_)) if ui.display().full_due(since_full) => Some((Drive::Gc16, all)),
-                (Refresh::Turn, Some(_)) => Some((Drive::Aligned, all)),
-                (Refresh::Screen, Some(_)) => Some((Drive::Fast, all)),
-                (Refresh::Partial, Some(rows)) => {
-                    // Only taps look for the changed chunks: a page turn would read the whole page again.
-                    let chunks = screen.shown.changed_chunks(&screen.next, rows.clone());
-                    Some((Drive::Tap, image::tap_region(rows, chunks)))
-                }
+            let change = match refresh {
+                Refresh::Partial => Change::Partial,
+                Refresh::Screen => Change::Screen,
+                Refresh::Turn => Change::Turn,
             };
-            if let Some((drive, (rows, chunks))) = update
-                && screen.update(panel, board, updating, drive, rows, chunks).await
-            {
-                first = false;
-                since_full = drive.since_full(since_full);
+            let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
+            if let Some(update) = update {
+                let drive = update.drive();
+                if screen.update(panel, board, updating, update).await {
+                    drives.shown(drive);
+                }
             }
             ui.persist();
         }
@@ -1079,7 +1001,7 @@ async fn power_off<S: Storage>(
         let drawn = Instant::now();
         let Ok(_) = ui.render(&mut screen.next);
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
-        screen.update(panel, board, updating, Drive::Fast, 0..epd::GATE_ROWS, 0..image::CHUNKS).await;
+        screen.update(panel, board, updating, Update::whole(Drive::Fast)).await;
     }
     ui.sleep();
     wanted_light.signal(Light { on: false, ..light });

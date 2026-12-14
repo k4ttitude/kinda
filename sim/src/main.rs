@@ -15,19 +15,29 @@
 //! image of each screen in a fixed walk to OUT, for checking layouts. The
 //! walk runs on a copy of the card without Kinda's saved state, so every run
 //! starts from the defaults and the card itself isn't changed.
+//!
+//! Every update logs the panel drive the firmware would pick and the least
+//! time it takes, e.g. `update: Tap, phases 16..36 (20) >= 240 ms (lower
+//! bound)`: phases times the 12 ms phase floor (`panel.rs`). The device takes
+//! longer when a frame isn't built in time. `--panel-time` holds each new
+//! frame back for that time before showing it, and drops taps that queue up
+//! meanwhile once an earlier one changes the screen, as the device does.
+//! Input queued during the hold is replayed at once, so a press held through
+//! an update arrives as a tap, where the device would see a long press.
 
 mod framebuffer;
 mod keymap;
+mod panel;
 mod storage;
 
 use std::{
     error::Error,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use embedded_graphics::prelude::Point;
-use kinda_ui::{Event, Gestures, Inputs, Key, SCREEN_SIZE, Ui, power::Battery};
+use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, power::Battery};
 use sdl2::{
     event::{Event as SdlEvent, WindowEvent},
     keyboard::Keycode,
@@ -37,6 +47,8 @@ use sdl2::{
 };
 
 use framebuffer::Framebuffer;
+use kinda_panel::drive::{Drive, Update};
+use panel::Panel;
 use storage::DirStorage;
 
 /// The panel's active area is 58.5 mm wide (hardware note).
@@ -52,13 +64,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut sd = default_sd();
     let mut shots_dir = None;
     let mut ppi_override = None;
+    let mut panel_time = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--sd" => sd = PathBuf::from(args.next().ok_or("--sd needs a folder")?),
             "--shots" => shots_dir = Some(PathBuf::from(args.next().ok_or("--shots needs a folder")?)),
             "--ppi" => ppi_override = Some(args.next().and_then(|v| v.parse::<f32>().ok()).ok_or("--ppi needs a number")?),
-            other => return Err(format!("unknown argument {other:?}; use --sd DIR, --ppi N and --shots OUT").into()),
+            "--panel-time" => panel_time = true,
+            other => return Err(format!("unknown argument {other:?}; use --sd DIR, --ppi N, --panel-time and --shots OUT").into()),
         }
     }
     std::fs::create_dir_all(&sd)?;
@@ -114,6 +128,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     let mut panel = false;
+    // What the device's panel would show, for each update's drive and time.
+    let mut model = Panel::new();
+    // Whether the modeled panel has shown the lock screen since sleep.
+    let mut lock_shown = false;
     let mut upload = false;
     // A made-up battery: B steps it down, C plugs and unplugs USB.
     let mut battery = Battery { percent: 82, charging: false };
@@ -145,8 +163,24 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Ok(refresh) = ui.render(&mut framebuffer);
             refresh
         };
+        // Taps that queue up behind a held frame aim at what it shows.
+        let mut behind_update = None;
         if let Some(refresh) = refresh {
-            println!("refresh: {refresh:?}");
+            let modeled = if asleep {
+                // The device drives the lock screen once, then powers off:
+                // later redraws (B, C) never reach its panel.
+                (!lock_shown).then(|| {
+                    lock_shown = true;
+                    model.update_with(&framebuffer, &Update::whole(Drive::Fast))
+                })
+            } else {
+                model.update(&framebuffer, refresh, |since| ui.display().full_due(since))
+            };
+            println!("refresh: {refresh:?}{}", panel::suffix(modeled.as_ref()));
+            if panel_time && let Some(m) = &modeled {
+                std::thread::sleep(Duration::from_micros(m.min_us));
+                behind_update = Some((ui.screen(), ui.overlay(), ui.modal()));
+            }
             upload = true;
         }
         if upload {
@@ -167,11 +201,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Wake for the UI's deadline too (a toast going).
         let until_deadline = ui.deadline().map(|d| d.saturating_sub(started.elapsed().as_millis() as u64).max(1) as u32);
         let wait = if held { Some(POLL_MS) } else { None };
+        // Input that arrived while the frame was held: the device queues it
+        // during the update and handles it after.
+        let queued: Vec<SdlEvent> = if behind_update.is_some() { events.poll_iter().collect() } else { Vec::new() };
+        let queued_len = queued.len();
         let first = match wait.into_iter().chain(until_deadline).min() {
+            _ if queued_len > 0 => None,
             Some(ms) => events.wait_event_timeout(ms),
             None => Some(events.wait_event()),
         };
-        for event in first.into_iter().chain(events.poll_iter()) {
+        for (i, event) in queued.into_iter().chain(first).chain(events.poll_iter()).enumerate() {
+            let during_update = behind_update.filter(|_| i < queued_len);
             let before = inputs;
             #[expect(clippy::wildcard_enum_match_arm, reason = "SDL's event enum: every other event is ignored")]
             match event {
@@ -214,6 +254,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ui = Ui::new(DirStorage::new(sd.clone()));
                     ui.set_version(env!("CARGO_PKG_VERSION"));
                     ui.set_battery(Some(battery));
+                    model = Panel::new();
+                    lock_shown = false;
                     asleep = false;
                     println!("woke: cold boot");
                     continue;
@@ -237,6 +279,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 gestures.set_holds(ui.hold_keys());
                 gestures.update(inputs, started.elapsed().as_millis() as u64, |event| {
                     println!("{event:?}");
+                    // As the firmware's UI loop: once the screen has changed,
+                    // taps queued during the update would hit a screen never shown.
+                    let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
+                    if is_tap && during_update.is_some_and(|shown| shown != (ui.screen(), ui.overlay(), ui.modal())) {
+                        println!("dropped {event:?}: the screen or overlay changed");
+                        return;
+                    }
                     // Stamp each event when it happens, not at the last render.
                     ui.set_time(local_time(utc_offset));
                     ui.handle(event);
@@ -370,6 +419,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
+    let mut model = Panel::new();
     let steps_len = steps.len();
     // The clock for `tick`: the library indexes and makes covers between
     // inputs, as on the device.
@@ -378,9 +428,12 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         if let Some(event) = event {
             ui.handle(event);
         }
+        // The step's first update, if its final draw has none of its own.
+        let mut step_update = None;
         if name == "library-indexing" {
             // The first step only puts the popup up: shoot it, finish later.
-            ui.render(&mut fb).unwrap_or(None);
+            let Ok(refresh) = ui.render(&mut fb);
+            step_update = show(&mut model, &fb, &ui, refresh);
             ui.work();
         } else {
             while ui.deadline().is_some_and(|d| d <= ms) {
@@ -390,10 +443,11 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             }
         }
         let Ok(refresh) = ui.render(&mut fb);
+        let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
         ui.persist();
         let path = dir.join(format!("{i:02}-{name}.pgm"));
         std::fs::write(&path, fb.pgm())?;
-        println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     // The battery states over the last screen: low, then charging.
     let n = steps_len;
@@ -403,9 +457,10 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             _ => ui.set_battery(Some(Battery { percent: battery.0, charging: battery.1 })),
         }
         let Ok(refresh) = ui.render(&mut fb);
+        let modeled = show(&mut model, &fb, &ui, refresh);
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
-        println!("{}: {:?} {refresh:?}", path.display(), ui.overlay());
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.overlay(), panel::suffix(modeled.as_ref()));
     }
     // Display settings, the refresh picker, the pull-down from Display (after
     // picking every 10 pages); Controls in both layouts, its pages and two
@@ -432,17 +487,23 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
     ];
     for (i, (name, events)) in lock_steps.into_iter().enumerate() {
+        // The step's last update, if its final draw has none of its own.
+        let mut step_update = None;
         for &event in events {
             ui.handle(event);
-            let Ok(_) = ui.render(&mut fb);
+            let Ok(refresh) = ui.render(&mut fb);
+            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
         }
-        if name.starts_with("lock") {
+        let lock = name.starts_with("lock");
+        if lock {
             ui.lock();
         }
         let Ok(refresh) = ui.render(&mut fb);
+        // The firmware shows the lock screen with the trimmed GC16 on every pixel.
+        let modeled = if lock { Some(model.update_with(&fb, &Update::whole(Drive::Fast))) } else { show(&mut model, &fb, &ui, refresh).or(step_update) };
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
-        println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
     let n = n + 12;
@@ -456,9 +517,12 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("book-delete", &[tap(342, 1150)], true),
     ];
     for (i, (name, events, settle)) in library_steps.into_iter().enumerate() {
+        // The step's last update, if its final draw has none of its own.
+        let mut step_update = None;
         for &event in events {
             ui.handle(event);
-            let Ok(_) = ui.render(&mut fb);
+            let Ok(refresh) = ui.render(&mut fb);
+            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
         }
         // What runs between inputs on the device: indexing and covers.
         while settle && ui.deadline().is_some_and(|d| d <= ms) {
@@ -467,9 +531,10 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ms += 20;
         }
         let Ok(refresh) = ui.render(&mut fb);
+        let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
-        println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     typography_shots(dir, n + 6)
 }
@@ -502,11 +567,15 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
+    let mut model = Panel::new();
     let mut ms = 0;
     for (i, (name, events)) in steps.into_iter().enumerate() {
+        // The step's last update, if its final draw has none of its own.
+        let mut step_update = None;
         for &event in events {
             ui.handle(event);
-            let Ok(_) = ui.render(&mut fb);
+            let Ok(refresh) = ui.render(&mut fb);
+            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
             // The library indexes between inputs, as on the device.
             while ui.deadline().is_some_and(|d| d <= ms) {
                 ui.tick(ms);
@@ -515,13 +584,19 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
             }
         }
         let Ok(refresh) = ui.render(&mut fb);
+        let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
         ui.persist();
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
         let fonts = ui.reader().map_or(0, kinda_ui::reader::Reader::font_bytes);
-        println!("{}: {:?} {refresh:?}, book fonts {fonts} bytes", path.display(), ui.screen());
+        println!("{}: {:?} {refresh:?}{}, book fonts {fonts} bytes", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     Ok(())
+}
+
+/// Shows `fb` on the modeled panel, if the UI drew something.
+fn show(model: &mut Panel, fb: &Framebuffer, ui: &Ui<DirStorage>, refresh: Option<Refresh>) -> Option<panel::Modeled> {
+    model.update(fb, refresh?, |since| ui.display().full_due(since))
 }
 
 /// Sizes the window: at the panel's real size on a monitor of `ppi` pixels

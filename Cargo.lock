@@ -276,6 +276,7 @@ name = "kinda-sim"
 version = "0.3.0"
 dependencies = [
  "embedded-graphics",
+ "kinda-panel",
  "kinda-ui",
  "sdl2",
  "serde_json",
