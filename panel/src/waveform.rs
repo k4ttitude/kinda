@@ -185,6 +185,14 @@ pub static GC16_FAST: [Phase; 36] = [
 /// refresh can't clear.
 pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned();
 
+/// The table taps and overlays drive their region with (`Refresh::Partial`
+/// in the UI). `ALIGNED`, because UI text has anti-aliased edges: an
+/// inverted text row (a selected row, a pressed button) starts at phase 12
+/// in it against 1 in `GC16_FAST`, and a changed label at 12 against 8, so
+/// a tap scans 24 phases instead of 35 or 28. Black and white alone start at
+/// 16 in both. Old gray edges also clear without first darkening.
+pub static TAP: &[Phase] = &ALIGNED;
+
 /// The first phase `ALIGNED` lets an erase drive: the first phase that
 /// moves black or white in `GC16_FAST` (black to white starts at 16).
 const ALIGNED_FIRST_PHASE: usize = 16;

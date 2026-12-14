@@ -10,9 +10,9 @@
 //!   reader can compose decomposed text (NFC) with a small table.
 //!
 //! Icons stay 1-bit, black or white. UI text is anti-aliased: the taps that
-//! change it drive the whole changed region with the trimmed GC16, which draws
-//! grays (`Refresh::Partial`). The reader's body text uses runtime fonts
-//! (`src/fonts/`), not these.
+//! change it drive the whole changed region with `kinda_panel::waveform::TAP`
+//! (`ALIGNED`), which draws grays (`Refresh::Partial`). The reader's body
+//! text uses runtime fonts (`src/fonts/`), not these.
 //! Output: `$OUT_DIR/assets.rs` plus the `.bin` bitmaps it includes.
 
 #![expect(clippy::unwrap_used, reason = "build script: a panic stops the build with its message")]

@@ -292,8 +292,9 @@ pub const TOAST_MS: u64 = 3000;
 pub enum Refresh {
     /// A change in part of the screen: taps, and overlays opening and
     /// closing (the reader menu, go to, the pull-down). On the device, the
-    /// trimmed GC16 on every pixel of the changed region, so it draws the
-    /// grays an overlay uncovers too.
+    /// aligned table (`kinda_panel::waveform::TAP`) on every pixel of the
+    /// changed region, so it draws the grays of UI text and those an overlay
+    /// uncovers too.
     Partial,
     /// A different screen, which may bring grays: the trimmed GC16 on every
     /// pixel, and every few screens the full GC16, which clears ghosts.
@@ -710,8 +711,8 @@ impl<S: Storage> Ui<S> {
             self.settings = s;
             self.typography_unsaved = true;
             self.restyle = true;
-            // Steps change only black and white: the stepper's preview draws
-            // black and white with a fast update (design rule 1).
+            // A step redraws only the preview's region: the tap update
+            // (design rule 1).
             self.mark(Refresh::Partial);
         }
     }
@@ -725,11 +726,10 @@ impl<S: Storage> Ui<S> {
             if let Some(engine) = &self.engine {
                 engine.set_render(render);
             }
-            // Grays change: the trimmed GC16, not the fast black-and-white
-            // update a size step gets, so the preview shows them. Turning
-            // anti-aliasing off or on needs it too: the text on screen was
-            // drawn in the other mode, and a fast update would leave its
-            // gray edges next to the new black-and-white ones.
+            // A whole-screen update, not the tap update a size step gets:
+            // every glyph of the preview changes how it's drawn, and a
+            // screen update counts towards the next full GC16, which clears
+            // what the other mode left (taps don't count).
             self.mark(Refresh::Screen);
         }
     }

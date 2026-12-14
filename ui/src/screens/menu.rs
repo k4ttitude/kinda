@@ -1,10 +1,10 @@
 //! Over the reader page: the reader menu (`07-reader-menu.html`), go to
 //! (`07-reader-goto.html`); and the contents screen (`08-toc.html`).
 //!
-//! The menu and go to appear over the page with a fast update, so they're
-//! black and white only, with 1 px black lines where screens use light gray
-//! (design rule 3). Go to opens on Chapter, the mode people use most, and
-//! its Chapter tab comes first.
+//! The menu and go to appear over the page with the tap update. Their
+//! shapes are black and white only, with 1 px black lines where screens use
+//! light gray (design rule 3); their text has gray edges. Go to opens on
+//! Chapter, the mode people use most, and its Chapter tab comes first.
 
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};

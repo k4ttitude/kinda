@@ -258,8 +258,9 @@ pub fn tap_region(rows: Range<usize>, chunks: Range<usize>) -> (Range<usize>, Ra
 /// box can start there: the phases before it are no-ops for every pixel in
 /// it. `waveform.len()` when no phase drives any of them.
 ///
-/// For the trimmed GC16, black to white starts at phase 16 and white to
-/// black at 21; a pixel going to or from a gray may need earlier phases.
+/// For the trimmed GC16 and `ALIGNED`, black to white starts at phase 16
+/// and white to black at 21; a pixel going to or from a gray may need
+/// earlier phases (from phase 1 in the trimmed GC16, 11 in `ALIGNED`).
 #[must_use]
 pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>) -> usize {
     // The first phase that drives each (from, to), `from << 4 | to`.

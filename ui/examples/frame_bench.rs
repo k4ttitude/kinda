@@ -198,8 +198,8 @@ fn device_periods(active: &Active) -> (u32, u32) {
 /// page turn scans before the first driven one. Keep the two the same.
 const FAST_LEAD_PHASES: usize = 1;
 
-/// For the trimmed GC16 (`GC16_FAST`, new screens and taps) and `ALIGNED`
-/// (reader page turns), on every phase at once: the phases each turn drives
+/// For the trimmed GC16 (`GC16_FAST`, new screens) and `ALIGNED` (reader
+/// page turns, and taps from their first phase), on every phase at once: the phases each turn drives
 /// (`driven_phases` with the firmware's lead phases) and the tables it
 /// builds (one per phase that differs from the one before), as means over
 /// the turns.

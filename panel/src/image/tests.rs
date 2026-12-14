@@ -151,12 +151,13 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         })
     };
     assert!(du_final(15, 3) < 0 && du_final(0, 12) > 0);
-    // The trimmed GC16 drives every change, so a tap's region always has a
-    // first phase.
+    // The trimmed GC16 and `ALIGNED` (the tap table) drive every change, so
+    // a tap's region always has a first phase.
     for from in 0..16 {
         for to in (0..16).filter(|&to| to != from) {
             assert!(waveform::GC16_FAST.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
             assert!(waveform::ALIGNED.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            assert!(waveform::TAP.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
         }
     }
     // No table uses the undefined code 11.
@@ -430,4 +431,59 @@ fn aligned_starts_a_gray_page_at_the_window() {
     let (old, new) = black_text_pages();
     let ((rows, chunks), (rows2, chunks2)) = (all(), all());
     assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows, chunks, 1), driven_phases(&waveform::GC16_FAST, &old, &new, rows2, chunks2, 1));
+}
+
+/// The phase a tap of `old` to `new` starts on with `table`, over the
+/// region the firmware drives: the changed box with `tap_region`'s margin.
+fn tap_start(table: &[waveform::Phase], old: &Gray, new: &Gray) -> usize {
+    let rows = old.changed_rows(new).expect("the images differ");
+    let chunks = old.changed_chunks(new, rows.clone());
+    let (rows, chunks) = tap_region(rows, chunks);
+    first_phase(table, old, new, rows, chunks)
+}
+
+/// A row of glyph edges on paper: one 1 px column of each UI luma, 0 to 15,
+/// at `x`, or with every luma `k` swapped for `15 - k` (the row selected or
+/// pressed: paper becomes black, black text paper, edges flip).
+fn edge_row(x: i32, inverted: bool) -> Gray {
+    let mut image = Gray::new();
+    for k in 0..16u8 {
+        let luma = if inverted { 15 - k } else { k };
+        image.fill_solid(&Rectangle::new(Point::new(x + i32::from(k), 100), Size::new(1, 30)), Gray4::new(luma)).unwrap();
+    }
+    image
+}
+
+/// The earliest phase a tap that inverts a row of anti-aliased text may
+/// start on. A tap scans from there to the table's end (36 phases), each
+/// 12 ms or more, so 12 means 24 phases, about 290 ms: what `ALIGNED` gives.
+const TAP_INVERT_FIRST_PHASE: usize = 12;
+
+/// Taps on anti-aliased UI text with the trimmed GC16 and with `ALIGNED`,
+/// each start phase from the tables. The tap table must start an inverted
+/// row no earlier than `TAP_INVERT_FIRST_PHASE`.
+#[test]
+fn taps_on_gray_text_start_late_with_the_tap_table() {
+    let (fast, aligned) = (&waveform::GC16_FAST[..], &waveform::ALIGNED[..]);
+    let both = |old: &Gray, new: &Gray| (tap_start(fast, old, new), tap_start(aligned, old, new));
+    let (white, mut black) = (Gray::new(), Gray::new());
+    black.fill_solid(&Rectangle::new(Point::new(100, 100), Size::new(40, 30)), Gray4::BLACK).unwrap();
+    // Black and white: white to black at 21, black to white at 16, in both.
+    assert_eq!(both(&white, &black), (21, 21));
+    assert_eq!(both(&black, &white), (16, 16));
+    // An inverted row: luma 1 (level 1) to luma 14 (level 13) starts at 1
+    // in the trimmed GC16, 35 phases; `ALIGNED` cuts its erase, so 12.
+    let (row, inverted) = (edge_row(100, false), edge_row(100, true));
+    assert_eq!(both(&row, &inverted), (1, TAP_INVERT_FIRST_PHASE));
+    assert_eq!(both(&inverted, &row), (1, TAP_INVERT_FIRST_PHASE));
+    // A label that changes: its old edges go to white, the faintest (luma
+    // 14, level 13) from phase 8 in the trimmed GC16 and 16 in `ALIGNED`;
+    // the new edges come from white, which has no erase: 12 in both.
+    let mut faint = Gray::new();
+    faint.fill_solid(&Rectangle::new(Point::new(100, 100), Size::new(1, 30)), Gray4::new(14)).unwrap();
+    assert_eq!(both(&faint, &white), (8, 16));
+    assert_eq!(both(&white, &faint), (12, 12));
+    assert_eq!(both(&edge_row(100, false), &edge_row(120, false)), (8, 12));
+    // The firmware's tap table.
+    assert!(tap_start(waveform::TAP, &row, &inverted) >= TAP_INVERT_FIRST_PHASE);
 }

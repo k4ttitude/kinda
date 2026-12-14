@@ -406,10 +406,10 @@ fn battery_of(r: gauge::Reading) -> Battery {
 }
 
 /// How an update drives the panel. Following CrossPoint on this panel: new
-/// screens and taps drive every pixel with the trimmed `GC16`, and reader
-/// page turns with `ALIGNED`, a cut-down copy of it, since driving
-/// only the changed ones leaves traces of earlier pages (DU and the trimmed
-/// `GC16` on changed pixels left ghosts, a gradient of blacks and halos).
+/// screens drive every pixel with the trimmed `GC16`, and reader page turns
+/// and taps with `ALIGNED`, a cut-down copy of it, since driving only the
+/// changed ones leaves traces of earlier pages (DU and the trimmed `GC16` on
+/// changed pixels left ghosts, a gradient of blacks and halos).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Drive {
     /// Clear to white, then GC16 from white: the first update after boot.
@@ -418,9 +418,11 @@ enum Drive {
     Gc16,
     /// Trimmed GC16 on every pixel: a new screen.
     Fast,
-    /// Trimmed GC16 on every pixel of the changed region, from the first
-    /// phase a pixel there needs: taps and overlays. Phases 16 to 35 for a
-    /// change from black to white, 21 to 35 for white to black only.
+    /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
+    /// from the first phase a pixel there needs: taps and overlays. Phases
+    /// 16 to 35 for a change from black to white, 21 to 35 for white to
+    /// black only, 12 to 35 once anti-aliased text inverts or changes (the
+    /// trimmed GC16 needed phase 1 or 8 there).
     Tap,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
     /// needs to the last: a reader page turn.
@@ -444,7 +446,8 @@ impl Drive {
             // The panel is white after the clear: no need to flash white again.
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
-            Drive::Fast | Drive::Tap => (&waveform::GC16_FAST, Skip::Nothing),
+            Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
+            Drive::Tap => (waveform::TAP, Skip::Nothing),
             Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
         }
     }
@@ -561,7 +564,7 @@ impl Screen {
             all_phases
         });
         // A region that holds a change always has a phase (the trimmed GC16
-        // drives every change); with none, there's nothing to show.
+        // and `ALIGNED` drive every change); with none, there's nothing to show.
         if waveform.is_empty() {
             self.shown.copy_rows(&self.next, rows);
             return true;
@@ -909,7 +912,7 @@ async fn ui_loop<S: Storage>(
             let changed = screen.shown.changed_rows(&screen.next);
             let all = (0..epd::GATE_ROWS, 0..image::CHUNKS);
             // Taps (and overlays opening or closing) drive only their region,
-            // which may hold gray text: the trimmed GC16 draws it.
+            // which may hold gray text: `waveform::TAP` draws it.
             let update = match (refresh, changed) {
                 _ if first => Some((Drive::Full, all)),
                 (_, None) => None,
