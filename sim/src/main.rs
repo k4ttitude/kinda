@@ -121,6 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         let now_ms = started.elapsed().as_millis() as u64;
         ui.tick(now_ms);
+        gestures.set_holds(ui.hold_keys());
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
             ui.set_time(local_time(utc_offset));
@@ -233,6 +234,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // Sample after every change, so a press and release that arrive
             // in one batch (a touchpad tap) still make a tap.
             if inputs != before {
+                gestures.set_holds(ui.hold_keys());
                 gestures.update(inputs, started.elapsed().as_millis() as u64, |event| {
                     println!("{event:?}");
                     // Stamp each event when it happens, not at the last render.
@@ -406,18 +408,25 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}", path.display(), ui.overlay());
     }
     // Display settings, the refresh picker, the pull-down from Display (after
-    // picking every 10 pages); Controls and its PREV key picker; power settings, then the lock screen for the book last read, then the
+    // picking every 10 pages); Controls in both layouts, its pages and two
+    // pickers; power settings, then the lock screen for the book last read, then the
     // lock screen with the art (Power: Lock screen shows Art).
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let n = n + 3;
-    // Controls: the diagram sits above the rows (20 + 300 + 12 px).
-    let controls_rows = 146 + 332;
-    let lock_steps: [(&str, &[Event]); 8] = [
+    // Controls page 1: the group title (64 px) and the diagram (12 + 300 +
+    // 12 px) sit above the rows. The buttons' page starts under its title.
+    let controls_rows = 146 + 64 + 324;
+    let button_rows = 146 + 64;
+    let lock_steps: [(&str, &[Event]); 12] = [
         ("display", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 60)]),
         ("refresh-every", &[tap(300, 146 + 48)]),
         ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 96 + 48)]),
         ("controls", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 2 * 120 + 60)]),
-        ("controls-prev-key", &[tap(300, controls_rows + 96 + 48)]),
+        ("controls-layout", &[tap(300, controls_rows + 48)]),
+        ("controls-two-areas", &[tap(300, 146 + 96 + 48)]),
+        ("controls-buttons", &[Event::Key(Key::Next)]),
+        ("controls-prev-hold", &[tap(300, button_rows + 96 + 48)]),
+        ("controls-home-hold", &[tap(40, 90), Event::Key(Key::Next), tap(300, button_rows + 2 * 96 + 48)]),
         ("power", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 3 * 120 + 60)]),
         ("lock-book", &[]),
         ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
@@ -436,7 +445,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}", path.display(), ui.screen());
     }
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
-    let n = n + 8;
+    let n = n + 12;
     let filters_y = 2 + 48 + 96 + 48;
     let library_steps: [(&str, &[Event], bool); 6] = [
         ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)], true),

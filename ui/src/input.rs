@@ -4,7 +4,7 @@
 
 use embedded_graphics::prelude::Point;
 
-use crate::{Inputs, Key};
+use crate::{Inputs, Key, SCREEN_SIZE};
 
 /// Hold time for a long press, on a key or the screen.
 pub const HOLD_MS: u64 = 600;
@@ -14,8 +14,11 @@ pub const POWER_HOLD_MS: u64 = 1000;
 const TAP_SLOP: i32 = 24;
 /// A touch must travel this far to be a swipe.
 const SWIPE_MIN: i32 = 80;
-/// A swipe down that starts this close to the top is a pull-down.
+/// A swipe down that starts this close to the top is a pull-down, and a
+/// swipe up this close to the bottom a pull-up.
 pub const PULL_EDGE: i32 = 96;
+/// Where the bottom edge band starts. Fits: the screen is 1216 px tall.
+const PULL_UP_FROM: i32 = SCREEN_SIZE.height as i32 - PULL_EDGE;
 
 /// Swipe directions, by the way the finger moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,13 +41,36 @@ pub enum Event {
     Swipe(Swipe),
     /// A swipe down from the top edge: opens the frontlight pull-down.
     PullDown,
+    /// A swipe up from the bottom edge: opens the reader menu.
+    PullUp,
 }
 
-/// Whether a key has a hold action. Those report a press on release, so a
-/// hold doesn't also count as a press; the others report on the way down,
-/// which keeps page turns fast.
-const fn has_hold(key: Key) -> bool {
-    matches!(key, Key::Home | Key::Power)
+/// A set of keys, one bit each by `Key as usize`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeySet(u8);
+
+const _: () = assert!(Key::ALL.len() <= 8, "a KeySet holds 8 keys");
+
+impl KeySet {
+    pub const EMPTY: Self = Self(0);
+
+    #[must_use]
+    pub const fn with(self, key: Key) -> Self {
+        Self(self.0 | 1 << key as u8)
+    }
+
+    #[must_use]
+    pub const fn contains(self, key: Key) -> bool {
+        self.0 & 1 << key as u8 != 0
+    }
+}
+
+/// Whether a key has a hold action: HOME and POWER always, the others when
+/// `extra` holds them (Controls set a hold). Those report a press on
+/// release, so a hold doesn't also count as a press; the others report on
+/// the way down, which keeps page turns fast.
+const fn has_hold(key: Key, extra: KeySet) -> bool {
+    matches!(key, Key::Home | Key::Power) || extra.contains(key)
 }
 
 /// How long a key must be held for its hold. POWER has no press at all: a
@@ -78,11 +104,19 @@ pub struct Gestures {
     /// The first sample came: before it, keys already down (POWER held to
     /// wake the device) are ignored until released.
     started: bool,
+    /// Keys besides HOME and POWER that have a hold (`Ui::hold_keys`).
+    holds: KeySet,
 }
 
 impl Gestures {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets which keys besides HOME and POWER have a hold, from
+    /// `Ui::hold_keys`. A key already down keeps the way it started.
+    pub fn set_holds(&mut self, holds: KeySet) {
+        self.holds = holds;
     }
 
     /// Takes the inputs at `now_ms` and reports each event to `emit`.
@@ -98,6 +132,7 @@ impl Gestures {
                 }
             }
         }
+        let holds = self.holds;
         for key in Key::ALL {
             let (was, is) = (self.last.is_pressed(key), now.is_pressed(key));
             let i = key as usize;
@@ -106,15 +141,15 @@ impl Gestures {
                 (false, true) => {
                     self.down_since[i] = now_ms;
                     self.held &= !bit;
-                    if !has_hold(key) {
+                    if !has_hold(key, holds) {
                         emit(Event::Key(key));
                     }
                 }
-                (true, true) if has_hold(key) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
+                (true, true) if has_hold(key, holds) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
                     self.held |= bit;
                     emit(Event::KeyHold(key));
                 }
-                (true, false) if has_hold(key) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
+                (true, false) if has_hold(key, holds) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
                 _ => {}
             }
         }
@@ -142,7 +177,11 @@ impl Gestures {
                         (false, _, true) => Swipe::Down,
                         (false, _, false) => Swipe::Up,
                     };
-                    emit(if swipe == Swipe::Down && t.start.y < PULL_EDGE { Event::PullDown } else { Event::Swipe(swipe) });
+                    emit(match swipe {
+                        Swipe::Down if t.start.y < PULL_EDGE => Event::PullDown,
+                        Swipe::Up if t.start.y >= PULL_UP_FROM => Event::PullUp,
+                        Swipe::Down | Swipe::Up | Swipe::Left | Swipe::Right => Event::Swipe(swipe),
+                    });
                 } else if !t.moved {
                     emit(Event::Tap(t.start));
                 }
@@ -215,6 +254,40 @@ mod tests {
         assert_eq!(events, [Event::PullDown]);
         let events = run(&[(0, touch(300, 300)), (40, touch(300, 500)), (60, NONE)]);
         assert_eq!(events, [Event::Swipe(Swipe::Down)], "lower down it's a plain swipe");
+    }
+
+    #[test]
+    fn a_swipe_up_from_the_bottom_edge_is_a_pull_up() {
+        let events = run(&[(0, touch(300, 1180)), (40, touch(300, 1000)), (60, NONE)]);
+        assert_eq!(events, [Event::PullUp]);
+        let events = run(&[(0, touch(300, 1100)), (40, touch(300, 900)), (60, NONE)]);
+        assert_eq!(events, [Event::Swipe(Swipe::Up)], "higher up it's a plain swipe");
+        // The pull-down from the top is unchanged, and a long swipe up from
+        // the bottom band to the top is still one pull-up.
+        let events = run(&[(0, touch(300, 30)), (40, touch(300, 200)), (60, NONE)]);
+        assert_eq!(events, [Event::PullDown]);
+        let events = run(&[(0, touch(300, 1200)), (40, touch(300, 20)), (60, NONE)]);
+        assert_eq!(events, [Event::PullUp]);
+        let events = run(&[(0, touch(100, 1180)), (40, touch(300, 1170)), (60, NONE)]);
+        assert_eq!(events, [Event::Swipe(Swipe::Right)], "sideways along the bottom");
+    }
+
+    #[test]
+    fn a_key_given_a_hold_fires_on_release_or_as_a_hold() {
+        let run_with = |holds: KeySet, samples: &[(u64, Inputs)]| {
+            let mut g = Gestures::new();
+            g.set_holds(holds);
+            let mut out = Vec::new();
+            for &(t, i) in [&[(0, NONE)], samples].concat().iter() {
+                g.update(i, t, |e| out.push(e));
+            }
+            out
+        };
+        let next = KeySet::EMPTY.with(Key::Next);
+        assert_eq!(run_with(next, &[(10, key(Key::Next)), (100, NONE)]), [Event::Key(Key::Next)]);
+        assert_eq!(run_with(next, &[(10, key(Key::Next)), (700, key(Key::Next)), (900, NONE)]), [Event::KeyHold(Key::Next)]);
+        // PREV has no hold: it still fires on the way down, and never holds.
+        assert_eq!(run_with(next, &[(10, key(Key::Prev)), (700, key(Key::Prev)), (900, NONE)]), [Event::Key(Key::Prev)]);
     }
 
     #[test]

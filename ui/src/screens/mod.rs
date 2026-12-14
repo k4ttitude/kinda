@@ -204,7 +204,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::SleepAfter => power::sleep_after(frame, ctx.power),
         Screen::Display => display::settings(frame, ctx.display, ctx.light),
         Screen::RefreshEvery => display::refresh_every(frame, ctx.display),
-        Screen::Controls => controls::settings(frame, ctx.controls),
+        Screen::Controls { page } => controls::settings(frame, ctx.controls, page),
         Screen::ControlPick(setting) => controls::pick(frame, ctx.controls, setting),
         Screen::Lock => power::lock(frame, ctx.lock),
         Screen::Stub(stub) => self::stub(frame, stub),
@@ -277,7 +277,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
     let groups = [
         (s::DISPLAY, open(Screen::Display)),
         (s::READER_DEFAULTS, open(Screen::ReaderDefaults)),
-        (s::CONTROLS, open(Screen::Controls)),
+        (s::CONTROLS, open(Screen::Controls { page: 0 })),
         (s::POWER, open(Screen::Power)),
         (s::WIFI, open(Screen::Stub(Stub::WiFi))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),

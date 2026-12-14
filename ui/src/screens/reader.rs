@@ -1,5 +1,5 @@
 //! The reader page (`06-reader-page.html`): the book's text in the text
-//! area, the status bar above and below it, and the tap zones Controls
+//! area, the status bar above and below it, and the touch areas Controls
 //! sets (by default the left third turns back, the right third forward,
 //! the middle opens the menu).
 
@@ -9,7 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use super::{Ctx, Page, statusbar::draw_bar};
 use crate::{
     SCREEN_SIZE,
-    controls::Zone,
+    controls::TapCommand,
     gfx::{
         INK,
         text::{self, Align, Buf},
@@ -29,13 +29,13 @@ const PROGRESS_BOTTOM: i32 = 4;
 
 pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
     page_under(frame, reader, ctx);
-    for (area, zone) in ctx.controls.tap_zones.zones(SCREEN_SIZE) {
-        let action = match zone {
-            Zone::PrevPage => Action::PrevPage,
-            Zone::Menu => Action::Menu(true),
-            Zone::NextPage => Action::NextPage,
+    let controls = &ctx.controls;
+    for (rect, area) in controls.layout.zones(SCREEN_SIZE) {
+        let action = match controls.tap(area) {
+            TapCommand::Run(command) => Action::Run(command),
+            TapCommand::Menu => Action::Menu(true),
         };
-        frame.tappable(area, action);
+        frame.tappable(rect, action);
     }
 }
 

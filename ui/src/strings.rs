@@ -209,23 +209,39 @@ pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
 pub const CANT_SAVE: &str = "Can't save to the card";
 
 // Controls (M7, `13-settings-controls.html`).
-pub const TAP_ZONES: &str = "Tap zones";
-pub const PREV_KEY: &str = "PREV key";
-pub const NEXT_KEY: &str = "NEXT key";
-pub const VOLUME_UP: &str = "Volume up";
-pub const VOLUME_DOWN: &str = "Volume down";
-pub const HOLD_HOME: &str = "Hold HOME";
-pub const LEFT_AND_RIGHT: &str = "Left and right";
+pub const TOUCH_AREAS: &str = "Touch areas";
+pub const BUTTONS: &str = "Buttons";
+pub const LAYOUT_ROW: &str = "Layout";
+pub const THREE_AREAS: &str = "3 areas";
+pub const TWO_AREAS: &str = "2 areas";
+pub const LEFT_TAP: &str = "Left tap";
+pub const LEFT_HOLD: &str = "Left hold";
+pub const MIDDLE_HOLD: &str = "Middle hold";
+pub const RIGHT_TAP: &str = "Right tap";
+pub const RIGHT_HOLD: &str = "Right hold";
+pub const PREV_PRESS: &str = "PREV press";
+pub const PREV_HOLD: &str = "PREV hold";
+pub const NEXT_PRESS: &str = "NEXT press";
+pub const NEXT_HOLD: &str = "NEXT hold";
+pub const VOLUME_UP_PRESS: &str = "Volume up press";
+pub const VOLUME_UP_HOLD: &str = "Volume up hold";
+pub const VOLUME_DOWN_PRESS: &str = "Volume down press";
+pub const VOLUME_DOWN_HOLD: &str = "Volume down hold";
+pub const BOOT_PRESS: &str = "BOOT press";
+pub const BOOT_HOLD: &str = "BOOT hold";
+pub const HOME_HOLD: &str = "HOME hold";
 pub const PREVIOUS_PAGE: &str = "Previous page";
 pub const NEXT_PAGE: &str = "Next page";
 pub const PREVIOUS_CHAPTER: &str = "Previous chapter";
 pub const NEXT_CHAPTER: &str = "Next chapter";
 pub const NOTHING: &str = "Nothing";
+pub const HOME: &str = "Home";
+pub const READER_MENU: &str = "Reader menu";
 pub const SLEEP: &str = "Sleep";
-/// The tap zone diagram's labels.
-pub const ZONE_PREVIOUS: &str = "Previous";
+/// The diagram's label for the middle area's tap.
 pub const ZONE_MENU: &str = "Menu";
-pub const ZONE_NEXT: &str = "Next";
+pub const TWO_AREAS_NOTE: &str = "Swipe up from the bottom edge to open the reader menu.";
+pub const HOLD_NOTE: &str = "A button with a hold acts when you let go of it, not when you press it.";
 
 #[cfg(test)]
 mod tests {

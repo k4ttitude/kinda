@@ -42,7 +42,9 @@ const LINE: u32 = 2;
 /// The tap zone diagram's square, and the space above and below it
 /// (`.zones` in `13-settings-controls`).
 const ZONES_SIDE: u32 = 300;
-const ZONES_TOP: u32 = 20;
+const ZONES_TOP: u32 = 12;
+/// Space between a touch area's edges and its label.
+const ZONE_PAD: u32 = 4;
 const ZONES_BOTTOM: u32 = 12;
 /// Squircle radius of controls and dialogs (`--radius`).
 pub const RADIUS: u32 = 12;
@@ -593,19 +595,21 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.preview_of(PREVIEW)
     }
 
-    /// The tap zone diagram (`.zones` in `13-settings-controls`): a
-    /// square standing for the screen, each zone scaled into it with its
-    /// label, a dotted line between neighbours.
-    pub fn zone_diagram(&mut self, zones: &[(Rectangle, &str)]) {
+    /// The touch area diagram (`.zones` in `13-settings-controls`): a
+    /// square standing for the screen, each area scaled into it with its
+    /// label on up to two lines, a dotted line between neighbours.
+    pub fn zone_diagram<'s>(&mut self, zones: impl IntoIterator<Item = (Rectangle, &'s str)>) {
         let area = self.take(ZONES_TOP + ZONES_SIDE + ZONES_BOTTOM);
         // Fits: the side (300 px) is below the safe area's width.
         let left = SAFE.top_left.x + (SAFE.size.width - ZONES_SIDE) as i32 / 2;
         let outer = Rectangle::new(Point::new(left, area.top_left.y + ZONES_TOP as i32), Size::new(ZONES_SIDE, ZONES_SIDE));
         self.paint(|t| gfx::outline_rounded(t, outer, RADIUS, LINE, STROKE, PAPER));
-        let font = &text::REGULAR_22;
-        for &(zone, label) in zones {
+        // 20 px, not the mockup's 22: "Previous" has to fit a third of the
+        // 300 px square with its padding.
+        let font = &text::REGULAR_20;
+        for (zone, label) in zones {
             let r = scale_into(zone, outer);
-            // A zone that doesn't start at the box's edge has a neighbour
+            // An area that doesn't start at the box's edge has a neighbour
             // before it: the dotted divider (`--divider-v`) between them.
             if r.top_left.x > outer.top_left.x {
                 self.paint(|t| gfx::dotted_vline(t, r.top_left.x, r.top_left.y, r.size.height, INK));
@@ -613,9 +617,15 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
             if r.top_left.y > outer.top_left.y {
                 self.paint(|t| gfx::dotted_line(t, r.top_left.x, r.top_left.y, r.size.width, INK));
             }
-            // Fits: a zone is at most the 300 px square.
-            let top = r.top_left.y + (r.size.height as i32 - font.line_height()) / 2;
-            self.text(font, label, Point::new(r.top_left.x, top), r.size.width, Align::Center, INK);
+            // Fits: an area is at most the 300 px square, so the width less
+            // its padding and the two lines' height are small.
+            let width = r.size.width.saturating_sub(2 * ZONE_PAD) as i32;
+            let lines = font.wrap(label, width, 2).count() as i32;
+            let mut y = r.top_left.y + (r.size.height as i32 - lines * font.line_height()) / 2;
+            for line in font.wrap(label, width, 2) {
+                self.text(font, line, Point::new(r.top_left.x + ZONE_PAD as i32, y), width.max(0) as u32, Align::Center, INK);
+                y += font.line_height();
+            }
         }
     }
 
@@ -742,12 +752,12 @@ pub enum Control<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::TapZones;
+    use crate::controls::Layout;
 
     #[test]
     fn scaled_zones_tile_the_diagram() {
         let into = Rectangle::new(Point::new(192, 166), Size::new(300, 300));
-        let scaled = TapZones::LeftRight.zones(SCREEN_SIZE).map(|(zone, _)| scale_into(zone, into));
+        let scaled: [Rectangle; 3] = core::array::from_fn(|i| Layout::Three.zones(SCREEN_SIZE).nth(i).map_or(Rectangle::zero(), |(zone, _)| scale_into(zone, into)));
         // 684 px in thirds of 228 px: edges at 0, 100, 200 and 300 in the box.
         let edges = scaled.map(|r| (r.top_left.x - into.top_left.x, r.top_left.x - into.top_left.x + r.size.width as i32));
         assert_eq!(edges, [(0, 100), (100, 200), (200, 300)]);
@@ -755,6 +765,9 @@ mod tests {
         // A zone of no size gives no size, not a wrapped u32.
         let empty = scale_into(Rectangle::new(Point::new(400, 600), Size::zero()), into);
         assert_eq!(empty.size, Size::zero());
+        // Two areas: halves of the box.
+        let mut halves = Layout::Two.zones(SCREEN_SIZE).map(|(zone, _)| scale_into(zone, into).size.width);
+        assert_eq!((halves.next(), halves.next(), halves.next()), (Some(150), Some(150), None));
         // The whole screen is the whole box.
         assert_eq!(scale_into(Rectangle::new(Point::zero(), SCREEN_SIZE), into), into);
     }

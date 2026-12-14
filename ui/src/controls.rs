@@ -1,92 +1,105 @@
-//! Controls settings (`13-settings-controls.html`): the reader's tap zones,
-//! what PREV, NEXT and the volume keys do in the reader, and what holding
-//! HOME does anywhere. Lists and go to keep their fixed keys (design: "Lists
-//! have no focus cursor: PREV, NEXT and the volume keys page them").
+//! Controls settings (`13-settings-controls.html`): the reader's touch
+//! areas, what each button does when pressed and when held, and what holding
+//! HOME does. Touch areas bind navigation only; buttons bind any command.
+//!
+//! Navigation works in the reader only: lists and go to keep their fixed
+//! keys (design: "Lists have no focus cursor: PREV, NEXT and the volume keys
+//! page them"). Home, the frontlight and sleep work on every screen.
 
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 use serde::{Deserialize, Serialize};
 
-use crate::Key;
+use crate::{Key, input::KeySet};
 
-/// What the user set. Saved in `device.json`; a missing field, or a value
-/// from newer firmware, takes its default (see `device::lenient`).
+/// What an input can be set to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Controls {
-    pub tap_zones: TapZones,
-    pub prev: KeyAction,
-    pub next: KeyAction,
-    pub volume_up: KeyAction,
-    pub volume_down: KeyAction,
-    pub hold_home: HoldHome,
-}
-
-impl Default for Controls {
-    /// What the keys did before Controls existed.
-    fn default() -> Self {
-        Self {
-            tap_zones: TapZones::LeftRight,
-            prev: KeyAction::PrevPage,
-            next: KeyAction::NextPage,
-            volume_up: KeyAction::PrevPage,
-            volume_down: KeyAction::NextPage,
-            hold_home: HoldHome::Frontlight,
-        }
-    }
-}
-
-/// How the reader page splits into tap zones. One choice for now; the
-/// setting has its own picker so more can come.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum TapZones {
-    /// Left third previous, middle third menu, right third next.
-    #[default]
-    LeftRight,
-}
-
-/// The choices of "Tap zones", in picker order.
-pub const TAP_ZONES: [TapZones; 1] = [TapZones::LeftRight];
-
-/// What a mapped key does in the reader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum KeyAction {
+pub enum Command {
     PrevPage,
     NextPage,
     PrevChapter,
     NextChapter,
     Nothing,
-}
-
-/// The choices of a key picker, in the mockup's order (`13-settings-key`).
-pub const KEY_ACTIONS: [KeyAction; 5] = [KeyAction::PrevPage, KeyAction::NextPage, KeyAction::PrevChapter, KeyAction::NextChapter, KeyAction::Nothing];
-
-/// What holding HOME does, on any screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum HoldHome {
-    /// Opens the frontlight pull-down, as before Controls existed.
-    #[default]
+    /// Go home, as a HOME press does.
+    Home,
+    /// Open the reader menu, or close it when it's open.
+    ReaderMenu,
+    /// Open the frontlight pull-down.
     Frontlight,
-    /// The same as holding POWER: the lock screen, then off.
+    /// The lock screen, then off, as holding POWER does.
     Sleep,
-    Nothing,
 }
 
-/// The choices of "Hold HOME", in picker order. No "Home screen": a short
-/// HOME press already goes home.
-pub const HOLD_HOME: [HoldHome; 3] = [HoldHome::Frontlight, HoldHome::Sleep, HoldHome::Nothing];
+impl Command {
+    /// What a touch area offers, in picker order.
+    pub const NAVIGATION: [Command; 5] = [Command::PrevPage, Command::NextPage, Command::PrevChapter, Command::NextChapter, Command::Nothing];
+    /// What a button offers: navigation, then the others. A dictionary
+    /// lookup can join these later.
+    pub const ALL: [Command; 9] = [
+        Command::PrevPage,
+        Command::NextPage,
+        Command::PrevChapter,
+        Command::NextChapter,
+        Command::Nothing,
+        Command::Home,
+        Command::ReaderMenu,
+        Command::Frontlight,
+        Command::Sleep,
+    ];
 
-/// The keys whose reader action the user picks.
+    /// Whether a touch area may do this.
+    #[must_use]
+    pub const fn is_navigation(self) -> bool {
+        match self {
+            Command::PrevPage | Command::NextPage | Command::PrevChapter | Command::NextChapter | Command::Nothing => true,
+            Command::Home | Command::ReaderMenu | Command::Frontlight | Command::Sleep => false,
+        }
+    }
+}
+
+/// How the reader page splits into touch areas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Layout {
+    /// Left, middle and right thirds; a middle tap opens the reader menu.
+    #[default]
+    Three,
+    /// Left and right halves. The menu opens with a swipe up from the bottom.
+    Two,
+}
+
+/// The choices of "Layout", in picker order.
+pub const LAYOUTS: [Layout; 2] = [Layout::Three, Layout::Two];
+
+/// A touch area of the reader page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MappedKey {
+pub enum Area {
+    Left,
+    /// Only in the three-area layout. Its tap always opens the menu.
+    Middle,
+    Right,
+}
+
+/// An area whose tap is set by the user: the middle's isn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// The buttons whose press and hold the user sets. HOME's press goes home
+/// and POWER's are fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
     Prev,
     Next,
     VolumeUp,
     VolumeDown,
+    Boot,
 }
 
-impl MappedKey {
-    /// The key's mapping, if it has one. HOME, POWER and BOOT keep their
-    /// fixed jobs.
+impl Button {
+    pub const ALL: [Button; 5] = [Button::Prev, Button::Next, Button::VolumeUp, Button::VolumeDown, Button::Boot];
+
+    /// The button behind `key`, if it's one the user sets.
     #[must_use]
     pub const fn of(key: Key) -> Option<Self> {
         match key {
@@ -94,7 +107,39 @@ impl MappedKey {
             Key::Next => Some(Self::Next),
             Key::VolumeUp => Some(Self::VolumeUp),
             Key::VolumeDown => Some(Self::VolumeDown),
-            Key::Home | Key::Power | Key::Boot => None,
+            Key::Boot => Some(Self::Boot),
+            Key::Home | Key::Power => None,
+        }
+    }
+
+    const fn key(self) -> Key {
+        match self {
+            Button::Prev => Key::Prev,
+            Button::Next => Key::Next,
+            Button::VolumeUp => Key::VolumeUp,
+            Button::VolumeDown => Key::VolumeDown,
+            Button::Boot => Key::Boot,
+        }
+    }
+}
+
+/// One command the user sets: an input and how it's used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Tap(Side),
+    Hold(Area),
+    Press(Button),
+    ButtonHold(Button),
+    HomeHold,
+}
+
+impl Slot {
+    /// The commands this slot offers: touch areas navigation only.
+    #[must_use]
+    pub const fn choices(self) -> &'static [Command] {
+        match self {
+            Slot::Tap(_) | Slot::Hold(_) => &Command::NAVIGATION,
+            Slot::Press(_) | Slot::ButtonHold(_) | Slot::HomeHold => &Command::ALL,
         }
     }
 }
@@ -102,132 +147,279 @@ impl MappedKey {
 /// One row of the Controls screen, which opens its own picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    TapZones,
-    Key(MappedKey),
-    HoldHome,
+    Layout,
+    Bind(Slot),
 }
 
-impl Setting {
-    /// The rows in the mockup's order.
-    pub const ALL: [Setting; 6] = [
-        Setting::TapZones,
-        Setting::Key(MappedKey::Prev),
-        Setting::Key(MappedKey::Next),
-        Setting::Key(MappedKey::VolumeUp),
-        Setting::Key(MappedKey::VolumeDown),
-        Setting::HoldHome,
-    ];
+/// What the user set. Saved in `device.json`, one field per command, so a
+/// bad value (a typo, a command from newer firmware) costs only that field
+/// (see `device::lenient`). Fields from earlier builds are ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Controls {
+    pub layout: Layout,
+    pub left_tap: Command,
+    pub left_hold: Command,
+    pub middle_hold: Command,
+    pub right_tap: Command,
+    pub right_hold: Command,
+    pub prev_press: Command,
+    pub prev_hold: Command,
+    pub next_press: Command,
+    pub next_hold: Command,
+    pub volume_up_press: Command,
+    pub volume_up_hold: Command,
+    pub volume_down_press: Command,
+    pub volume_down_hold: Command,
+    pub boot_press: Command,
+    pub boot_hold: Command,
+    pub home_hold: Command,
 }
 
-/// What a tap zone does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Zone {
-    PrevPage,
-    Menu,
-    NextPage,
-}
-
-impl TapZones {
-    /// The zones over a screen of `size`. Together they cover it, without
-    /// overlap; the Controls diagram draws the same list, scaled.
-    #[must_use]
-    pub fn zones(self, size: Size) -> [(Rectangle, Zone); 3] {
-        match self {
-            TapZones::LeftRight => {
-                let third = size.width / 3;
-                // The middle takes the remainder, so the outer zones match.
-                let middle = size.width - 2 * third;
-                // Fits: the screen is 684 px wide, far below i32::MAX.
-                let (left_end, right_start) = (third as i32, (third + middle) as i32);
-                [
-                    (Rectangle::new(Point::zero(), Size::new(third, size.height)), Zone::PrevPage),
-                    (Rectangle::new(Point::new(left_end, 0), Size::new(middle, size.height)), Zone::Menu),
-                    (Rectangle::new(Point::new(right_start, 0), Size::new(third, size.height)), Zone::NextPage),
-                ]
-            }
+impl Default for Controls {
+    /// What the inputs did before Controls existed. Button holds stay
+    /// Nothing: a button with a hold acts when released, not when pressed,
+    /// so page turns would feel slower (`input::Gestures`).
+    fn default() -> Self {
+        Self {
+            layout: Layout::Three,
+            left_tap: Command::PrevPage,
+            left_hold: Command::Nothing,
+            middle_hold: Command::Nothing,
+            right_tap: Command::NextPage,
+            right_hold: Command::Nothing,
+            prev_press: Command::PrevPage,
+            prev_hold: Command::Nothing,
+            next_press: Command::NextPage,
+            next_hold: Command::Nothing,
+            volume_up_press: Command::PrevPage,
+            volume_up_hold: Command::Nothing,
+            volume_down_press: Command::NextPage,
+            volume_down_hold: Command::Nothing,
+            boot_press: Command::Nothing,
+            boot_hold: Command::Nothing,
+            home_hold: Command::Frontlight,
         }
     }
 }
 
 impl Controls {
-    /// What `key` does in the reader.
+    /// The command in `slot`.
     #[must_use]
-    pub const fn key(self, key: MappedKey) -> KeyAction {
-        match key {
-            MappedKey::Prev => self.prev,
-            MappedKey::Next => self.next,
-            MappedKey::VolumeUp => self.volume_up,
-            MappedKey::VolumeDown => self.volume_down,
+    pub const fn get(&self, slot: Slot) -> Command {
+        match slot {
+            Slot::Tap(Side::Left) => self.left_tap,
+            Slot::Tap(Side::Right) => self.right_tap,
+            Slot::Hold(Area::Left) => self.left_hold,
+            Slot::Hold(Area::Middle) => self.middle_hold,
+            Slot::Hold(Area::Right) => self.right_hold,
+            Slot::Press(Button::Prev) => self.prev_press,
+            Slot::Press(Button::Next) => self.next_press,
+            Slot::Press(Button::VolumeUp) => self.volume_up_press,
+            Slot::Press(Button::VolumeDown) => self.volume_down_press,
+            Slot::Press(Button::Boot) => self.boot_press,
+            Slot::ButtonHold(Button::Prev) => self.prev_hold,
+            Slot::ButtonHold(Button::Next) => self.next_hold,
+            Slot::ButtonHold(Button::VolumeUp) => self.volume_up_hold,
+            Slot::ButtonHold(Button::VolumeDown) => self.volume_down_hold,
+            Slot::ButtonHold(Button::Boot) => self.boot_hold,
+            Slot::HomeHold => self.home_hold,
         }
     }
 
-    /// These controls with `key` doing `action`.
+    /// These controls with `slot` doing `command`.
     #[must_use]
-    pub const fn with_key(self, key: MappedKey, action: KeyAction) -> Self {
-        match key {
-            MappedKey::Prev => Self { prev: action, ..self },
-            MappedKey::Next => Self { next: action, ..self },
-            MappedKey::VolumeUp => Self { volume_up: action, ..self },
-            MappedKey::VolumeDown => Self { volume_down: action, ..self },
+    pub fn with(mut self, slot: Slot, command: Command) -> Self {
+        let field = match slot {
+            Slot::Tap(Side::Left) => &mut self.left_tap,
+            Slot::Tap(Side::Right) => &mut self.right_tap,
+            Slot::Hold(Area::Left) => &mut self.left_hold,
+            Slot::Hold(Area::Middle) => &mut self.middle_hold,
+            Slot::Hold(Area::Right) => &mut self.right_hold,
+            Slot::Press(Button::Prev) => &mut self.prev_press,
+            Slot::Press(Button::Next) => &mut self.next_press,
+            Slot::Press(Button::VolumeUp) => &mut self.volume_up_press,
+            Slot::Press(Button::VolumeDown) => &mut self.volume_down_press,
+            Slot::Press(Button::Boot) => &mut self.boot_press,
+            Slot::ButtonHold(Button::Prev) => &mut self.prev_hold,
+            Slot::ButtonHold(Button::Next) => &mut self.next_hold,
+            Slot::ButtonHold(Button::VolumeUp) => &mut self.volume_up_hold,
+            Slot::ButtonHold(Button::VolumeDown) => &mut self.volume_down_hold,
+            Slot::ButtonHold(Button::Boot) => &mut self.boot_hold,
+            Slot::HomeHold => &mut self.home_hold,
+        };
+        *field = command;
+        self
+    }
+
+    /// A touch area set to something only buttons offer (a hand-edited
+    /// file) takes its default.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let slots = [Slot::Tap(Side::Left), Slot::Tap(Side::Right), Slot::Hold(Area::Left), Slot::Hold(Area::Middle), Slot::Hold(Area::Right)];
+        slots.into_iter().fold(self, |c, slot| if c.get(slot).is_navigation() { c } else { c.with(slot, Controls::default().get(slot)) })
+    }
+
+    /// What a press of `key` does, if the user sets it.
+    #[must_use]
+    pub const fn press(&self, key: Key) -> Option<Command> {
+        match Button::of(key) {
+            Some(button) => Some(self.get(Slot::Press(button))),
+            None => None,
         }
+    }
+
+    /// What holding `key` does, if the user sets it: the buttons and HOME.
+    #[must_use]
+    pub const fn hold(&self, key: Key) -> Option<Command> {
+        match (key, Button::of(key)) {
+            (Key::Home, _) => Some(self.home_hold),
+            (_, Some(button)) => Some(self.get(Slot::ButtonHold(button))),
+            (_, None) => None,
+        }
+    }
+
+    /// The buttons with a hold set: they act on release so a hold isn't
+    /// also a press. The others act the moment they go down.
+    #[must_use]
+    pub fn hold_keys(&self) -> KeySet {
+        Button::ALL.into_iter().filter(|&b| self.get(Slot::ButtonHold(b)) != Command::Nothing).fold(KeySet::EMPTY, |set, b| set.with(b.key()))
+    }
+
+    /// What a tap on `area` does: the middle's opens the menu.
+    #[must_use]
+    pub const fn tap(&self, area: Area) -> TapCommand {
+        match area {
+            Area::Left => TapCommand::Run(self.left_tap),
+            Area::Middle => TapCommand::Menu,
+            Area::Right => TapCommand::Run(self.right_tap),
+        }
+    }
+}
+
+/// What a tap on a touch area does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapCommand {
+    Run(Command),
+    Menu,
+}
+
+impl Layout {
+    /// The touch areas over a screen of `size`, in order from the left.
+    /// Together they cover it without overlap; the Controls diagram draws
+    /// the same areas, scaled.
+    pub fn zones(self, size: Size) -> impl Iterator<Item = (Rectangle, Area)> {
+        let areas: &'static [Area] = match self {
+            Layout::Three => &[Area::Left, Area::Middle, Area::Right],
+            Layout::Two => &[Area::Left, Area::Right],
+        };
+        // Fits: two or three areas.
+        let count = areas.len() as u32;
+        let part = size.width / count;
+        areas.iter().zip(0..count).map(move |(&area, i)| {
+            // The last area takes the remainder, so the areas cover the width.
+            let width = if i + 1 == count { size.width - i * part } else { part };
+            // Fits: i * part is at most the screen width (684 px).
+            (Rectangle::new(Point::new((i * part) as i32, 0), Size::new(width, size.height)), area)
+        })
+    }
+
+    /// The area at `point` on a screen of `size`.
+    #[must_use]
+    pub fn area_at(self, size: Size, point: Point) -> Option<Area> {
+        self.zones(size).find(|(r, _)| r.contains(point)).map(|(_, area)| area)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+    use std::vec::Vec;
+
     use super::*;
     use crate::SCREEN_SIZE;
 
     #[test]
-    fn the_defaults_are_what_the_keys_did_before() {
+    fn the_defaults_are_what_the_inputs_did_before() {
         let c = Controls::default();
-        assert_eq!([MappedKey::Prev, MappedKey::Next, MappedKey::VolumeUp, MappedKey::VolumeDown].map(|k| c.key(k)), [KeyAction::PrevPage, KeyAction::NextPage, KeyAction::PrevPage, KeyAction::NextPage]);
-        assert_eq!(c.hold_home, HoldHome::Frontlight);
-        assert_eq!(c.tap_zones, TapZones::LeftRight);
+        let presses = [Key::Prev, Key::Next, Key::VolumeUp, Key::VolumeDown, Key::Boot].map(|k| c.press(k));
+        assert_eq!(presses, [Some(Command::PrevPage), Some(Command::NextPage), Some(Command::PrevPage), Some(Command::NextPage), Some(Command::Nothing)]);
+        assert_eq!(c.hold(Key::Home), Some(Command::Frontlight));
+        assert_eq!(c.hold_keys(), KeySet::EMPTY, "page keys act on the way down");
+        assert_eq!((c.tap(Area::Left), c.tap(Area::Middle), c.tap(Area::Right)), (TapCommand::Run(Command::PrevPage), TapCommand::Menu, TapCommand::Run(Command::NextPage)));
+        assert_eq!(c.layout, Layout::Three);
     }
 
     #[test]
-    fn with_key_changes_only_that_key() {
-        let c = Controls::default().with_key(MappedKey::VolumeUp, KeyAction::NextChapter);
-        assert_eq!(c.key(MappedKey::VolumeUp), KeyAction::NextChapter);
-        assert_eq!(Controls { volume_up: KeyAction::PrevPage, ..c }, Controls::default());
-        for key in [MappedKey::Prev, MappedKey::Next, MappedKey::VolumeUp, MappedKey::VolumeDown] {
-            for action in KEY_ACTIONS {
-                assert_eq!(Controls::default().with_key(key, action).key(key), action);
+    fn with_changes_only_its_slot() {
+        let slots = [
+            Slot::Tap(Side::Left),
+            Slot::Tap(Side::Right),
+            Slot::Hold(Area::Left),
+            Slot::Hold(Area::Middle),
+            Slot::Hold(Area::Right),
+            Slot::HomeHold,
+        ]
+        .into_iter()
+        .chain(Button::ALL.into_iter().flat_map(|b| [Slot::Press(b), Slot::ButtonHold(b)]))
+        .collect::<Vec<_>>();
+        assert_eq!(slots.len(), 16);
+        for &slot in &slots {
+            let changed = Controls::default().with(slot, Command::Sleep);
+            assert_eq!(changed.get(slot), Command::Sleep);
+            for &other in slots.iter().filter(|&&o| o != slot) {
+                assert_eq!(changed.get(other), Controls::default().get(other), "{slot:?} changed {other:?}");
             }
         }
     }
 
     #[test]
-    fn only_the_page_and_volume_keys_are_mapped() {
-        assert_eq!(MappedKey::of(Key::Prev), Some(MappedKey::Prev));
-        assert_eq!(MappedKey::of(Key::VolumeDown), Some(MappedKey::VolumeDown));
-        for key in [Key::Home, Key::Power, Key::Boot] {
-            assert_eq!(MappedKey::of(key), None);
-        }
-    }
-
-    /// The zone a point falls in, first match.
-    fn zone_at(zones: &[(Rectangle, Zone); 3], p: Point) -> Option<Zone> {
-        zones.iter().find(|(r, _)| r.contains(p)).map(|&(_, z)| z)
+    fn touch_areas_offer_navigation_only_and_clamp_others() {
+        assert!(Slot::Tap(Side::Left).choices().iter().all(|c| c.is_navigation()));
+        assert!(Slot::Hold(Area::Middle).choices().iter().all(|c| c.is_navigation()));
+        assert_eq!(Slot::Press(Button::Boot).choices(), &Command::ALL);
+        let odd = Controls::default().with(Slot::Tap(Side::Left), Command::Sleep).with(Slot::Hold(Area::Middle), Command::Home).with(Slot::Press(Button::Prev), Command::Home);
+        let clamped = odd.clamped();
+        assert_eq!((clamped.left_tap, clamped.middle_hold), (Command::PrevPage, Command::Nothing));
+        assert_eq!(clamped.prev_press, Command::Home, "buttons keep any command");
     }
 
     #[test]
-    fn left_and_right_splits_the_screen_in_thirds() {
-        let zones = TapZones::LeftRight.zones(SCREEN_SIZE);
+    fn only_buttons_with_a_hold_wait_for_release() {
+        let c = Controls::default().with(Slot::ButtonHold(Button::Next), Command::NextChapter).with(Slot::ButtonHold(Button::Boot), Command::Sleep);
+        let keys = c.hold_keys();
+        assert!(keys.contains(Key::Next) && keys.contains(Key::Boot));
+        assert!(!keys.contains(Key::Prev) && !keys.contains(Key::VolumeUp));
+        assert_eq!(c.hold(Key::Power), None);
+        assert_eq!(c.press(Key::Home), None);
+    }
+
+    fn zones(layout: Layout, size: Size) -> Vec<(Rectangle, Area)> {
+        layout.zones(size).collect()
+    }
+
+    #[test]
+    fn layouts_cover_the_screen_without_overlap() {
         let (w, h) = (SCREEN_SIZE.width as i32, SCREEN_SIZE.height as i32);
-        assert_eq!(zone_at(&zones, Point::new(0, 0)), Some(Zone::PrevPage));
-        assert_eq!(zone_at(&zones, Point::new(w / 3 - 1, h - 1)), Some(Zone::PrevPage));
-        assert_eq!(zone_at(&zones, Point::new(w / 2, h / 2)), Some(Zone::Menu));
-        assert_eq!(zone_at(&zones, Point::new(w - w / 3, 0)), Some(Zone::NextPage));
-        assert_eq!(zone_at(&zones, Point::new(w - 1, h - 1)), Some(Zone::NextPage));
-        // Every pixel is in exactly one zone, so no tap is lost or doubled.
-        for size in [SCREEN_SIZE, Size::new(300, 300), Size::new(10, 4)] {
-            let zones = TapZones::LeftRight.zones(size);
-            let area: u32 = zones.iter().map(|(r, _)| r.size.width * r.size.height).sum();
-            assert_eq!(area, size.width * size.height, "{size:?}");
-            for x in 0..size.width as i32 {
-                assert_eq!(zones.iter().filter(|(r, _)| r.contains(Point::new(x, 0))).count(), 1, "{size:?} x {x}");
+        let three = Layout::Three;
+        assert_eq!(three.area_at(SCREEN_SIZE, Point::new(0, 0)), Some(Area::Left));
+        assert_eq!(three.area_at(SCREEN_SIZE, Point::new(w / 3 - 1, h - 1)), Some(Area::Left));
+        assert_eq!(three.area_at(SCREEN_SIZE, Point::new(w / 2, h / 2)), Some(Area::Middle));
+        assert_eq!(three.area_at(SCREEN_SIZE, Point::new(w - 1, h - 1)), Some(Area::Right));
+        let two = Layout::Two;
+        assert_eq!(two.area_at(SCREEN_SIZE, Point::new(w / 2 - 1, 0)), Some(Area::Left));
+        assert_eq!(two.area_at(SCREEN_SIZE, Point::new(w / 2, 0)), Some(Area::Right));
+        assert_eq!(zones(two, SCREEN_SIZE).iter().map(|&(_, a)| a).collect::<Vec<_>>(), [Area::Left, Area::Right]);
+        assert_eq!(two.area_at(SCREEN_SIZE, Point::new(w, 0)), None, "off the screen");
+        // Every column is in exactly one area, so no tap is lost or doubled.
+        for layout in LAYOUTS {
+            for size in [SCREEN_SIZE, Size::new(300, 300), Size::new(10, 4)] {
+                let zones = zones(layout, size);
+                let area: u32 = zones.iter().map(|(r, _)| r.size.width * r.size.height).sum();
+                assert_eq!(area, size.width * size.height, "{layout:?} {size:?}");
+                for x in 0..size.width as i32 {
+                    assert_eq!(zones.iter().filter(|(r, _)| r.contains(Point::new(x, 0))).count(), 1, "{layout:?} {size:?} x {x}");
+                }
             }
         }
     }

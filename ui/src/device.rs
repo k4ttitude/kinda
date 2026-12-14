@@ -147,8 +147,7 @@ impl Device {
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
         let display = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display } else { Display::default() };
-        // Controls need no clamping: every value that parses is a choice.
-        Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display, controls: self.controls }
+        Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display, controls: self.controls.clamped() }
     }
 }
 
@@ -156,7 +155,7 @@ impl Device {
 mod tests {
     use super::*;
     use crate::{
-        controls::{HoldHome, KeyAction},
+        controls::{Area, Button, Command, Layout, Side, Slot},
         storage::MemStorage,
     };
 
@@ -164,7 +163,7 @@ mod tests {
     fn saves_and_loads_the_light() {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
-        let controls = Controls { prev: KeyAction::PrevChapter, volume_down: KeyAction::Nothing, hold_home: HoldHome::Sleep, ..Controls::default() };
+        let controls = Controls { layout: Layout::Two, prev_press: Command::PrevChapter, boot_hold: Command::Home, home_hold: Command::Sleep, middle_hold: Command::NextChapter, ..Controls::default() };
         let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 }, controls };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
@@ -251,21 +250,38 @@ mod tests {
     #[test]
     fn bad_controls_keep_their_good_fields() {
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();
-        let picked = Controls { next: KeyAction::NextChapter, hold_home: HoldHome::Nothing, ..Controls::default() };
-        let good = r#"{"display":{"refresh_every":3},"controls":{"tap_zones":"LeftRight","prev":"PrevPage","next":"NextChapter","volume_up":"PrevPage","volume_down":"NextPage","hold_home":"Nothing"}}"#;
+        let picked = Controls::default().with(Slot::Press(Button::Next), Command::NextChapter).with(Slot::HomeHold, Command::Nothing).with(Slot::Hold(Area::Left), Command::PrevChapter);
+        let good = r#"{"display":{"refresh_every":3},"controls":{"layout":"Three","next_press":"NextChapter","home_hold":"Nothing","left_hold":"PrevChapter"}}"#;
         assert_eq!(load(good).controls, picked);
-        // A variant from newer firmware, a bad type, a missing field: each
-        // takes its default, its neighbours stay.
-        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","tap_zones":"Corners"}}"#).controls, picked);
-        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","prev":7}}"#).controls, picked);
-        assert_eq!(load(r#"{"controls":{"next":"NextChapter","hold_home":"Nothing","volume_up":null}}"#).controls, picked);
+        // A command from newer firmware, a bad type, null: each takes its
+        // default, its neighbours stay.
+        let with = |extra: &str| alloc::format!(r#"{{"controls":{{"next_press":"NextChapter","home_hold":"Nothing","left_hold":"PrevChapter",{extra}}}}}"#);
+        for extra in [r#""prev_press":"Dictionary""#, r#""layout":"Four""#, r#""boot_hold":7"#, r#""volume_up_press":null"#, r#""right_tap":{"a":[]}"#] {
+            assert_eq!(load(&with(extra)).controls, picked, "{extra}");
+        }
+        // A touch area set to a button-only command: its default.
+        assert_eq!(load(&with(r#""right_tap":"Sleep""#)).controls, picked);
+        assert_eq!(load(&with(r#""right_tap":"PrevPage""#)).controls, picked.with(Slot::Tap(Side::Right), Command::PrevPage));
         // Garbage in the group: the default controls, the other groups kept.
-        for garbage in [r#""x""#, "[1,2]", "42", "null", r#"{"prev":{"a":[]}}"#] {
+        for garbage in [r#""x""#, "[1,2]", "42", "null", r#"{"layout":{"a":[]}}"#] {
             let device = load(&alloc::format!(r#"{{"display":{{"refresh_every":3}},"controls":{garbage}}}"#));
             assert_eq!((device.controls, device.display.refresh_every), (Controls::default(), 3), "{garbage}");
         }
         // Cut off in the middle: nothing parses, all defaults.
         assert_eq!(load(&good[..good.len() - 30]), Device::default());
+    }
+
+    /// The file round 1 of M7 wrote (on the device since 2026-12-12, not in
+    /// a release): its fields are unknown now, so the controls load as the
+    /// defaults, the rest stays, and loading writes nothing.
+    #[test]
+    fn a_file_from_the_first_controls_build_loads_the_defaults() {
+        let json = br#"{"light":{"on":true,"brightness":70,"warmth":10},"power":{"sleep_after_min":30,"lock":"Art","cover":"Fit"},"display":{"refresh_every":15},"controls":{"tap_zones":"LeftRight","prev":"PrevChapter","next":"NextPage","volume_up":"Nothing","volume_down":"NextPage","hold_home":"Sleep"}}"#;
+        let mut storage = MemStorage::with(&[(PATH, json)]);
+        let device = Device::load(&mut storage).unwrap();
+        assert_eq!(device.controls, Controls::default());
+        assert_eq!((device.display.refresh_every, device.power.sleep_after_min), (15, 30));
+        assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
     #[test]

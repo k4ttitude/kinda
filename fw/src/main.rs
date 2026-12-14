@@ -53,6 +53,7 @@ use embassy_sync::{
 };
 use kinda_ui::{
     Event, Gestures, Inputs, Key, Refresh, Ui,
+    input::KeySet,
     light::Light,
     power::Battery,
     storage::{NoCard, Storage, StorageError},
@@ -184,6 +185,7 @@ async fn main(_spawner: Spawner) {
         power: Signal::new(),
         battery: Signal::new(),
         light: light::Wanted::new(),
+        holds: Signal::new(),
         updating: Updating::new(),
     };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
@@ -206,6 +208,8 @@ async fn main(_spawner: Spawner) {
     if !links.power.signaled() {
         links.light.signal(ui.light());
     }
+    // The saved key holds apply from the first press.
+    links.holds.signal(ui.hold_keys());
     join3(
         input_loop(&board, &boot_key, &links),
         ui_loop(ui, &mut screen, &mut panel, &board, &links, links.power.signaled()),
@@ -327,6 +331,9 @@ type Events = Channel<NoopRawMutex, Event, 16>;
 type PowerOff = Signal<NoopRawMutex, ()>;
 /// The latest battery reading, `None` if the gauge didn't answer.
 type BatterySignal = Signal<NoopRawMutex, Option<gauge::Reading>>;
+/// The buttons with a hold set in Controls (`Ui::hold_keys`): the latest set
+/// wins, as a `Signal` keeps only the last value.
+type HoldKeys = Signal<NoopRawMutex, KeySet>;
 
 /// What the loops tell each other.
 struct Links {
@@ -338,6 +345,8 @@ struct Links {
     battery: BatterySignal,
     /// UI loop to the frontlight task.
     light: light::Wanted,
+    /// UI loop to input loop: which buttons act on release.
+    holds: HoldKeys,
     /// UI loop to input loop: a panel update is running.
     updating: Updating,
 }
@@ -837,6 +846,9 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
                 battery.signal(reading.ok());
             }
         }
+        if let Some(holds) = links.holds.try_take() {
+            gestures.set_holds(holds);
+        }
         gestures.update(inputs, Instant::now().as_millis(), |event| {
             log::info!("{event:?}");
             if events.try_send(event).is_err() {
@@ -844,6 +856,22 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
             }
         });
         Timer::after(POLL).await;
+    }
+}
+
+/// Passes settings that changed since `light` and `holds` to the tasks that
+/// apply them. The light changes before the panel shows the new value; a
+/// Controls pick may give a button a hold, or take it away.
+async fn pass_settings<S: Storage>(ui: &Ui<S>, links: &Links, light: &mut Light, holds: &mut KeySet) {
+    if ui.light() != *light {
+        *light = ui.light();
+        links.light.signal(*light);
+        // Let the frontlight task apply it before the draw.
+        yield_now().await;
+    }
+    if ui.hold_keys() != *holds {
+        *holds = ui.hold_keys();
+        links.holds.signal(*holds);
     }
 }
 
@@ -858,8 +886,9 @@ async fn ui_loop<S: Storage>(
     // The battery is already too low: power off without the lock screen.
     mut critical: bool,
 ) -> ! {
-    let Links { events, power, battery, light: wanted_light, updating } = links;
+    let Links { events, power, battery, updating, .. } = links;
     let mut light = ui.light();
+    let mut holds = ui.hold_keys();
     // The first update clears the panel; later ones follow the UI's refresh.
     let mut first = true;
     // Screen changes (the `Fast` drive) since the last full GC16 (see `Display::full_due`).
@@ -869,13 +898,7 @@ async fn ui_loop<S: Storage>(
         if ui.wants_sleep() && !power.signaled() {
             power.signal(());
         }
-        // The light changes before the panel shows the new value.
-        if ui.light() != light {
-            light = ui.light();
-            wanted_light.signal(light);
-            // Let the frontlight task apply it before the draw.
-            yield_now().await;
-        }
+        pass_settings(&ui, links, &mut light, &mut holds).await;
         let drawn = Instant::now();
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
         let drew = if power.signaled() { None } else { draw(&mut ui, screen) };
