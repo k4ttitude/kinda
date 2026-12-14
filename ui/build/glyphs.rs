@@ -134,10 +134,13 @@ pub fn pair_key(a: char, b: char) -> Option<u16> {
 pub fn kern_pairs(data: &[u8], size: f32) -> Vec<(u16, i8)> {
     let Some(face) = rustybuzz::Face::from_slice(data, 0) else { return Vec::new() };
     let scale = size / face.units_per_em() as f32;
+    // Only `kern`: contextual alternates and ligatures ("->") change glyphs
+    // the screens never draw, and would move the pen for nothing.
+    let features: Vec<rustybuzz::Feature> = ["-calt", "-liga", "-clig"].iter().filter_map(|f| f.parse().ok()).collect();
     let advance = |text: &str| -> Option<f32> {
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
-        let out = rustybuzz::shape(&face, &[], buf);
+        let out = rustybuzz::shape(&face, &features, buf);
         let first = out.glyph_positions().first()?;
         Some(f32::from(i16::try_from(first.x_advance).ok()?))
     };

@@ -24,7 +24,7 @@ pub struct Glyph {
     pub top: i8,
     pub width: u8,
     pub height: u8,
-    /// Byte offset of the bitmap in `Font::bits`.
+    /// Byte offset of the 4-bit bitmap in `Font::bits`.
     pub offset: u32,
 }
 
@@ -60,6 +60,9 @@ pub enum Align {
 
 const ELLIPSIS: &str = "…";
 
+/// Pen positions are kept in 1/16 px.
+const SUBPIXEL: i32 = 16;
+
 impl Font {
     /// The glyph index of `c`, if the font has it.
     #[inline]
@@ -89,12 +92,19 @@ impl Font {
     }
 
     /// The whole pixel and the glyph entry for a pen at `pen16` (1/16 px):
-    /// the pen rounds to the nearest of the `phases` positions.
+    /// the pen rounds to the nearest of the `phases` positions. A glyph baked
+    /// once (outside printable ASCII) has the same bitmap in every entry, and
+    /// its pen rounds to the nearest whole pixel.
     fn place(&self, pen16: i32, index: u16) -> (i32, &Glyph) {
-        let phases = i32::from(self.phases);
-        let step = (pen16 * phases + 8).div_euclid(16);
-        let (x, phase) = (step.div_euclid(phases), step.rem_euclid(phases));
-        (x, &self.glyphs[usize::from(index) * usize::from(self.phases) + phase as usize])
+        let first = usize::from(index) * usize::from(self.phases);
+        let entries = &self.glyphs[first..first + usize::from(self.phases)];
+        // Baked positions differ from the first, so the second entry tells.
+        let shared = self.phases > 1 && entries[1].offset == entries[0].offset;
+        let baked = if shared { 1 } else { i32::from(self.phases) };
+        let step = (pen16 * baked + SUBPIXEL / 2).div_euclid(SUBPIXEL);
+        let (x, phase) = (step.div_euclid(baked), step.rem_euclid(baked));
+        // `rem_euclid` of a positive divisor is never negative.
+        (x, &entries[phase as usize])
     }
 
     /// Ascent in whole pixels, rounded.
@@ -158,8 +168,9 @@ impl Font {
     where
         D: DrawTarget<Color = Gray4>,
     {
-        let mut pen16 = origin.x * 16;
+        let mut pen16 = origin.x * SUBPIXEL;
         let mut prev = None;
+        let luma = super::gray_levels(color);
         let glyphs = s.chars().map(move |c| {
             pen16 += prev.map_or(0, |p| self.kern16(p, c));
             let index = self.index(c).or_else(|| self.index('?')).expect("every font has '?'");
@@ -171,7 +182,7 @@ impl Font {
         target.draw_iter(glyphs.flat_map(|(g, at)| {
             let (w, h) = (usize::from(g.width), usize::from(g.height));
             let start = g.offset as usize;
-            super::gray_pixels(&self.bits[start..start + w.div_ceil(2) * h], w, h, at, color)
+            super::gray_pixels(&self.bits[start..start + w.div_ceil(2) * h], w, h, at, luma)
         }))
     }
 
@@ -390,6 +401,30 @@ mod tests {
         // 14/16 px is nearer the next whole pixel than the last quarter.
         assert_eq!(phase_of(174), (11, 0));
         assert_eq!(phase_of(-2), (0, 0));
+    }
+
+    #[test]
+    fn a_glyph_baked_once_rounds_to_a_whole_pixel() {
+        let font = &REGULAR_30;
+        let index = font.index('…').unwrap();
+        // 12/16 px is nearer the next pixel: no quarter-pixel shift for a shared bitmap.
+        for pen16 in [160, 168, 172, 175, 176] {
+            let (x, g) = font.place(pen16, index);
+            assert_eq!(x, (pen16 + 8).div_euclid(16), "pen {pen16}");
+            assert_eq!(g.offset, font.glyphs[usize::from(index) * 4].offset);
+        }
+    }
+
+    #[test]
+    fn kerning_decides_where_a_line_breaks() {
+        let font = &BOLD_38;
+        // "AVAVAV" kerned is narrower than its letters added up: a limit between the two fits it.
+        let plain: i32 = "AVAVAV".chars().map(|c| i32::from(font.glyph(c).unwrap().advance)).sum::<i32>() / 16;
+        let kerned = font.width("AVAVAV");
+        assert!(kerned < plain, "{kerned} < {plain}");
+        let text = "AVAVAV AVAVAV";
+        let mut lines = font.wrap(text, kerned, 3);
+        assert_eq!(lines.next(), Some("AVAVAV"));
     }
 
     #[test]

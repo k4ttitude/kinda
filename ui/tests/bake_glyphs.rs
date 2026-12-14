@@ -88,3 +88,16 @@ fn kerning_pulls_av_together_and_leaves_plain_pairs_alone() {
     let at = |p: &[(u16, i8)]| p.iter().find(|&&(k, _)| k == key).map(|&(_, d)| d).expect("AV is kerned");
     assert!(at(&big) < at(&pairs));
 }
+
+#[test]
+fn kerning_holds_no_substitution_effects() {
+    // Inter's contextual alternates and arrow ligatures ("->", "<=") change
+    // glyphs, not spacing: shaping with only `kern` leaves them out.
+    let pairs = kern_pairs(INTER, 30.0);
+    for (a, b) in [('-', '>'), ('<', '='), ('<', '-'), ('=', '>')] {
+        let key = pair_key(a, b).expect("ascii");
+        let delta = pairs.binary_search_by_key(&key, |&(k, _)| k).map_or(0, |i| pairs[i].1);
+        assert!(delta.abs() <= 32, "{a}{b} moved {delta} /16 px");
+    }
+    assert!(pairs.iter().all(|&(_, d)| d.abs() < 100), "no pair moves a letter by 6 px");
+}

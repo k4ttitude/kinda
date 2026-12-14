@@ -18,6 +18,7 @@
 #![expect(clippy::unwrap_used, reason = "build script: a panic stops the build with its message")]
 
 #[path = "build/glyphs.rs"]
+#[expect(dead_code, reason = "the build bakes with light hinting; tests/bake_glyphs.rs uses every variant")]
 mod glyphs;
 
 use std::{
@@ -196,7 +197,8 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(String, &str,
             let advance = (font.metrics_indexed(id, px).advance_width * 16.0).round() as u32;
             // One bitmap per sub-pixel pen position, so letters keep their even
             // spacing. Only printable ASCII gets them: the other letters are
-            // rare, and the extra positions cost flash. They share one bitmap.
+            // rare, and the extra positions cost flash. They share one bitmap,
+            // and `Font::place` rounds their pen to a whole pixel.
             let mut shared = 0;
             let baked = if c.is_ascii() { style.phases } else { 1 };
             for phase in 0..style.phases {
