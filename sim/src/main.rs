@@ -324,6 +324,10 @@ fn copy_card(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The middle of home's "Library" header on a card where no book has been
+/// opened yet: under the strip (48 px) and the "Pick a book" area (560 px).
+const HOME_LIBRARY_NO_BOOK_Y: i32 = 48 + 560 + 32;
+
 #[expect(clippy::too_many_lines, reason = "a flat script of screenshots, one after another")]
 fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
@@ -343,7 +347,9 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("home-from-stub", Some(Event::Key(Key::Home))),
         ("stub-stats", Some(tap(300, 600))),
         ("home-for-library", Some(Event::Key(Key::Home))),
-        ("library-indexing", Some(tap(300, 820))),
+        // Home's "Library" header. It sits here until a book has been opened;
+        // after that Continue reading and the heatmap push it down to y 820.
+        ("library-indexing", Some(tap(300, HOME_LIBRARY_NO_BOOK_Y))),
         ("library", None),
         ("library-next", Some(Event::Key(Key::Next))),
         ("library-back", Some(Event::Key(Key::Prev))),
@@ -555,7 +561,7 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     let features = [tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)];
     let hyphens_off = [features.as_slice(), &[features_row(0), tap(40, 90), tap(342, 600)]].concat();
     let steps: [(&str, &[Event]); 7] = [
-        ("fonts-reader", &[tap(300, 820), tap(300, 2 + 48 + 96 + 96 + 54)]),
+        ("fonts-reader", &[tap(300, HOME_LIBRARY_NO_BOOK_Y), tap(300, 2 + 48 + 96 + 96 + 54)]),
         ("fonts-features", &features),
         ("fonts-book-on", &[features_row(1)]),
         ("fonts-book", &[tap(40, 90), tap(342, 600)]),
