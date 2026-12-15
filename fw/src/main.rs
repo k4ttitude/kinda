@@ -988,11 +988,15 @@ async fn power_off<S: Storage>(
 ) -> ! {
     let Links { light: wanted_light, updating, .. } = links;
     // Save the place first: the lock screen may decode a cover.
-    // Then the lock screen, with the trimmed GC16 page turns use:
-    // the full GC16 took 1230 ms against 710 and showed the lock
-    // screen about 0.5 s later. Then the stats, the light out, and
-    // the power cut: the switch takes up to 3 s of pulses. A
-    // critical battery skips the draw: the cell may not last it.
+    // Then the lock screen, with the trimmed GC16 rather than the
+    // `ALIGNED` that screens and page turns use. The lock screen is a
+    // big change that then stays up for hours, and `ALIGNED` cuts the
+    // erase drive and worsens DC balance (see `waveform::ALIGNED`);
+    // nobody has tried it on a lock screen yet. The full GC16 took
+    // 1230 ms against 710 and showed the lock screen about 0.5 s
+    // later. Then the stats, the light out, and the power cut: the
+    // switch takes up to 3 s of pulses. A critical battery skips the
+    // draw: the cell may not last it.
     ui.flush();
     if critical {
         log::warn!("battery critical: no lock screen");

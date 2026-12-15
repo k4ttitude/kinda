@@ -294,10 +294,11 @@ pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize
 /// drives one. The phases after it are no-ops for every pixel in the box.
 /// Empty, at `waveform.len()`, when no phase drives any of them.
 ///
-/// For the trimmed GC16 (36 phases), a page of black and white drives
-/// phases 16 to 34, the last two only to reinforce pixels that stay black
-/// or white. A pixel going to a light gray needs phase 1, so an
-/// anti-aliased page drives phases 1 to 34.
+/// For `ALIGNED` (36 phases), a page of black and white drives phases 16
+/// to 34, the last two only to reinforce pixels that stay black or white.
+/// The UI's anti-aliased edges start at phase 12, so an anti-aliased page
+/// drives phases 12 to 34. The trimmed GC16 drives a pixel going to a light
+/// gray from phase 1.
 ///
 /// The scan stops once the range can't grow: once the start, less `lead`,
 /// reaches 0 and the end reaches the widest pair's end. On an anti-aliased

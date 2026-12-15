@@ -93,10 +93,31 @@ fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
     let phases = turn.phases(&black, &white);
     assert_eq!(phases.start, 16 - FAST_LEAD_PHASES);
     assert!(phases.end <= waveform::ALIGNED.len());
-    let screen = drives.plan(&black, &white, Change::Screen, NEVER).expect("changed");
-    assert_eq!(screen, Update::whole(Drive::Fast));
-    assert!(core::ptr::eq(screen.drive().waveform().0, &waveform::GC16_FAST[..]));
-    assert_eq!(screen.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
+    // The lock screen runs the trimmed GC16, from the same phase.
+    let lock = Update::whole(Drive::Fast);
+    assert!(core::ptr::eq(lock.drive().waveform().0, &waveform::GC16_FAST[..]));
+    assert_eq!(lock.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
+}
+
+#[test]
+fn a_screen_change_drives_aligned_from_its_first_phase() {
+    let drives = after_boot();
+    // Anti-aliased text changes: the trimmed GC16 would start at phase 0 or
+    // 1 and run 35 phases; `ALIGNED` starts at 12, one lead phase before.
+    let (row, inverted) = (edge_row(false), edge_row(true));
+    let screen = drives.plan(&row, &inverted, Change::Screen, NEVER).expect("the row changed");
+    assert_eq!(screen, Update::whole(Drive::Aligned));
+    let (table, skip) = screen.drive().waveform();
+    assert!(core::ptr::eq(table, &waveform::ALIGNED[..]));
+    assert_eq!(skip, Skip::Nothing);
+    let phases = screen.phases(&row, &inverted);
+    assert_eq!(phases.start, 12 - FAST_LEAD_PHASES);
+    assert!(phases.end <= table.len());
+    assert!(phases.len() < Update::whole(Drive::Fast).phases(&row, &inverted).len());
+    // Black to white starts at 16, as for a page turn.
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let to_white = drives.plan(&black, &white, Change::Screen, NEVER).expect("changed");
+    assert_eq!(to_white.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
 }
 
 #[test]
@@ -123,10 +144,15 @@ fn screen_changes_count_toward_the_next_full_refresh() {
         (drive, drives.since_full())
     };
     assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Full, 0));
-    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Fast, 1));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
     assert_eq!(step(&mut drives, Change::Partial, true), (Drive::Tap, 1));
     assert_eq!(step(&mut drives, Change::Turn, false), (Drive::Aligned, 2));
     assert_eq!(step(&mut drives, Change::Turn, true), (Drive::Gc16, 0));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
+    assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Aligned, 2));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Gc16, 0));
+    // The lock screen counts too.
+    assert_eq!(Drive::Fast.since_full(1), 2);
 }
 
 #[test]

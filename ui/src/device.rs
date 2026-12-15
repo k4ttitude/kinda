@@ -60,8 +60,8 @@ const MAX_FILE_BYTES: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Display {
-    /// A full GC16 replaces the trimmed one on every this many screen
-    /// changes (page turns and new screens; taps and overlays don't count).
+    /// A full GC16 replaces the fast drive (`ALIGNED`) on every this many
+    /// screen changes (page turns and new screens; taps and overlays don't count).
     pub refresh_every: u8,
 }
 
@@ -76,14 +76,14 @@ impl Default for Display {
 }
 
 /// The choices of "Full refresh every", in screen changes. There's no
-/// "never": the trimmed GC16 skips phases, so what it leaves builds up with
+/// "never": the fast drive skips phases, so what it leaves builds up with
 /// each update, and only the full GC16 clears it. The vendor firmware forces
 /// one after 24 updates, and `CrossPoint` offers at most 30 pages.
 pub const REFRESH_EVERY: [u8; 6] = [1, 3, 6, 10, 15, 30];
 
 impl Display {
     /// Whether the next screen change gets the full GC16, after `since`
-    /// changes with the trimmed one.
+    /// changes with the fast drive.
     #[must_use]
     pub fn full_due(self, since: u32) -> bool {
         since.saturating_add(1) >= u32::from(self.refresh_every)

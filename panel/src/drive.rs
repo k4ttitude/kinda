@@ -11,18 +11,22 @@ use crate::{
     waveform::{self, Phase},
 };
 
-/// How an update drives the panel. Following CrossPoint on this panel: new
-/// screens drive every pixel with the trimmed `GC16`, and reader page turns
-/// and taps with `ALIGNED`, a cut-down copy of it, since driving only the
-/// changed ones leaves traces of earlier pages (DU and the trimmed `GC16` on
-/// changed pixels left ghosts, a gradient of blacks and halos).
+/// How an update drives the panel. Every update drives every pixel of its
+/// region, as `CrossPoint` does on this panel: driving only the changed ones
+/// leaves traces of earlier pages (DU and the trimmed `GC16` on changed
+/// pixels left ghosts, a gradient of blacks and halos). New screens, page
+/// turns and taps use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
+/// anti-aliased text, the trimmed `GC16` starts at phase 0 or 1 on gray edge
+/// pixels and takes 35 phases, `ALIGNED` starts at 11 or 12. The periodic
+/// full `GC16` clears what its weaker erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
     /// Clear to white, then GC16 from white: the first update after boot.
     Full,
     /// GC16 on every pixel: the cleanest update, with a full flash.
     Gc16,
-    /// Trimmed GC16 on every pixel: a new screen.
+    /// Trimmed GC16 on every pixel: the lock screen. Its full erase drive
+    /// suits a big change that then stays up for hours.
     Fast,
     /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
     /// from the first phase a pixel there needs: taps and overlays. Phases
@@ -31,13 +35,14 @@ pub enum Drive {
     /// trimmed GC16 needed phase 1 or 8 there).
     Tap,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
-    /// needs to the last: a reader page turn.
+    /// needs to the last: a new screen or a reader page turn.
     Aligned,
 }
 
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
-    /// `before`. Only a screen change drives `Fast`; taps don't count.
+    /// `before`. New screens and page turns (`Aligned`) and the lock screen
+    /// (`Fast`) count; taps don't.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
         match self {
@@ -74,11 +79,11 @@ pub enum Change {
     Turn,
 }
 
-/// No-op phases a `Fast` update scans before the first phase that drives a
-/// pixel. Each costs one phase period, 12 ms at the floor. A guess from the page
-/// turn plan, with no datasheet reason behind it: taps start at the first
-/// driven phase and look right. Set it to 0 once a device test shows the
-/// first driven phase lands the same.
+/// No-op phases a `Fast` or `Aligned` update scans before the first phase
+/// that drives a pixel. Each costs one phase period, 12 ms at the floor. A
+/// guess from the page turn plan, with no datasheet reason behind it: taps
+/// start at the first driven phase and look right. Set it to 0 once a
+/// device test shows the first driven phase lands the same.
 pub const FAST_LEAD_PHASES: usize = 1;
 
 /// One update: the drive, and the gate rows and 16-pixel chunks it drives.
@@ -193,8 +198,7 @@ impl Drives {
             _ if self.first => Some(Update::whole(Drive::Full)),
             (_, None) => None,
             (Change::Screen | Change::Turn, Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
-            (Change::Turn, Some(_)) => Some(Update::whole(Drive::Aligned)),
-            (Change::Screen, Some(_)) => Some(Update::whole(Drive::Fast)),
+            (Change::Screen | Change::Turn, Some(_)) => Some(Update::whole(Drive::Aligned)),
             (Change::Partial, Some(rows)) => {
                 // Only taps look for the changed chunks: a page turn would read the whole page again.
                 let chunks = shown.changed_chunks(next, rows.clone());

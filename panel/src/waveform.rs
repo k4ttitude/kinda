@@ -180,7 +180,8 @@ pub static GC16_FAST: [Phase; 36] = [
 /// Cutting the erase also worsens DC balance. Counted in darken minus
 /// lighten frames, white to level 13 and back nets -13 against -5 in
 /// `GC16_FAST` (0 in full GC16), and black to 8 and back +15 against -2.
-/// Anti-aliased edges make these round trips every turn, and a full GC16
+/// Anti-aliased edges make these round trips on every turn and new screen,
+/// and so do the grays of covers on a new screen, and a full GC16
 /// doesn't undo charge already applied, so long use may leave ghosting a
 /// refresh can't clear.
 pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned();

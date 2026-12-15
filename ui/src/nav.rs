@@ -296,12 +296,13 @@ pub enum Refresh {
     /// changed region, so it draws the grays of UI text and those an overlay
     /// uncovers too.
     Partial,
-    /// A different screen, which may bring grays: the trimmed GC16 on every
-    /// pixel, and every few screens the full GC16, which clears ghosts.
+    /// A different screen, which may bring grays: the aligned table
+    /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
+    /// screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn: as `Screen`, but driven with the aligned table
-    /// (`kinda_panel::waveform::ALIGNED`), which is shorter and draws no
-    /// bolder old text.
+    /// A reader page turn. The panel drives it as `Screen`; it is its own
+    /// variant because `max` merges it with a partial change into a turn,
+    /// where a screen change takes over whatever it merges with.
     Turn,
 }
 
