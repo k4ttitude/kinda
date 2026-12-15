@@ -58,13 +58,40 @@ pub enum Align {
     Right,
 }
 
+/// A text color and the fill the text is drawn on. Glyph edges blend
+/// between the two, so text on a gray card needs the card's gray: edges
+/// blended toward white there show as a light halo.
+///
+/// A plain `Gray4` converts to text on the page: dark colors on `PAPER`,
+/// light ones on `INK` (paper text on a black cell).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paint {
+    pub ink: Gray4,
+    pub paper: Gray4,
+}
+
+impl Paint {
+    /// Text in `ink` over a fill of `paper`.
+    pub const fn on(ink: Gray4, paper: Gray4) -> Self {
+        Self { ink, paper }
+    }
+}
+
+impl From<Gray4> for Paint {
+    fn from(ink: Gray4) -> Self {
+        let paper = if ink.luma() < 8 { super::PAPER } else { super::INK };
+        Self { ink, paper }
+    }
+}
+
 const ELLIPSIS: &str = "…";
 
 /// Pen positions are kept in 1/16 px.
 const SUBPIXEL: i32 = 16;
 
 impl Font {
-    /// The glyph index of `c`, if the font has it.
+    /// The glyph index of `c`, if the font has it: one whose `phases`
+    /// entries all lie in `glyphs`, which is what `place` slices.
     #[inline]
     pub fn index(&self, c: char) -> Option<u16> {
         let cp = c as u32;
@@ -73,7 +100,9 @@ impl Font {
         } else {
             self.extra.binary_search_by_key(&cp, |&(c, _)| c).map_or(u16::MAX, |i| self.extra[i].1)
         };
-        (usize::from(index) * usize::from(self.phases) < self.glyphs.len()).then_some(index)
+        // No overflow: at most 65,536 × 255.
+        let end = (usize::from(index) + 1) * usize::from(self.phases);
+        (self.phases > 0 && end <= self.glyphs.len()).then_some(index)
     }
 
     /// The glyph of `c` at the whole-pixel pen position (all positions share
@@ -161,16 +190,24 @@ impl Font {
         self.baseline_in(self.line_height())
     }
 
-    /// Draws `s` with the pen starting at `origin` on the baseline. Black
-    /// text (`INK`) blends to white and `PAPER` text to black; other colors
-    /// blend toward white if dark and toward black if light.
-    pub fn draw<D>(&self, target: &mut D, s: &str, origin: Point, color: Gray4) -> Result<(), D::Error>
+    /// Draws `s` with the pen starting at `origin` on the baseline. Glyph
+    /// edges blend from `paint`'s ink to its paper: a plain `Gray4` is text
+    /// on the page (see `Paint`), `Paint::on` names another fill.
+    pub fn draw<D>(&self, target: &mut D, s: &str, origin: Point, paint: impl Into<Paint>) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        self.draw_paint(target, s, origin, paint.into())
+    }
+
+    /// `draw`, compiled once per target and not once per color type.
+    fn draw_paint<D>(&self, target: &mut D, s: &str, origin: Point, paint: Paint) -> Result<(), D::Error>
     where
         D: DrawTarget<Color = Gray4>,
     {
         let mut pen16 = origin.x * SUBPIXEL;
         let mut prev = None;
-        let luma = super::gray_levels(color);
+        let luma = super::gray_levels(paint.ink, paint.paper);
         let glyphs = s.chars().map(move |c| {
             pen16 += prev.map_or(0, |p| self.kern16(p, c));
             let index = self.index(c).or_else(|| self.index('?')).expect("every font has '?'");
@@ -209,8 +246,15 @@ impl Font {
 
     /// Draws one line of `s` on the baseline at `at.y`, in the span from
     /// `at.x` that is `width` wide, aligned, and cut with an ellipsis when it
-    /// doesn't fit.
-    pub fn draw_line<D>(&self, target: &mut D, s: &str, at: Point, width: u32, align: Align, color: Gray4) -> Result<(), D::Error>
+    /// doesn't fit. `paint` as in `draw`.
+    pub fn draw_line<D>(&self, target: &mut D, s: &str, at: Point, width: u32, align: Align, paint: impl Into<Paint>) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        self.draw_line_paint(target, s, at, width, align, paint.into())
+    }
+
+    fn draw_line_paint<D>(&self, target: &mut D, s: &str, at: Point, width: u32, align: Align, paint: Paint) -> Result<(), D::Error>
     where
         D: DrawTarget<Color = Gray4>,
     {
@@ -222,9 +266,9 @@ impl Font {
             Align::Center => left + (width as i32 - used) / 2,
             Align::Right => left + width as i32 - used,
         };
-        self.draw(target, text, Point::new(x, baseline), color)?;
+        self.draw_paint(target, text, Point::new(x, baseline), paint)?;
         if cut {
-            self.draw(target, ELLIPSIS, Point::new(x + self.width(text), baseline), color)?;
+            self.draw_paint(target, ELLIPSIS, Point::new(x + self.width(text), baseline), paint)?;
         }
         Ok(())
     }
@@ -365,9 +409,9 @@ mod tests {
         }
     }
 
-    fn drawn(font: &Font, s: &str, color: Gray4) -> alloc::vec::Vec<Pixel<Gray4>> {
+    fn drawn(font: &Font, s: &str, paint: impl Into<Paint>) -> alloc::vec::Vec<Pixel<Gray4>> {
         let mut t = Collect(alloc::vec::Vec::new());
-        font.draw(&mut t, s, Point::new(10, 40), color).unwrap();
+        font.draw(&mut t, s, Point::new(10, 40), paint).unwrap();
         t.0
     }
 
@@ -416,15 +460,38 @@ mod tests {
     }
 
     #[test]
+    fn an_index_whose_entries_run_past_the_table_is_no_glyph() {
+        const fn entry() -> Glyph {
+            Glyph { advance: 160, left: 0, top: 0, width: 0, height: 0, offset: 0 }
+        }
+        // Five entries at four a glyph: glyph 0 is whole, glyph 1 is cut short.
+        static RAGGED: [Glyph; 5] = [entry(), entry(), entry(), entry(), entry()];
+        let mut ascii = [u16::MAX; 95];
+        (ascii[usize::from(b'a' - b' ')], ascii[usize::from(b'b' - b' ')]) = (0, 1);
+        let font = Font { size: 20, ascent16: 0, content16: 0, ascii, extra: &[], kerns: &[], phases: 4, glyphs: &RAGGED, bits: &[] };
+        assert_eq!((font.index('a'), font.index('b'), font.index('c')), (Some(0), None, None));
+        assert_eq!(font.place(160, 0).0, 10);
+        // No pen positions at all: no glyph, not a division by zero.
+        assert_eq!(Font { phases: 0, ..font }.index('a'), None);
+        // The baked fonts hold whole glyphs only.
+        for font in [&REGULAR_20, &REGULAR_22, &REGULAR_26, &REGULAR_30, &BOLD_22, &BOLD_26, &BOLD_30, &BOLD_38] {
+            assert!(font.phases > 0 && font.glyphs.len() % usize::from(font.phases) == 0, "{}", font.size);
+            assert!(font.index('?').is_some(), "{}", font.size);
+        }
+    }
+
+    #[test]
     fn kerning_decides_where_a_line_breaks() {
         let font = &BOLD_38;
-        // "AVAVAV" kerned is narrower than its letters added up: a limit between the two fits it.
-        let plain: i32 = "AVAVAV".chars().map(|c| i32::from(font.glyph(c).unwrap().advance)).sum::<i32>() / 16;
-        let kerned = font.width("AVAVAV");
-        assert!(kerned < plain, "{kerned} < {plain}");
-        let text = "AVAVAV AVAVAV";
-        let mut lines = font.wrap(text, kerned, 3);
-        assert_eq!(lines.next(), Some("AVAVAV"));
+        // Three words in a line exactly as wide as they are kerned. Added
+        // up letter by letter they are wider than the line, so a wrap that
+        // ignored kerning would break before the third.
+        let line = "AV AV AV";
+        let plain16: i32 = line.chars().map(|c| i32::from(font.glyph(c).unwrap().advance)).sum();
+        let kerned = font.width(line);
+        assert!(plain16 > kerned * 16 + 8, "unkerned {plain16}/16 px must not fit {kerned} px");
+        let mut lines = font.wrap("AV AV AV AV", kerned, 3);
+        assert_eq!((lines.next(), lines.next(), lines.next()), (Some(line), Some("AV"), None));
     }
 
     #[test]
@@ -439,6 +506,25 @@ mod tests {
             assert_eq!(d.0, l.0);
             assert_eq!(u16::from(d.1.luma()) + u16::from(l.1.luma()), 15);
         }
+    }
+
+    #[test]
+    fn edges_blend_to_the_fill_behind_the_text() {
+        // Black text on a gray card: no pixel lighter than the card, or the
+        // letters get a light halo. Edges still take the grays in between.
+        let card = Gray4::new(10);
+        let on_card = drawn(&REGULAR_30, "Hello", Paint::on(INK, card));
+        assert!(on_card.iter().all(|p| p.1.luma() <= card.luma()), "an edge lighter than the card");
+        assert!(on_card.iter().any(|p| p.1 == INK), "a solid core");
+        assert!(on_card.iter().any(|p| p.1 != INK && p.1.luma() < card.luma()), "anti-aliased edges");
+        // Light text on a dark card: no pixel darker than the card.
+        let dark_card = Gray4::new(2);
+        let light = drawn(&REGULAR_30, "Hello", Paint::on(PAPER, dark_card));
+        assert!(light.iter().all(|p| p.1.luma() >= dark_card.luma()), "an edge darker than the card");
+        // A plain color is text on the page.
+        assert_eq!(Paint::from(INK), Paint::on(INK, PAPER));
+        assert_eq!(Paint::from(PAPER), Paint::on(PAPER, INK));
+        assert_eq!(drawn(&REGULAR_30, "Hello", INK), drawn(&REGULAR_30, "Hello", Paint::on(INK, PAPER)));
     }
 
     #[test]

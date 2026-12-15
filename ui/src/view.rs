@@ -11,7 +11,7 @@ use crate::{
     SCREEN_SIZE,
     gfx::{
         self, INK, Icon, IconSize, PAPER, STROKE,
-        text::{self, Align, Buf, Font},
+        text::{self, Align, Buf, Font, Paint},
     },
     nav::Action,
     power::{self, Battery},
@@ -265,10 +265,11 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     /// Text on one line of `font`'s line height, its box's top-left corner
-    /// at `at` and `width` wide.
-    pub fn text(&mut self, font: &'static Font, s: &str, at: Point, width: u32, align: Align, color: Gray4) {
-        let baseline = at.y + font.baseline();
-        self.paint(|t| font.draw_line(t, s, Point::new(at.x, baseline), width, align, color));
+    /// at `at` and `width` wide. `paint` is a `Gray4` for text on the page,
+    /// or `Paint::on` for text on another fill.
+    pub fn text(&mut self, font: &'static Font, s: &str, at: Point, width: u32, align: Align, paint: impl Into<Paint>) {
+        let (baseline, paint) = (at.y + font.baseline(), paint.into());
+        self.paint(|t| font.draw_line(t, s, Point::new(at.x, baseline), width, align, paint));
     }
 
     pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, color: Gray4) {

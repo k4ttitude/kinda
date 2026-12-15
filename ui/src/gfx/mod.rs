@@ -138,12 +138,11 @@ const fn size_index(size: IconSize) -> usize {
     }
 }
 
-/// The luma of each ink level of text in `color`: level `n` blends `color`
-/// over a background taken to be white for dark colors and black for light
-/// ones, so dark text on paper and paper text on black both come out right.
-pub(crate) fn gray_levels(color: Gray4) -> [u8; 16] {
-    let fg = u32::from(color.luma());
-    let bg = if fg < 8 { 15 } else { 0 };
+/// The luma of each ink level of text in `ink` drawn on a fill of `paper`:
+/// level `n` blends the two, so a glyph's edge pixels lie between its color
+/// and what is behind it, whatever gray that is.
+pub(crate) fn gray_levels(ink: Gray4, paper: Gray4) -> [u8; 16] {
+    let (fg, bg) = (u32::from(ink.luma()), u32::from(paper.luma()));
     let mut luma = [0u8; 16];
     for (level, out) in (0..16u32).zip(&mut luma) {
         // At most 15: it blends two levels of 0 to 15.

@@ -73,6 +73,7 @@ fn info<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, percent: u8, cha
     let width = SCREEN_SIZE.width as i32 - 2 * INFO_SIDE;
     let area = Rectangle::new(Point::new(INFO_SIDE, SCREEN_SIZE.height as i32 - INFO_BOTTOM - height), Size::new(width as u32, height as u32));
     frame.paint(|t| gfx::outline_rounded(t, area, RADIUS, 1, INFO_EDGE, TINT));
+    let on_panel = text::Paint::on(INK, TINT);
     let mut pct = Buf::<8>::new();
     pct.write_cut(format_args!("{percent}%"));
     let mut pages = Buf::<24>::new();
@@ -86,12 +87,12 @@ fn info<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, percent: u8, cha
     let small_top = baseline - small.baseline();
     let pct_w = small.width(pct.as_str());
     let pages_w = small.width(pages.as_str());
-    frame.text(small, pct.as_str(), Point::new(left, small_top), pct_w as u32, Align::Left, INK);
-    frame.text(small, pages.as_str(), Point::new(right - pages_w, small_top), pages_w as u32, Align::Left, INK);
+    frame.text(small, pct.as_str(), Point::new(left, small_top), pct_w as u32, Align::Left, on_panel);
+    frame.text(small, pages.as_str(), Point::new(right - pages_w, small_top), pages_w as u32, Align::Left, on_panel);
     let middle_left = left + pct_w + INFO_GAP;
     let middle_right = right - if pages_w > 0 { pages_w + INFO_GAP } else { 0 };
     let middle = (middle_right - middle_left).max(0) as u32;
-    frame.text(big, chapter, Point::new(middle_left, area.top_left.y + INFO_PAD_Y), middle, Align::Center, INK);
+    frame.text(big, chapter, Point::new(middle_left, area.top_left.y + INFO_PAD_Y), middle, Align::Center, on_panel);
 }
 
 /// The built-in art (`design/logo/kinda-art.svg`), centered on white.

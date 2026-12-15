@@ -181,7 +181,7 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(String, &str,
         let font = fontdue::Font::from_bytes(data.as_slice(), fontdue::FontSettings::default()).expect("parse font");
         let skrifa_font = FontRef::new(&data).expect("parse font");
         let px = size as f32;
-        let hinter = glyphs::hinter(&skrifa_font, px, style.hint);
+        let hinter = glyphs::hinter(&skrifa_font, px, style.hint).unwrap_or_else(|e| panic!("{file}: {e}"));
         let line = font.horizontal_line_metrics(px).expect("horizontal metrics");
 
         let mut bits = Vec::new();
@@ -203,7 +203,8 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(String, &str,
             let baked = if c.is_ascii() { style.phases } else { 1 };
             for phase in 0..style.phases {
                 let x_offset = f32::from(phase.min(baked - 1)) / f32::from(style.phases);
-                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, style.darkness);
+                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, style.darkness).unwrap_or_else(|e| panic!("{file}, {c:?}: {e}"));
+                // A blank glyph (a space) is an empty bitmap.
                 let g = g.unwrap_or(glyphs::Glyph { left: 0, top: 0, width: 0, height: 0, levels: Vec::new() });
                 let offset = if phase < baked {
                     let offset = bits.len();
@@ -231,7 +232,8 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(String, &str,
         }
 
         let kerns: Vec<String> = if style.kern {
-            glyphs::kern_pairs(&data, px).iter().map(|(k, d)| format!("({k}, {d})")).collect()
+            let pairs = glyphs::kern_pairs(&data, px).unwrap_or_else(|e| panic!("{file}: {e}"));
+            pairs.iter().map(|(k, d)| format!("({k}, {d})")).collect()
         } else {
             Vec::new()
         };

@@ -137,11 +137,12 @@ fn heatmap<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
         let baseline = top + legend_font.baseline();
         let swatch = 22;
         let more_x = right - legend_font.width(s::MORE_LEGEND);
-        legend_font.draw(t, s::MORE_LEGEND, Point::new(more_x, baseline), INK)?;
+        let on_panel = text::Paint::on(INK, TINT);
+        legend_font.draw(t, s::MORE_LEGEND, Point::new(more_x, baseline), on_panel)?;
         let mut x = more_x - 6 - 5 * (swatch + 6) + 6;
         let swatch_top = top + (legend_font.line_height() - swatch) / 2;
         let less_x = x - 6 - legend_font.width(s::LESS);
-        legend_font.draw(t, s::LESS, Point::new(less_x, baseline), INK)?;
+        legend_font.draw(t, s::LESS, Point::new(less_x, baseline), on_panel)?;
         for minutes in [0, 10, 20, 45, 90] {
             let r = Rectangle::new(Point::new(x, swatch_top), Size::new(swatch as u32, swatch as u32));
             gfx::fill_rounded(t, r, 4, heat_gray(minutes))?;
@@ -241,16 +242,17 @@ fn cover<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, book: &Book, ar
     let left = area.top_left.x + pad;
     frame.paint(|t| {
         gfx::outline_rounded(t, area, RADIUS_S, 1, INK, book.cover)?;
+        let on_cover = text::Paint::on(book.cover_ink, book.cover);
         let lh = title_font.line_height();
         let mut y = area.top_left.y + pad;
         for line in title_font.wrap(book.title, width as i32, 3) {
-            title_font.draw_line(t, line, Point::new(left, y + title_font.baseline_in(lh)), width, text::Align::Center, book.cover_ink)?;
+            title_font.draw_line(t, line, Point::new(left, y + title_font.baseline_in(lh)), width, text::Align::Center, on_cover)?;
             y += lh;
         }
         if big {
             let author = &text::REGULAR_22;
             let baseline = area.top_left.y + area.size.height as i32 - pad - author.line_height() + author.baseline();
-            author.draw_line(t, book.author, Point::new(left, baseline), width, text::Align::Center, book.cover_ink)?;
+            author.draw_line(t, book.author, Point::new(left, baseline), width, text::Align::Center, on_cover)?;
         }
         Ok(())
     });

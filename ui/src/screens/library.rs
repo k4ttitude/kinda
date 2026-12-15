@@ -245,7 +245,7 @@ fn placeholder<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &s
         gfx::outline_rounded(t, area, RADIUS_S, 1, INK, TINT)?;
         let mut y = area.top_left.y + pad;
         for line in font.wrap(title, width as i32, 3) {
-            font.draw_line(t, line, Point::new(area.top_left.x + pad, y + font.baseline()), width, Align::Center, INK)?;
+            font.draw_line(t, line, Point::new(area.top_left.x + pad, y + font.baseline()), width, Align::Center, text::Paint::on(INK, TINT))?;
             y += font.line_height();
         }
         Ok(())
