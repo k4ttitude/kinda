@@ -17,7 +17,8 @@ fn with_rect(x: i32, y: i32, w: u32, h: u32, luma: u8) -> Gray {
 }
 
 /// A row of glyph edges: one 1 px column of each UI luma, 0 to 15, or with
-/// every luma `k` swapped for `15 - k` (the row selected or pressed).
+/// every luma `k` swapped for `15 - k` (the chosen option of a button
+/// group).
 fn edge_row(inverted: bool) -> Gray {
     let mut image = Gray::new();
     for k in 0..16u8 {
@@ -74,6 +75,9 @@ fn a_tap_drives_its_region_with_the_tap_table_from_its_first_phase() {
     assert_eq!(update.rows(), 552..600);
     assert_eq!(update.chunks(), 5..10);
     assert_eq!(update.phases(&row, &inverted), 12..table.len());
+    // Text that goes: its gray edges start their erase at 12 too.
+    let gone = drives.plan(&row, &Gray::new(), Change::Partial, NEVER).expect("changed");
+    assert_eq!(gone.phases(&row, &Gray::new()), 12..table.len());
     // Black on white: white to black starts at 21, black to white at 16.
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let to_black = drives.plan(&white, &black, Change::Partial, NEVER).expect("changed");
@@ -91,12 +95,12 @@ fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
     assert!(core::ptr::eq(turn.drive().waveform().0, &waveform::ALIGNED[..]));
     // Black to white starts at 16; one no-op phase before it.
     let phases = turn.phases(&black, &white);
-    assert_eq!(phases.start, 16 - FAST_LEAD_PHASES);
+    assert_eq!(phases.start, 16 - PAGE_LEAD_PHASES);
     assert!(phases.end <= waveform::ALIGNED.len());
     // The lock screen runs the trimmed GC16, from the same phase.
     let lock = Update::whole(Drive::Fast);
     assert!(core::ptr::eq(lock.drive().waveform().0, &waveform::GC16_FAST[..]));
-    assert_eq!(lock.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
+    assert_eq!(lock.phases(&black, &white).start, 16 - PAGE_LEAD_PHASES);
 }
 
 #[test]
@@ -111,13 +115,16 @@ fn a_screen_change_drives_aligned_from_its_first_phase() {
     assert!(core::ptr::eq(table, &waveform::ALIGNED[..]));
     assert_eq!(skip, Skip::Nothing);
     let phases = screen.phases(&row, &inverted);
-    assert_eq!(phases.start, 12 - FAST_LEAD_PHASES);
+    assert_eq!(phases.start, 12 - PAGE_LEAD_PHASES);
     assert!(phases.end <= table.len());
     assert!(phases.len() < Update::whole(Drive::Fast).phases(&row, &inverted).len());
+    // Anti-aliased text giving way to white: its edges' erase starts at 12.
+    let cleared = drives.plan(&row, &Gray::new(), Change::Screen, NEVER).expect("changed");
+    assert_eq!(cleared.phases(&row, &Gray::new()).start, 12 - PAGE_LEAD_PHASES);
     // Black to white starts at 16, as for a page turn.
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let to_white = drives.plan(&black, &white, Change::Screen, NEVER).expect("changed");
-    assert_eq!(to_white.phases(&black, &white).start, 16 - FAST_LEAD_PHASES);
+    assert_eq!(to_white.phases(&black, &white).start, 16 - PAGE_LEAD_PHASES);
 }
 
 #[test]

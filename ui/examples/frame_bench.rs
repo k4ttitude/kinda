@@ -25,7 +25,7 @@ use std::{error::Error, rc::Rc, time::Instant};
 
 use kinda_panel::{
     FrameRow, GATE_ROWS, ROW_WORDS,
-    drive::FAST_LEAD_PHASES,
+    drive::PAGE_LEAD_PHASES,
     image::{Active, CHUNKS, Gray, PairTable, Skip, driven_phases},
     schedule, waveform,
 };
@@ -210,7 +210,7 @@ fn print_table_counts(name: &str, table: &[waveform::Phase], images: &[Gray]) {
     let (mut phases, mut tables, mut turns, mut first) = (0usize, 0usize, 0usize, usize::MAX);
     for w in images.windows(2) {
         let [old, new] = w else { continue };
-        let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, FAST_LEAD_PHASES);
+        let driven = driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, PAGE_LEAD_PHASES);
         first = first.min(driven.start);
         let run = table.get(driven).unwrap_or(&[]);
         phases += run.len();

@@ -17,7 +17,7 @@ use crate::{
 /// pixels left ghosts, a gradient of blacks and halos). New screens, page
 /// turns and taps use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
 /// anti-aliased text, the trimmed `GC16` starts at phase 0 or 1 on gray edge
-/// pixels and takes 35 phases, `ALIGNED` starts at 11 or 12. The periodic
+/// pixels and takes 35 phases, `ALIGNED` starts at 12. The periodic
 /// full `GC16` clears what its weaker erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
@@ -31,8 +31,9 @@ pub enum Drive {
     /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
     /// from the first phase a pixel there needs: taps and overlays. Phases
     /// 16 to 35 for a change from black to white, 21 to 35 for white to
-    /// black only, 12 to 35 once anti-aliased text inverts or changes (the
-    /// trimmed GC16 needed phase 1 or 8 there).
+    /// black only, 12 to 35 once a gray pixel changes, as when anti-aliased
+    /// text inverts, appears or goes (the trimmed GC16 needed phase 1 or 8
+    /// there).
     Tap,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
     /// needs to the last: a new screen or a reader page turn.
@@ -79,12 +80,12 @@ pub enum Change {
     Turn,
 }
 
-/// No-op phases a `Fast` or `Aligned` update scans before the first phase
-/// that drives a pixel. Each costs one phase period, 12 ms at the floor. A
+/// No-op phases a page drive (`Fast`, `Aligned`) scans before the first
+/// phase that drives a pixel. Each costs one phase period, 12 ms at the floor. A
 /// guess from the page turn plan, with no datasheet reason behind it: taps
 /// start at the first driven phase and look right. Set it to 0 once a
 /// device test shows the first driven phase lands the same.
-pub const FAST_LEAD_PHASES: usize = 1;
+pub const PAGE_LEAD_PHASES: usize = 1;
 
 /// One update: the drive, and the gate rows and 16-pixel chunks it drives.
 /// Pixels outside them are the same in both images. Only `Drives::plan` and
@@ -130,7 +131,7 @@ impl Update {
     /// The phases of `self.drive`'s waveform this update scans, from
     /// `shown` to `next`. The phases before them leave each pixel of the
     /// region alone, and so do those after them for the page drives
-    /// (`Fast`, `Aligned`), which also scan `FAST_LEAD_PHASES` no-op phases
+    /// (`Fast`, `Aligned`), which also scan `PAGE_LEAD_PHASES` no-op phases
     /// first. A tap starts at the first phase a pixel in its region needs.
     /// Empty when no phase drives any pixel of the region.
     ///
@@ -142,7 +143,7 @@ impl Update {
         let (rows, chunks) = (self.rows.clone(), self.chunks.clone());
         match self.drive {
             Drive::Tap => image::first_phase(table, shown, next, rows, chunks)..table.len(),
-            Drive::Fast | Drive::Aligned => image::driven_phases(table, shown, next, rows, chunks, FAST_LEAD_PHASES),
+            Drive::Fast | Drive::Aligned => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
             Drive::Full | Drive::Gc16 => 0..table.len(),
         }
     }

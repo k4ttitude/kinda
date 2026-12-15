@@ -418,11 +418,11 @@ fn driven_phases_skip_the_no_op_lead_in_and_tail() {
 }
 
 /// A page with every gray (`text_pages`, as anti-aliased text has): the
-/// trimmed GC16 starts at phase 0, `ALIGNED` where the faint grays' tails
-/// start (phase 12 for these pages' level 13 edges) less the lead phase.
-/// Black and white pages are the same in both.
+/// trimmed GC16 starts at phase 0, `ALIGNED` at its erase cut (phase 12,
+/// where the tail to these pages' level 13 edges starts too) less the lead
+/// phase. Black and white pages are the same in both.
 #[test]
-fn aligned_starts_a_gray_page_at_the_window() {
+fn aligned_starts_a_gray_page_at_its_cut() {
     let all = || (0..GATE_ROWS, 0..CHUNKS);
     let (old, new) = text_pages();
     let ((rows, chunks), (rows2, chunks2)) = (all(), all());
@@ -443,8 +443,8 @@ fn tap_start(table: &[waveform::Phase], old: &Gray, new: &Gray) -> usize {
 }
 
 /// A row of glyph edges on paper: one 1 px column of each UI luma, 0 to 15,
-/// at `x`, or with every luma `k` swapped for `15 - k` (the row selected or
-/// pressed: paper becomes black, black text paper, edges flip).
+/// at `x`, or with every luma `k` swapped for `15 - k` (the chosen option of
+/// a button group: paper becomes black, black text paper, edges flip).
 fn edge_row(x: i32, inverted: bool) -> Gray {
     let mut image = Gray::new();
     for k in 0..16u8 {
@@ -477,11 +477,12 @@ fn taps_on_gray_text_start_late_with_the_tap_table() {
     assert_eq!(both(&row, &inverted), (1, TAP_INVERT_FIRST_PHASE));
     assert_eq!(both(&inverted, &row), (1, TAP_INVERT_FIRST_PHASE));
     // A label that changes: its old edges go to white, the faintest (luma
-    // 14, level 13) from phase 8 in the trimmed GC16 and 16 in `ALIGNED`;
-    // the new edges come from white, which has no erase: 12 in both.
+    // 14, level 13) from phase 8 in the trimmed GC16 and 12 in `ALIGNED`,
+    // where its erase is cut; the new edges come from white, which has no
+    // erase: 12 in both.
     let mut faint = Gray::new();
     faint.fill_solid(&Rectangle::new(Point::new(100, 100), Size::new(1, 30)), Gray4::new(14)).unwrap();
-    assert_eq!(both(&faint, &white), (8, 16));
+    assert_eq!(both(&faint, &white), (8, 12));
     assert_eq!(both(&white, &faint), (12, 12));
     assert_eq!(both(&edge_row(100, false), &edge_row(120, false)), (8, 12));
     // The firmware's tap table.

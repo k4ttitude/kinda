@@ -142,12 +142,12 @@ pub static GC16_FAST: [Phase; 36] = [
     [[0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00]],
 ];
 
-/// `GC16_FAST` with every transition moved inside the window where black
-/// and white change: no erase drive before `ALIGNED_FIRST_PHASE`. With
-/// anti-aliasing on, `GC16_FAST` drives gray edges from phase 1: old edges
-/// darken before they clear (bolder old text), old black lightens towards a
-/// new edge, and new edges darken from phase 11, before the black and white
-/// crossfade starts at phase 16.
+/// `GC16_FAST` with the start of every erase cut: no erase drive before
+/// `ALIGNED_ERASE_FROM` (phase 12). With anti-aliasing on, `GC16_FAST`
+/// drives gray edges from phase 1: old edges darken before they clear
+/// (bolder old text), old black lightens towards a new edge, and new edges
+/// darken from phase 11, before the black and white crossfade starts at
+/// phase 16.
 ///
 /// A transition's erase is its first run of drive (darken or lighten, with
 /// no-op phases inside a run ignored) when another run follows and it
@@ -155,57 +155,65 @@ pub static GC16_FAST: [Phase; 36] = [
 /// back to black for a gray, a gray darkens before it lightens to white.
 /// White starts at a rail and goes straight to black, so it has no erase.
 /// The rest, the run to a rail and the gray tail that sets the final level,
-/// is the tail. Phases of the erase before `ALIGNED_FIRST_PHASE` become
+/// is the tail. Phases of the erase before `ALIGNED_ERASE_FROM` become
 /// no-ops; everything from there on, and the whole tail, stays as in
 /// `GC16_FAST`, so every transition ends on the same phase. Unchanged
-/// pixels (the reinforcement of black and white) stay as they are. 224 of
+/// pixels (the reinforcement of black and white) stay as they are. 214 of
 /// the 240 changed transitions lose 1 to 11 phases.
 ///
-/// Transitions to the light grays (levels 8 to 14) have tails that start
-/// before the window, at phase 11 to 15. The UI draws levels 0 to 10, 13
-/// and 15 (`image::LEVEL`), so a page's first driven phase is 12 and the
-/// scan starts at 11 with the lead phase: 24 phases a turn on Dune pages,
-/// against 35 for `GC16_FAST`.
+/// The cut is at 12 because a later one buys no time on anti-aliased
+/// text. The UI draws levels 0 to 10, 13 and 15 (`image::LEVEL`), and the
+/// tail to level 13, the faintest edge, starts at phase 12 from black or
+/// white. So a page with gray edges has its first driven phase at 12
+/// wherever the cut is from there on, and the scan starts at 11 with the
+/// lead phase: 24 phases a turn on book pages, against 35 for `GC16_FAST`.
+/// A cut at 16, where black to white starts, would drop 4 more erase
+/// phases and shorten only an update whose grays all go to black, white or
+/// a gray below 13 (anti-aliased text giving way to black and white): 20
+/// phases there against 24 here. Black and white alone start at 16, or 21
+/// for white to black only, as in `GC16_FAST`.
 ///
-/// On the panel (2026-12-12): a 50-page soak, 53 turns with 13 full
-/// refreshes between them, kept text crisp with no gray specks on black
-/// letters, at 504 to 571 ms a turn (median 539) against `GC16_FAST`'s 661
-/// to 739 ms on the same pages. It is the only reader page turn. But this
-/// same table earlier left tiny specks inside black strokes after a few
-/// turns (2026-12-12, 02:08 to 03:00 UTC), which a full GC16 cleared. That
-/// is unexplained: a build-up of charge from earlier turns wasn't confirmed
-/// (Sweep turns, then Aligned, left none). If specks come back, a full
-/// refresh is the remedy.
+/// On the panel (2026-12-15, flashed as a test setting): page turns and
+/// screen changes took about 397 ms, the same as with a cut at 16. It has
+/// had no long soak. Like `GC16_FAST` and a cut at 16 it left faint gray
+/// specks inside black strokes that built up over the turns between two
+/// full refreshes; their cause is unknown, and a full GC16 clears them. A
+/// screen of covers also keeps a faint ghost of the screen before it, with
+/// this table and with `GC16_FAST`, until the next full GC16.
 ///
 /// Cutting the erase also worsens DC balance. Counted in darken minus
-/// lighten frames, white to level 13 and back nets -13 against -5 in
-/// `GC16_FAST` (0 in full GC16), and black to 8 and back +15 against -2.
+/// lighten frames, white to level 13 and back nets -9 against -5 in
+/// `GC16_FAST` (0 in full GC16), and black to 8 and back +7 against -2.
 /// Anti-aliased edges make these round trips on every turn and new screen,
 /// and so do the grays of covers on a new screen, and a full GC16
 /// doesn't undo charge already applied, so long use may leave ghosting a
 /// refresh can't clear.
-pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned();
+pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned(ALIGNED_ERASE_FROM);
 
 /// The table taps and overlays drive their region with (`Refresh::Partial`
-/// in the UI). `ALIGNED`, because UI text has anti-aliased edges: an
-/// inverted text row (a selected row, a pressed button) starts at phase 12
+/// in the UI). `ALIGNED`, because UI text has anti-aliased edges: the
+/// chosen option of a button group (white text on black) starts at phase 12
 /// in it against 1 in `GC16_FAST`, and a changed label at 12 against 8, so
 /// a tap scans 24 phases instead of 35 or 28. Black and white alone start at
-/// 16 in both. Old gray edges also clear without first darkening.
+/// 16 in both. Old gray edges darken for 4 phases before they clear,
+/// against 8.
 pub static TAP: &[Phase] = &ALIGNED;
 
-/// The first phase `ALIGNED` lets an erase drive: the first phase that
-/// moves black or white in `GC16_FAST` (black to white starts at 16).
-const ALIGNED_FIRST_PHASE: usize = 16;
+/// The first phase `ALIGNED` lets an erase drive: the phase its scan starts
+/// on anyway for anti-aliased text, where the tail to the faintest edge
+/// (level 13) begins. See `ALIGNED` for what a later cut would change.
+const ALIGNED_ERASE_FROM: usize = 12;
 
-const fn aligned() -> [Phase; GC16_FAST.len()] {
+/// `GC16_FAST` with every erase phase before `erase_from` made a no-op (see
+/// `ALIGNED`). 0 gives `GC16_FAST` itself.
+const fn aligned(erase_from: usize) -> [Phase; GC16_FAST.len()] {
     let mut table = GC16_FAST;
     let mut from = 0;
     while from < 16 {
         let mut to = 0;
         while to < 16 {
             let tail = gc16_fast_tail(from, to);
-            let keep = if tail < ALIGNED_FIRST_PHASE { tail } else { ALIGNED_FIRST_PHASE };
+            let keep = if tail < erase_from { tail } else { erase_from };
             let mut p = 0;
             while from != to && p < keep {
                 table[p][to][from / 4] &= !(0b11 << (6 - 2 * (from % 4)));
@@ -276,16 +284,17 @@ mod tests {
         table.iter().flatten().flatten().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
     }
 
-    /// `ALIGNED` is the table of round 4 (`773079e`), which the device soak
-    /// passed as the runtime `aligned_into(16, All)` (`3c8044a`, the same
-    /// bytes): its hash, taken from that build.
+    /// Pins `ALIGNED`'s bytes: `GC16_FAST` with the erase cut before phase
+    /// 12. A change to the cut rule or to `GC16_FAST` fails here, so it
+    /// can't reach the panel unnoticed.
     #[test]
-    fn aligned_is_the_soaked_table() {
-        assert_eq!(fnv(&ALIGNED), 0x39b3_b474_ab3c_e720);
+    fn aligned_is_the_pinned_table() {
+        assert_eq!(fnv(&ALIGNED), 0x20f1_663e_39e7_74bc);
+        assert_eq!(aligned(0), GC16_FAST, "no cut is the trimmed GC16");
     }
 
     #[test]
-    fn aligned_cuts_only_the_erase_before_the_window() {
+    fn aligned_cuts_only_the_erase_before_its_first_phase() {
         let mut changed = 0;
         for from in 0..16 {
             for to in 0..16 {
@@ -295,7 +304,7 @@ mod tests {
                     assert_eq!(aligned, fast, "{from} stays");
                     continue;
                 }
-                let keep = ALIGNED_FIRST_PHASE.min(gc16_fast_tail(from, to));
+                let keep = ALIGNED_ERASE_FROM.min(gc16_fast_tail(from, to));
                 for (p, (&a, &f)) in aligned.iter().zip(&fast).enumerate() {
                     // Before the cut nothing; from it on, and the whole
                     // tail, as in `GC16_FAST`.
@@ -306,27 +315,30 @@ mod tests {
                 assert!(last(&aligned).is_some(), "{from} to {to} still driven");
             }
         }
-        assert_eq!(changed, 224);
+        assert_eq!(changed, 214);
     }
 
     #[test]
-    fn aligned_starts_at_the_window_or_a_light_tail() {
-        // Black, white and levels 1 to 7: nothing before phase 16.
-        for to in (0..8).chain([15]) {
+    fn aligned_starts_at_the_cut_or_a_light_tail() {
+        // Black, white and levels 1 to 12: nothing before the cut.
+        for to in (0..13).chain([15]) {
             for from in (0..16).filter(|&f| f != to) {
-                assert!(first_drive(&ALIGNED, from, to) >= Some(ALIGNED_FIRST_PHASE), "{from} to {to}");
+                assert!(first_drive(&ALIGNED, from, to) >= Some(ALIGNED_ERASE_FROM), "{from} to {to}");
             }
         }
-        // Light grays' tails start earlier; level 13 (faint edges) at 11,
-        // from 14, and at 12 from black or white.
+        // The two lightest grays' tails start a phase earlier: level 13
+        // from 14, level 14 from every gray. From black or white, level 13
+        // (faint edges) starts at 12.
         let start = |to: usize| (0..16).filter(|&f| f != to).filter_map(|f| first_drive(&ALIGNED, f, to)).min();
-        let starts: Vec<Option<usize>> = (8..15).map(start).collect();
-        assert_eq!(starts, [Some(15), Some(15), Some(14), Some(12), Some(13), Some(11), Some(11)]);
+        assert_eq!((start(13), start(14)), (Some(11), Some(11)));
         assert_eq!((first_drive(&ALIGNED, 0, 13), first_drive(&ALIGNED, 15, 13)), (Some(12), Some(12)));
-        // Old gray edges no longer darken before they clear: 13 to white
-        // was 8 darken phases from phase 8.
+        assert_eq!((0..14).filter_map(|from| first_drive(&ALIGNED, from, 13)).min(), Some(12));
+        // Black and white alone wait for the crossfade.
+        assert_eq!((first_drive(&ALIGNED, 0, 15), first_drive(&ALIGNED, 15, 0)), (Some(16), Some(21)));
+        // Old gray edges darken less before they clear: 13 to white was 8
+        // darken phases from phase 8, and keeps the 4 from the cut on.
         assert_eq!(count(&codes(&GC16_FAST, 13, 15), DARK), 8);
-        assert_eq!(count(&codes(&ALIGNED, 13, 15), DARK), 0);
+        assert_eq!(count(&codes(&ALIGNED, 13, 15), DARK), 4);
         // White has no erase, and black to white has one run: untouched.
         for to in 0..15 {
             assert_eq!(codes(&ALIGNED, 15, to), codes(&GC16_FAST, 15, to), "white to {to}");
@@ -334,4 +346,22 @@ mod tests {
         assert_eq!(codes(&ALIGNED, 0, 15), codes(&GC16_FAST, 0, 15));
     }
 
+    /// The first phase `table` drives any change between two of `levels`.
+    fn first_among(table: &[Phase], levels: &[usize]) -> Option<usize> {
+        levels.iter().flat_map(|&f| levels.iter().filter(move |&&t| t != f).map(move |&t| (f, t))).filter_map(|(f, t)| first_drive(table, f, t)).min()
+    }
+
+    #[test]
+    fn a_later_cut_would_not_start_anti_aliased_text_later() {
+        // The levels the UI draws, and the same without the faintest edge.
+        let ui: Vec<usize> = crate::image::LEVEL.iter().map(|&l| usize::from(l)).collect();
+        let no_faint_edge: Vec<usize> = ui.iter().copied().filter(|&l| l != 13).collect();
+        let at_16 = aligned(16);
+        assert_eq!((first_among(&ALIGNED, &ui), first_among(&at_16, &ui)), (Some(12), Some(12)));
+        // What a cut at 16 would shorten, and by how much; black and white
+        // alone start the same.
+        assert_eq!((first_among(&ALIGNED, &no_faint_edge), first_among(&at_16, &no_faint_edge)), (Some(12), Some(14)));
+        assert_eq!((first_among(&ALIGNED, &[13, 0, 15]), first_among(&at_16, &[13, 0, 15])), (Some(12), Some(12)));
+        assert_eq!((first_among(&ALIGNED, &[0, 15]), first_among(&at_16, &[0, 15])), (Some(16), Some(16)));
+    }
 }
