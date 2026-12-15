@@ -454,7 +454,7 @@ pub struct Ui<S: Storage> {
     overlay: Option<Overlay>,
     /// Frontlight, power and display settings, `/.kinda/device.json`.
     device: Device,
-    /// Which groups of `device` changed since it was saved.
+    /// Which settings of `device` changed since it was saved.
     device_unsaved: DeviceChanges,
     /// `device` came from the card (or the card has none), so saving it
     /// can't overwrite settings a failed read missed.
@@ -487,18 +487,71 @@ pub struct Ui<S: Storage> {
     prerendered: Option<prerender::PageKey>,
 }
 
-/// Which groups of the device settings changed since the last save, so a
-/// late first read of `device.json` keeps those and takes the rest.
-#[derive(Clone, Copy, Debug)]
+/// Which device settings changed since the last save, so a late first read
+/// of `device.json` keeps those and takes the rest from the card. The light
+/// and power are tracked field by field: one tap sets one field, and the
+/// others still hold defaults that must not replace what the card has.
+/// The display has one field, and the controls are picked as a whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DeviceChanges {
-    light: bool,
-    power: bool,
+    light_on: bool,
+    brightness: bool,
+    warmth: bool,
+    sleep_after_min: bool,
+    lock: bool,
+    cover: bool,
     display: bool,
     controls: bool,
 }
 
 impl DeviceChanges {
-    const NONE: Self = Self { light: false, power: false, display: false, controls: false };
+    const NONE: Self = Self {
+        light_on: false,
+        brightness: false,
+        warmth: false,
+        sleep_after_min: false,
+        lock: false,
+        cover: false,
+        display: false,
+        controls: false,
+    };
+
+    /// Marks the light's fields that differ between `old` and `new`.
+    fn note_light(&mut self, old: Light, new: Light) {
+        // Every field by name, so a new one fails the build here.
+        let Light { on, brightness, warmth } = new;
+        self.light_on |= on != old.on;
+        self.brightness |= brightness != old.brightness;
+        self.warmth |= warmth != old.warmth;
+    }
+
+    /// Marks the power fields that differ between `old` and `new`.
+    fn note_power(&mut self, old: Power, new: Power) {
+        let Power { sleep_after_min, lock, cover } = new;
+        self.sleep_after_min |= sleep_after_min != old.sleep_after_min;
+        self.lock |= lock != old.lock;
+        self.cover |= cover != old.cover;
+    }
+
+    /// The settings to save after a late read: `card`'s, with each one
+    /// changed since taken from `ours`.
+    fn merged(self, ours: &Device, mut card: Device) -> Device {
+        /// `ours` over `card` if it changed.
+        fn keep<T: Copy>(changed: bool, ours: T, card: &mut T) {
+            if changed {
+                *card = ours;
+            }
+        }
+        keep(self.light_on, ours.light.on, &mut card.light.on);
+        keep(self.brightness, ours.light.brightness, &mut card.light.brightness);
+        keep(self.warmth, ours.light.warmth, &mut card.light.warmth);
+        keep(self.sleep_after_min, ours.power.sleep_after_min, &mut card.power.sleep_after_min);
+        keep(self.lock, ours.power.lock, &mut card.power.lock);
+        keep(self.cover, ours.power.cover, &mut card.power.cover);
+        keep(self.display, ours.display, &mut card.display);
+        keep(self.controls, ours.controls, &mut card.controls);
+        card
+    }
 }
 
 
@@ -917,8 +970,8 @@ impl<S: Storage> Ui<S> {
     /// Saves new power settings at once: they're picked, not stepped.
     fn set_power(&mut self, power: Power) {
         if power != self.device.power {
+            self.device_unsaved.note_power(self.device.power, power);
             self.device.power = power;
-            self.device_unsaved.power = true;
             self.save_device();
             self.mark(Refresh::Partial);
         }
@@ -937,8 +990,8 @@ impl<S: Storage> Ui<S> {
     fn set_light(&mut self, light: Light) {
         let light = light.clamped();
         if light != self.device.light {
+            self.device_unsaved.note_light(self.device.light, light);
             self.device.light = light;
-            self.device_unsaved.light = true;
             if self.overlay == Some(Overlay::Frontlight) {
                 self.mark_overlay();
             } else {
@@ -951,30 +1004,14 @@ impl<S: Storage> Ui<S> {
     /// read at start and still can't: then the file on the card is kept.
     fn save_device(&mut self) {
         let changed = self.device_unsaved;
-        if !changed.light && !changed.power && !changed.display && !changed.controls {
+        if changed == DeviceChanges::NONE {
             return;
         }
         if !self.device_loaded {
-            match Device::load(&mut self.storage) {
-                Ok(mut loaded) => {
-                    // Keep what the card holds, but for what was set since.
-                    if changed.light {
-                        loaded.light = self.device.light;
-                    }
-                    if changed.power {
-                        loaded.power = self.device.power;
-                    }
-                    if changed.display {
-                        loaded.display = self.device.display;
-                    }
-                    if changed.controls {
-                        loaded.controls = self.device.controls;
-                    }
-                    self.device = loaded;
-                    self.device_loaded = true;
-                }
-                Err(_) => return,
-            }
+            // Keep what the card holds, but for what was set since.
+            let Ok(card) = Device::load(&mut self.storage) else { return };
+            self.device = changed.merged(&self.device, card);
+            self.device_loaded = true;
         }
         // A failed write tries again at the next change.
         if self.device.save(&mut self.storage).is_ok() {
@@ -3408,6 +3445,40 @@ pub(super) mod tests {
         assert_eq!((saved.light.on, saved.power.sleep_after_min, saved.power.cover), (card.light.on, 30, Fit::Fit));
         assert_eq!(saved.display.refresh_every, 15);
         assert_eq!(saved.controls, picked);
+    }
+
+    #[test]
+    fn a_late_settings_read_keeps_the_fields_not_touched_since() {
+        // device.json can't be read at start, so the settings are defaults.
+        let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
+        // One power field and one light field are set while it can't be read.
+        ui.act(Action::SetLock(LockSource::Art));
+        ui.act(Action::LightToggle);
+        assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
+        // The card's file differs from the defaults in every power and light field.
+        let card = Device {
+            power: Power { sleep_after_min: 30, lock: LockSource::Image, cover: Fit::Fit },
+            light: Light { on: false, brightness: 75, warmth: 60 },
+            ..Device::default()
+        };
+        assert!(card.power.sleep_after_min != Power::default().sleep_after_min && card.power.cover != Power::default().cover);
+        assert!(card.light.brightness != Light::default().brightness && card.light.warmth != Light::default().warmth);
+        ui.storage.1.clear();
+        card.save(&mut ui.storage).unwrap();
+        // The next save reads it: only the two fields set since replace the card's.
+        ui.save_device();
+        let saved = Device::load(&mut ui.storage).unwrap();
+        assert_eq!(saved.power, Power { lock: LockSource::Art, ..card.power });
+        assert_eq!(saved.light, Light { on: true, ..card.light });
+        assert_eq!(ui.device, saved, "the UI shows what the card now holds");
+        // A field set back to its old value since still counts as set.
+        let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
+        ui.act(Action::SetLock(LockSource::Art));
+        ui.act(Action::SetLock(LockSource::Book));
+        ui.storage.1.clear();
+        card.save(&mut ui.storage).unwrap();
+        ui.save_device();
+        assert_eq!(Device::load(&mut ui.storage).unwrap().power, Power { lock: LockSource::Book, ..card.power });
     }
 
     fn set_controls(ui: &mut Ui, controls: Controls) {
