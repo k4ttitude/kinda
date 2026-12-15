@@ -144,6 +144,26 @@ pub enum Slot {
 }
 
 impl Slot {
+    /// Every slot: with the layout, all a `Controls` holds.
+    pub const ALL: [Slot; 16] = [
+        Slot::Tap(Side::Left),
+        Slot::Tap(Side::Right),
+        Slot::Hold(Area::Left),
+        Slot::Hold(Area::Middle),
+        Slot::Hold(Area::Right),
+        Slot::Press(Button::Prev),
+        Slot::Press(Button::Next),
+        Slot::Press(Button::VolumeUp),
+        Slot::Press(Button::VolumeDown),
+        Slot::Press(Button::Boot),
+        Slot::ButtonHold(Button::Prev),
+        Slot::ButtonHold(Button::Next),
+        Slot::ButtonHold(Button::VolumeUp),
+        Slot::ButtonHold(Button::VolumeDown),
+        Slot::ButtonHold(Button::Boot),
+        Slot::HomeHold,
+    ];
+
     /// The commands this slot offers: touch areas navigation only.
     #[must_use]
     pub const fn choices(self) -> &'static [Command] {
@@ -348,6 +368,26 @@ mod tests {
 
     use super::*;
     use crate::SCREEN_SIZE;
+
+    #[test]
+    fn all_slots_cover_every_command_of_the_controls() {
+        // Each slot once.
+        for (i, a) in Slot::ALL.iter().enumerate() {
+            assert!(Slot::ALL.iter().skip(i + 1).all(|b| a != b), "{a:?} twice");
+        }
+        // Changing every slot changes every field but the layout, so a
+        // field added to `Controls` without a slot fails here.
+        let changed = Slot::ALL.iter().fold(Controls::default(), |c, &slot| {
+            let default = c.get(slot);
+            c.with(slot, *slot.choices().iter().find(|&&choice| choice != default).expect("two choices"))
+        });
+        let (before, after) = (serde_json::to_value(Controls::default()).unwrap(), serde_json::to_value(changed).unwrap());
+        let (before, after) = (before.as_object().unwrap(), after.as_object().unwrap());
+        assert_eq!(before.len(), Slot::ALL.len() + 1);
+        for (key, value) in before {
+            assert_eq!(after.get(key) == Some(value), key == "layout", "{key}");
+        }
+    }
 
     #[test]
     fn the_defaults_are_what_the_inputs_did_before() {

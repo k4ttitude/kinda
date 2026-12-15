@@ -170,7 +170,7 @@ pub static GC16_FAST: [Phase; 36] = [
 /// A cut at 16, where black to white starts, would drop 4 more erase
 /// phases and shorten only an update whose grays all go to black, white or
 /// a gray below 13 (anti-aliased text giving way to black and white): 20
-/// phases there against 24 here. Black and white alone start at 16, or 21
+/// to 22 phases there, by the lightest gray it draws, against 24 here. Black and white alone start at 16, or 21
 /// for white to black only, as in `GC16_FAST`.
 ///
 /// On the panel (2026-12-15, flashed as a test setting): page turns and

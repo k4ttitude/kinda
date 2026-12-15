@@ -31,9 +31,9 @@ pub enum Drive {
     /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
     /// from the first phase a pixel there needs: taps and overlays. Phases
     /// 16 to 35 for a change from black to white, 21 to 35 for white to
-    /// black only, 12 to 35 once a gray pixel changes, as when anti-aliased
-    /// text inverts, appears or goes (the trimmed GC16 needed phase 1 or 8
-    /// there).
+    /// black only, 12 to 35 once a gray edge pixel changes (the earliest:
+    /// from a gray, or to level 13), as when anti-aliased text inverts,
+    /// appears or goes (the trimmed GC16 needed phase 1 or 8 there).
     Tap,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
     /// needs to the last: a new screen or a reader page turn.

@@ -297,8 +297,8 @@ pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize
 ///
 /// For `ALIGNED` (36 phases), a page of black and white drives phases 16
 /// to 34, the last two only to reinforce pixels that stay black or white.
-/// A change to or from a gray starts at phase 12, so an anti-aliased page
-/// drives phases 12 to 34. The trimmed GC16 drives a pixel going to a light
+/// A change from a gray, or to the level 13 of faint edges, starts at
+/// phase 12, so an anti-aliased page drives phases 12 to 34. The trimmed GC16 drives a pixel going to a light
 /// gray from phase 1.
 ///
 /// The scan stops once the range can't grow: once the start, less `lead`,

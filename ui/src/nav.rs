@@ -491,8 +491,9 @@ pub struct Ui<S: Storage> {
 /// of `device.json` keeps those and takes the rest from the card. The light
 /// and power are tracked field by field: one tap sets one field, and the
 /// others still hold defaults that must not replace what the card has.
-/// The display has one field, and the controls are picked as a whole.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The controls are tracked the same way, per slot. The display has one
+/// field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeviceChanges {
     light_on: bool,
     brightness: bool,
@@ -501,8 +502,12 @@ struct DeviceChanges {
     lock: bool,
     cover: bool,
     display: bool,
-    controls: bool,
+    layout: bool,
+    /// Bit `i` for `Slot::ALL[i]`.
+    slots: u16,
 }
+
+const _: () = assert!(Slot::ALL.len() <= u16::BITS as usize, "one bit of `DeviceChanges::slots` per slot");
 
 impl DeviceChanges {
     const NONE: Self = Self {
@@ -513,7 +518,8 @@ impl DeviceChanges {
         lock: false,
         cover: false,
         display: false,
-        controls: false,
+        layout: false,
+        slots: 0,
     };
 
     /// Marks the light's fields that differ between `old` and `new`.
@@ -533,6 +539,16 @@ impl DeviceChanges {
         self.cover |= cover != old.cover;
     }
 
+    /// Marks the layout and the slots that differ between `old` and `new`.
+    fn note_controls(&mut self, old: Controls, new: Controls) {
+        self.layout |= new.layout != old.layout;
+        for (i, &slot) in Slot::ALL.iter().enumerate() {
+            if new.get(slot) != old.get(slot) {
+                self.slots |= 1 << i;
+            }
+        }
+    }
+
     /// The settings to save after a late read: `card`'s, with each one
     /// changed since taken from `ours`.
     fn merged(self, ours: &Device, mut card: Device) -> Device {
@@ -542,14 +558,21 @@ impl DeviceChanges {
                 *card = ours;
             }
         }
-        keep(self.light_on, ours.light.on, &mut card.light.on);
-        keep(self.brightness, ours.light.brightness, &mut card.light.brightness);
-        keep(self.warmth, ours.light.warmth, &mut card.light.warmth);
-        keep(self.sleep_after_min, ours.power.sleep_after_min, &mut card.power.sleep_after_min);
-        keep(self.lock, ours.power.lock, &mut card.power.lock);
-        keep(self.cover, ours.power.cover, &mut card.power.cover);
-        keep(self.display, ours.display, &mut card.display);
-        keep(self.controls, ours.controls, &mut card.controls);
+        // Every flag by name, so a new one fails the build until it is applied.
+        let Self { light_on, brightness, warmth, sleep_after_min, lock, cover, display, layout, slots } = self;
+        keep(light_on, ours.light.on, &mut card.light.on);
+        keep(brightness, ours.light.brightness, &mut card.light.brightness);
+        keep(warmth, ours.light.warmth, &mut card.light.warmth);
+        keep(sleep_after_min, ours.power.sleep_after_min, &mut card.power.sleep_after_min);
+        keep(lock, ours.power.lock, &mut card.power.lock);
+        keep(cover, ours.power.cover, &mut card.power.cover);
+        keep(display, ours.display, &mut card.display);
+        keep(layout, ours.controls.layout, &mut card.controls.layout);
+        for (i, &slot) in Slot::ALL.iter().enumerate() {
+            if slots & (1 << i) != 0 {
+                card.controls = card.controls.with(slot, ours.controls.get(slot));
+            }
+        }
         card
     }
 }
@@ -1275,8 +1298,8 @@ impl<S: Storage> Ui<S> {
             }
             Action::SetControls(controls) => {
                 if controls != self.device.controls {
+                    self.device_unsaved.note_controls(self.device.controls, controls);
                     self.device.controls = controls;
-                    self.device_unsaved.controls = true;
                     self.save_device();
                 }
                 self.act(Action::Back);
@@ -3479,6 +3502,37 @@ pub(super) mod tests {
         card.save(&mut ui.storage).unwrap();
         ui.save_device();
         assert_eq!(Device::load(&mut ui.storage).unwrap().power, Power { lock: LockSource::Book, ..card.power });
+    }
+
+    #[test]
+    fn a_late_settings_read_keeps_the_controls_not_touched_since() {
+        let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
+        // One button is bound while the file can't be read.
+        let bound = Slot::Press(Button::VolumeUp);
+        ui.act(Action::SetControls(Controls::default().with(bound, Command::Nothing)));
+        // The card has two areas and every slot on something other than its default.
+        let other = |slot: Slot| {
+            let default = Controls::default().get(slot);
+            *slot.choices().iter().find(|&&c| c != default).expect("every slot has two choices")
+        };
+        let mut card = Device::default();
+        card.controls.layout = Layout::Two;
+        card.controls = Slot::ALL.iter().fold(card.controls, |c, &slot| c.with(slot, other(slot)));
+        ui.storage.1.clear();
+        card.save(&mut ui.storage).unwrap();
+        ui.save_device();
+        // Only the slot bound since replaces the card's.
+        let saved = Device::load(&mut ui.storage).unwrap().controls;
+        assert_eq!(saved, card.controls.with(bound, Command::Nothing));
+        assert_eq!(saved.layout, Layout::Two);
+        // A layout picked since wins, and leaves the card's slots alone.
+        let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
+        ui.act(Action::SetControls(Controls { layout: Layout::Two, ..Controls::default() }));
+        ui.act(Action::SetControls(Controls::default()));
+        ui.storage.1.clear();
+        card.save(&mut ui.storage).unwrap();
+        ui.save_device();
+        assert_eq!(Device::load(&mut ui.storage).unwrap().controls, Controls { layout: Layout::Three, ..card.controls });
     }
 
     fn set_controls(ui: &mut Ui, controls: Controls) {

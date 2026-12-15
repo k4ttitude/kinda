@@ -345,8 +345,6 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("statusbar-2", Some(Event::Key(Key::Next))),
         ("stub-option", Some(tap(300, 2 + 48 + 96 + 274 + 48))),
         ("home-from-stub", Some(Event::Key(Key::Home))),
-        ("stub-stats", Some(tap(300, 600))),
-        ("home-for-library", Some(Event::Key(Key::Home))),
         // Home's "Library" header. It sits here until a book has been opened;
         // after that Continue reading and the heatmap push it down to y 820.
         ("library-indexing", Some(tap(300, HOME_LIBRARY_NO_BOOK_Y))),
@@ -358,6 +356,9 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("reader-next-2", Some(tap(600, 600))),
         ("reader-prev", Some(tap(60, 600))),
         ("home-after-reading", Some(Event::Key(Key::Home))),
+        // The heatmap, which home shows once a book is current.
+        ("stub-stats", Some(tap(300, 600))),
+        ("home-from-stats", Some(Event::Key(Key::Home))),
         ("library-again", Some(tap(300, 820))),
         ("reader-eighth-book", Some(tap(300, 2 + 48 + 96 + 96 + 7 * 108 + 54))),
         ("reader-eighth-next", Some(Event::Key(Key::Next))),
@@ -680,7 +681,34 @@ fn set_key(inputs: &mut Inputs, keycode: Keycode, pressed: bool) {
 
 #[cfg(test)]
 mod tests {
+    use kinda_ui::nav::Screen;
+
     use super::*;
+
+    /// A `Ui` on a card of its own holding only the fonts test book, never
+    /// opened: home has no current book.
+    fn ui_on_a_fresh_card(name: &str) -> Ui<DirStorage> {
+        let card = std::env::temp_dir().join(format!("kinda-sim-test-{name}-{}", std::process::id()));
+        if card.exists() {
+            std::fs::remove_dir_all(&card).unwrap();
+        }
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub")).unwrap();
+        Ui::new(DirStorage::new(card))
+    }
+
+    #[test]
+    fn the_walk_finds_the_library_on_a_home_without_a_current_book() {
+        let mut ui = ui_on_a_fresh_card("library");
+        assert_eq!(ui.screen(), Screen::Home);
+        ui.handle(Event::Tap(Point::new(300, HOME_LIBRARY_NO_BOOK_Y)));
+        assert_eq!(ui.screen(), Screen::Library { page: 0 });
+        // Where the header sits once a book is current is the library row
+        // here: a tap there opens no library.
+        let mut ui = ui_on_a_fresh_card("row");
+        ui.handle(Event::Tap(Point::new(300, 820)));
+        assert_ne!(ui.screen(), Screen::Library { page: 0 });
+    }
 
     #[test]
     fn half_scale_window_maps_to_full_screen_pixels() {
