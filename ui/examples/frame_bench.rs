@@ -12,15 +12,15 @@
 //! chunks a turn has. "device period" estimates the device's `of N us` for
 //! each turn from a fit of the 2026-12-12 device logs (`DEVICE_ROW_US`,
 //! `DEVICE_DRIVEN_US`): on one core, as before step 3 (the first frame plus
-//! `phase_period`'s old margin), and on two. "phase mean" is the cost of one rebuild, over every
-//! phase of the table (the device skips a rebuild when a phase repeats).
-//! Times are the fastest of 20 warm runs: good for comparing commits and
-//! pages, not as device times, where the first frame reads cold PSRAM.
-//! Last, the phases and table builds a turn takes through the trimmed GC16,
-//! through `ALIGNED`, which new screens use, and through `STRONG_BLACK` and
-//! `REDRIVE_BLACK`, the reader's page turns, then the net push black pixels hold after each turn. `--dump` writes each
-//! page's `Gray` bytes, so another commit's frame code can time the same
-//! pages.
+//! `phase_period`'s old margin), and on two. "phase mean" is the cost of one
+//! rebuild, over every phase of the table (the device skips a rebuild when a
+//! phase repeats). Times are the fastest of 20 warm runs: good for comparing
+//! commits and pages, not as device times, where the first frame reads cold
+//! PSRAM. Last, the phases and table builds a turn takes through the trimmed
+//! GC16, through `ALIGNED`, which new screens use, and through `STRONG_BLACK`
+//! and `REDRIVE_BLACK`, the reader's page turns, then the net push black
+//! pixels hold after each turn. `--dump` writes each page's `Gray` bytes, so
+//! another commit's frame code can time the same pages.
 
 use std::{error::Error, rc::Rc, time::Instant};
 
@@ -199,10 +199,10 @@ fn device_periods(active: &Active) -> (u32, u32) {
 
 /// For the trimmed GC16 (`GC16_FAST`, the lock screen), `ALIGNED` (new
 /// screens, and taps from their first phase), `STRONG_BLACK` and
-/// `REDRIVE_BLACK` (page turns), on every phase at once: the phases each turn drives
-/// (`driven_phases` with the firmware's lead phases) and the tables it
-/// builds (one per phase that differs from the one before), as means over
-/// the turns.
+/// `REDRIVE_BLACK` (page turns), on every phase at once: the phases each turn
+/// drives (`driven_phases` with the firmware's lead phases) and the tables it
+/// builds (one per phase that differs from the one before), as means over the
+/// turns.
 fn print_phase_counts(images: &[Gray]) {
     print_table_counts("gc16_fast", &waveform::GC16_FAST, images);
     print_table_counts("aligned", &waveform::ALIGNED, images);

@@ -79,8 +79,8 @@ impl Drive {
     }
 }
 
-/// The table a page turn drives with, the user's choice (Settings > Display
-/// > Page turns). New screens and taps always use `ALIGNED`.
+/// The table a page turn drives with, the user's choice ("Page turns" in the
+/// Display settings). New screens and taps always use `ALIGNED`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TurnTable {
     /// `waveform::STRONG_BLACK`: no flicker, but specks build up in black

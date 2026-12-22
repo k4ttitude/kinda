@@ -151,13 +151,13 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         })
     };
     assert!(du_final(15, 3) < 0 && du_final(0, 12) > 0);
-    // The trimmed GC16 and `ALIGNED` (the tap table) drive every change, so
-    // a tap's region always has a first phase.
+    // Every table that updates a changed region drives every change: the
+    // firmware takes an update with no phase as already shown.
     for from in 0..16 {
         for to in (0..16).filter(|&to| to != from) {
-            assert!(waveform::GC16_FAST.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
-            assert!(waveform::ALIGNED.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
-            assert!(waveform::TAP.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            for table in [&waveform::GC16[..], &waveform::GC16_FAST, &waveform::ALIGNED, waveform::TAP, &waveform::STRONG_BLACK, &waveform::REDRIVE_BLACK] {
+                assert!(table.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            }
         }
     }
     // No table uses the undefined code 11.

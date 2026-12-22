@@ -190,13 +190,13 @@ pub static GC16_FAST: [Phase; 36] = [
 /// screen of covers also keeps a faint ghost of the screen before it, with
 /// this table and with `GC16_FAST`, until the next full GC16.
 ///
-/// Cutting the erase also worsens DC balance. Counted in darken minus
-/// lighten frames, white to level 13 and back nets -9 against -5 in
-/// `GC16_FAST` (0 in full GC16), and black to 8 and back +7 against -2.
-/// Anti-aliased edges make these round trips on every new screen (page
-/// turns drive with `STRONG_BLACK` or `REDRIVE_BLACK`, see there), and so do the grays of covers on a new screen, and a full GC16
-/// doesn't undo charge already applied, so long use may leave ghosting a
-/// refresh can't clear.
+/// Cutting the erase also worsens DC balance. Counted in darken minus lighten
+/// frames, white to level 13 and back nets -9 against -5 in `GC16_FAST` (0 in
+/// full GC16), and black to 8 and back +7 against -2. Anti-aliased edges make
+/// these round trips on every new screen (page turns drive with
+/// `STRONG_BLACK` or `REDRIVE_BLACK`, see there), and so do the grays of
+/// covers on a new screen, and a full GC16 doesn't undo charge already
+/// applied, so long use may leave ghosting a refresh can't clear.
 pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned(ALIGNED_ERASE_FROM);
 
 /// `ALIGNED` with more darkening from white: the "Standard" page turn.
@@ -244,9 +244,9 @@ pub static STRONG_BLACK: [Phase; ALIGNED.len()] = strong_black();
 /// `STRONG_BLACK` that also redraws black pixels which were already black or
 /// come from a gray: the "Redrive black" page turn.
 ///
-/// Why: with `STRONG_BLACK` specks still build up on the panel. It drives two groups of black pixels
-/// for fewer frames than full GC16 does. The guess was that specks form
-/// there.
+/// Why: with `STRONG_BLACK` specks still build up on the panel. It drives two
+/// groups of black pixels for fewer frames than full GC16 does. The guess was
+/// that specks form there.
 ///
 /// What changes:
 /// - Black that stays black: 8 phases lighten it (17 to 24), then 10 darken
@@ -269,12 +269,12 @@ pub static STRONG_BLACK: [Phase; ALIGNED.len()] = strong_black();
 /// Cost: black that both pages share turns lighter for 8 phases before it
 /// darkens again, and the letters flicker.
 ///
-/// Risks: a gray's shorter erase may
-/// leave a ghost of the old edge. Lighten and darken frames may not cancel
-/// out on the glass, so black that stays black for many turns can drift. A
-/// pixel that goes from black to a gray and back gains more darkening than
-/// with `STRONG_BLACK`, because the way to the gray is still `ALIGNED`'s:
-/// +11 against +7 through level 13, where full GC16 gives -2.
+/// Risks: a gray's shorter erase may leave a ghost of the old edge. Lighten
+/// and darken frames may not cancel out on the glass, so black that stays
+/// black for many turns can drift. A pixel that goes from black to a gray and
+/// back gains more darkening than with `STRONG_BLACK`, because the way to the
+/// gray is still `ALIGNED`'s: +11 against +7 through level 13, where full
+/// GC16 gives -2.
 ///
 /// On the panel (2026-12-22): it looked better than `STRONG_BLACK`, with no
 /// specks seen building up, but the flicker was noticeable. Those were short

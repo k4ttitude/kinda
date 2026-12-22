@@ -506,8 +506,8 @@ impl Screen {
             log::error!("phases {phases:?} outside the {} of the waveform", all_phases.len());
             all_phases
         });
-        // A region that holds a change always has a phase (the trimmed GC16
-        // and `ALIGNED` drive every change); with none, there's nothing to show.
+        // A region that holds a change always has a phase (every table a
+        // `Drive` uses drives every change); with none, there's nothing to show.
         if waveform.is_empty() {
             self.shown.copy_rows(&self.next, rows);
             return true;
