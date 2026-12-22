@@ -72,12 +72,19 @@ impl<S: Storage> Ui<S> {
         if let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self {
             let book = reader.book().path.as_str();
             stats.record(Event::Closed { book, at: now }, storage);
-            // Marked before Kinda kept stats, or while they couldn't load.
-            if reader.finished() {
-                stats.set_finished(book, true, storage);
-            }
         }
+        self.note_finished();
         self.session = false;
+    }
+
+    /// Tells the tracker that the open book is marked finished: it may have
+    /// been before Kinda kept stats, or while they couldn't load.
+    pub(super) fn note_finished(&mut self) {
+        if let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
+            && reader.finished()
+        {
+            stats.set_finished(reader.book().path.as_str(), true, storage);
+        }
     }
 
     /// A page of the open book was turned at `at`.
@@ -405,6 +412,25 @@ mod tests {
         turn_pages(&mut ui, 1, 3);
         ui.handle(Input::Key(Key::Home));
         assert_eq!(tracker(&ui).finished(), 1);
+        // And when reading ends with the power key.
+        let mut ui = reading_at_nine();
+        if let Some(reader) = &mut ui.reader {
+            reader.set_finished(true);
+        }
+        ui.sleep();
+        assert_eq!(tracker(&ui).finished(), 1);
+    }
+
+    #[test]
+    fn opening_the_same_book_again_tries_the_stats_again() {
+        let card = MemStorage::with(&[("/b.txt", b"A few words."), ("/.kinda/stats/history.json", b"{")]);
+        let mut ui = super::super::Ui::new(Stuck { card, history_reads: 0, broken: true });
+        ui.open_book("/b.txt");
+        ui.handle(Input::Key(Key::Home));
+        assert!(ui.stats.is_none());
+        ui.storage.broken = false;
+        ui.open_book("/b.txt");
+        assert!(ui.stats.is_some());
     }
 
     #[test]

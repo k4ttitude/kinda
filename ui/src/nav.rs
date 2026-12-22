@@ -934,6 +934,9 @@ impl<S: Storage> Ui<S> {
         if let Some(stats) = &mut self.stats {
             stats.record(StatsEvent::Sleeping { at }, &mut self.storage);
         }
+        if self.session {
+            self.note_finished();
+        }
         self.session = false;
         self.flush();
         self.storage.close();
@@ -1732,11 +1735,11 @@ impl<S: Storage> Ui<S> {
 
     /// Opens the book at `path` where it was left, or says why it can't.
     fn open_book(&mut self, path: &str) {
+        self.retry_stats();
         let same = self.reader.as_ref().is_some_and(|r| r.book().path == path);
         if !same {
             // Another book: close the old one's session first.
             self.close_session();
-            self.retry_stats();
             self.flush();
             let engine = self.engine();
             match Reader::open(&mut self.storage, path, self.settings, engine) {

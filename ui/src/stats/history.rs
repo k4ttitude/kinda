@@ -230,7 +230,9 @@ impl History {
         }
     }
 
-    /// Numbers the sessions from 1 again, keeping the books in order.
+    /// Numbers the sessions from 1 again, keeping the books in order. An old
+    /// `session.json` could then count twice, if its number comes up before
+    /// the next session is written: accepted, for a file already damaged.
     pub fn renumber(&mut self) {
         self.books.sort_unstable_by_key(|b| b.last_session);
         self.last_session = 0;

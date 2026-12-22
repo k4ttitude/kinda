@@ -78,9 +78,11 @@ impl Tracker {
     /// over the real history.
     pub fn load(storage: &mut impl Storage) -> Result<Self, StorageError> {
         let mut history = History::load(storage)?;
-        // A session cut by a power loss is the one after the history's last.
-        // It stays in its file until the history that holds it is saved.
-        let cut = Session::load(storage)?.filter(|s| history.last_session.checked_add(1) == Some(s.id));
+        // A session cut by a power loss is the one after the history's last,
+        // or any one when the history is lost or damaged. It stays in its
+        // file until the history that holds it is saved.
+        let next = |s: &Session| if history.last_session == 0 { s.id > 0 } else { history.last_session.checked_add(1) == Some(s.id) };
+        let cut = Session::load(storage)?.filter(next);
         let mut unsaved = cut.is_some();
         if let Some(session) = cut {
             history.add(session);

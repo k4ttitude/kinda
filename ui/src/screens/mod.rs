@@ -373,5 +373,10 @@ mod tests {
             assert!(lines.len() <= EMPTY_LINES, "{stub:?}: {lines:?}");
             assert!(lines.iter().all(|l| p.width(l) <= EMPTY_WIDTH as i32), "{stub:?}: {lines:?}");
         }
+        // Why the stats can't show is an empty state too.
+        for body in [s::STATS_TOO_BIG, s::NO_CLOCK_STATS] {
+            let lines = p.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count();
+            assert!(lines <= EMPTY_LINES, "{body:?} takes {lines} lines");
+        }
     }
 }

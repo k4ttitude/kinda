@@ -301,6 +301,22 @@ fn a_book_marked_unread_has_no_time_left() {
 }
 
 #[test]
+fn a_cut_session_survives_a_lost_or_damaged_history() {
+    let session = br#"{"id":57,"book":"/a.epub","day":9000,"seconds":660,"pages":8}"#;
+    for history in [None, Some(&b"{\"last_ses"[..])] {
+        let mut s = MemStorage::with(&[(SESSION, session)]);
+        if let Some(data) = history {
+            s.files.insert(String::from(HISTORY), data.to_vec());
+        }
+        let mut t = tracker(&mut s);
+        assert_eq!(t.today(START), Day { minutes: 11, pages: 8 });
+        // Once saved, it's the history's: it doesn't count again.
+        t.set_goal(30, &mut s);
+        assert_eq!(tracker(&mut s).total_minutes(), 11);
+    }
+}
+
+#[test]
 fn session_numbers_that_ran_out_start_again() {
     let book = |path: &str, last: u32| format!(r#"{{"path":"{path}","minutes":10,"sessions":1,"pages":1,"timed_pages":1,"last_session":{last}}}"#);
     let history = format!(r#"{{"last_session":{0},"minutes":20,"books":[{1},{2}]}}"#, u32::MAX, book("/new.txt", u32::MAX), book("/old.txt", 7));
