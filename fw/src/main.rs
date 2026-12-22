@@ -53,7 +53,7 @@ use embassy_sync::{
     signal::Signal,
 };
 use kinda_ui::{
-    Event, Gestures, Inputs, Key, Refresh, Ui,
+    Event, Gestures, Inputs, Key, Refresh, Ui, device,
     input::KeySet,
     light::Light,
     power::Battery,
@@ -844,7 +844,11 @@ async fn ui_loop<S: Storage>(
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
-                Refresh::Turn => Change::Turn(TurnTable::Aligned),
+                Refresh::Turn => Change::Turn(match ui.display().turn_table {
+                    // Test only: the row in the Display settings.
+                    device::TurnTable::Aligned => TurnTable::Aligned,
+                    device::TurnTable::StrongBlack => TurnTable::StrongBlack,
+                }),
             };
             let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
             if let Some(update) = update {

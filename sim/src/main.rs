@@ -47,7 +47,7 @@ use sdl2::{
 };
 
 use framebuffer::Framebuffer;
-use kinda_panel::drive::{Drive, TurnTable, Update};
+use kinda_panel::drive::{Drive, Update};
 use panel::Panel;
 use storage::DirStorage;
 
@@ -176,7 +176,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     model.update_with(&framebuffer, &Update::whole(Drive::Fast))
                 })
             } else {
-                model.update(&framebuffer, refresh, TurnTable::Aligned, |since| ui.display().full_due(since))
+                model.update(&framebuffer, refresh, panel::turns(ui.display()), |since| ui.display().full_due(since))
             };
             println!("refresh: {refresh:?}{}", panel::suffix(modeled.as_ref()));
             if panel_time && let Some(m) = &modeled {
@@ -649,7 +649,7 @@ fn book_shots(dir: &Path, n: usize, card_name: &str, steps: &[(&str, &[Event])])
 
 /// Shows `fb` on the modeled panel, if the UI drew something.
 fn show(model: &mut Panel, fb: &Framebuffer, ui: &Ui<DirStorage>, refresh: Option<Refresh>) -> Option<panel::Modeled> {
-    model.update(fb, refresh?, TurnTable::Aligned, |since| ui.display().full_due(since))
+    model.update(fb, refresh?, panel::turns(ui.display()), |since| ui.display().full_due(since))
 }
 
 /// Sizes the window: at the panel's real size on a monitor of `ppi` pixels

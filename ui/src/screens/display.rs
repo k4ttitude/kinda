@@ -5,7 +5,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{foot_note, open, strip};
 use crate::{
-    device::{Display, REFRESH_EVERY},
+    device::{Display, REFRESH_EVERY, TurnTable},
     gfx::text::Buf,
     light::Light,
     nav::{Action, Screen},
@@ -34,9 +34,15 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
     } else {
         level.write_cut(format_args!("{}", s::OFF));
     }
+    let table = match display.turn_table {
+        TurnTable::Aligned => s::TURN_ALIGNED,
+        TurnTable::StrongBlack => s::TURN_STRONG_BLACK,
+    };
     frame.rows(&[
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
+        // Test only: a tap switches the page turn table.
+        Row::act(s::TURN_TABLE, Action::SetTurnTable(display.turn_table.other())).value(table),
     ]);
     foot_note(frame, s::REFRESH_NOTE);
 }

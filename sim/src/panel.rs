@@ -12,7 +12,7 @@ use kinda_panel::{
     drive::{self, Change, Drive, Drives, TurnTable, Update},
     image::Gray,
 };
-use kinda_ui::Refresh;
+use kinda_ui::{Refresh, device};
 
 use crate::framebuffer::Framebuffer;
 
@@ -87,6 +87,15 @@ impl Panel {
     }
 }
 
+/// The table page turns drive with, from the test row in the UI's Display
+/// settings, as the firmware maps it.
+pub const fn turns(display: device::Display) -> TurnTable {
+    match display.turn_table {
+        device::TurnTable::Aligned => TurnTable::Aligned,
+        device::TurnTable::StrongBlack => TurnTable::StrongBlack,
+    }
+}
+
 /// `, ` and the update for a log line, or nothing when there was none.
 pub fn suffix(modeled: Option<&Modeled>) -> String {
     modeled.map_or_else(String::new, |m| format!(", {m}"))
@@ -144,6 +153,13 @@ mod tests {
         let lock = Framebuffer::new(SCREEN_SIZE);
         let locked = panel.update_with(&lock, &Update::whole(Drive::Fast));
         assert_eq!((locked.drive, locked.phases.start), (Drive::Fast, 15));
+    }
+
+    #[test]
+    fn turns_follow_the_test_setting() {
+        let display = device::Display::default();
+        assert_eq!(turns(display), TurnTable::Aligned);
+        assert_eq!(turns(device::Display { turn_table: device::TurnTable::StrongBlack, ..display }), TurnTable::StrongBlack);
     }
 
     #[test]

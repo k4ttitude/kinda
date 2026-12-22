@@ -28,7 +28,7 @@ use crate::{
     device::Device,
     light::{self, Light},
     cover::{self, CoverError, Fit, Image},
-    device::{Display, LockSource, Power},
+    device::{Display, LockSource, Power, TurnTable},
     power::{self, Battery, Notice},
     ruled, statusbar,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
@@ -251,6 +251,8 @@ pub enum Action {
     SetSleepAfter(u16),
     /// A full refresh every this many screen changes, then back.
     SetRefreshEvery(u8),
+    /// Test only: the table page turns drive with.
+    SetTurnTable(TurnTable),
     /// Status bar settings: change the config. Adding or removing an item
     /// also goes back to its slot.
     EditBar(statusbar::Edit),
@@ -516,11 +518,10 @@ pub struct Ui<S: Storage> {
 }
 
 /// Which device settings changed since the last save, so a late first read
-/// of `device.json` keeps those and takes the rest from the card. The light
-/// and power are tracked field by field: one tap sets one field, and the
+/// of `device.json` keeps those and takes the rest from the card. The light,
+/// power and display are tracked field by field: one tap sets one field, and the
 /// others still hold defaults that must not replace what the card has.
-/// The controls are tracked the same way, per slot. The display has one
-/// field.
+/// The controls are tracked the same way, per slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeviceChanges {
     light_on: bool,
@@ -529,7 +530,8 @@ struct DeviceChanges {
     sleep_after_min: bool,
     lock: bool,
     cover: bool,
-    display: bool,
+    refresh_every: bool,
+    turn_table: bool,
     layout: bool,
     /// Bit `i` for `Slot::ALL[i]`.
     slots: u16,
@@ -545,7 +547,8 @@ impl DeviceChanges {
         sleep_after_min: false,
         lock: false,
         cover: false,
-        display: false,
+        refresh_every: false,
+        turn_table: false,
         layout: false,
         slots: 0,
     };
@@ -565,6 +568,13 @@ impl DeviceChanges {
         self.sleep_after_min |= sleep_after_min != old.sleep_after_min;
         self.lock |= lock != old.lock;
         self.cover |= cover != old.cover;
+    }
+
+    /// Marks the display fields that differ between `old` and `new`.
+    fn note_display(&mut self, old: Display, new: Display) {
+        let Display { refresh_every, turn_table } = new;
+        self.refresh_every |= refresh_every != old.refresh_every;
+        self.turn_table |= turn_table != old.turn_table;
     }
 
     /// Marks the layout and the slots that differ between `old` and `new`.
@@ -587,14 +597,15 @@ impl DeviceChanges {
             }
         }
         // Every flag by name, so a new one fails the build until it is applied.
-        let Self { light_on, brightness, warmth, sleep_after_min, lock, cover, display, layout, slots } = self;
+        let Self { light_on, brightness, warmth, sleep_after_min, lock, cover, refresh_every, turn_table, layout, slots } = self;
         keep(light_on, ours.light.on, &mut card.light.on);
         keep(brightness, ours.light.brightness, &mut card.light.brightness);
         keep(warmth, ours.light.warmth, &mut card.light.warmth);
         keep(sleep_after_min, ours.power.sleep_after_min, &mut card.power.sleep_after_min);
         keep(lock, ours.power.lock, &mut card.power.lock);
         keep(cover, ours.power.cover, &mut card.power.cover);
-        keep(display, ours.display, &mut card.display);
+        keep(refresh_every, ours.display.refresh_every, &mut card.display.refresh_every);
+        keep(turn_table, ours.display.turn_table, &mut card.display.turn_table);
         keep(layout, ours.controls.layout, &mut card.controls.layout);
         for (i, &slot) in Slot::ALL.iter().enumerate() {
             if slots & (1 << i) != 0 {
@@ -1037,7 +1048,16 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// How often the firmware gives a screen change the full GC16.
+    fn set_display(&mut self, display: Display) {
+        if display != self.device.display {
+            self.device_unsaved.note_display(self.device.display, display);
+            self.device.display = display;
+            self.save_device();
+        }
+    }
+
+    /// How often the firmware gives a screen change the full GC16, and the
+    /// table for page turns.
     pub fn display(&self) -> Display {
         self.device.display
     }
@@ -1329,12 +1349,12 @@ impl<S: Storage> Ui<S> {
                 self.act(Action::Back);
             }
             Action::SetRefreshEvery(refresh_every) => {
-                if refresh_every != self.device.display.refresh_every {
-                    self.device.display = Display { refresh_every };
-                    self.device_unsaved.display = true;
-                    self.save_device();
-                }
+                self.set_display(Display { refresh_every, ..self.device.display });
                 self.act(Action::Back);
+            }
+            Action::SetTurnTable(turn_table) => {
+                self.set_display(Display { turn_table, ..self.device.display });
+                self.mark(Refresh::Partial);
             }
             Action::SetControls(controls) => {
                 if controls != self.device.controls {
@@ -3470,6 +3490,30 @@ pub(super) mod tests {
         assert_eq!(ui.display().refresh_every, 15);
     }
 
+    /// The test row switches the table in place, both ways, and keeps the
+    /// refresh interval, as picking an interval keeps the table.
+    #[test]
+    fn the_test_row_switches_the_turn_table_and_back() {
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        ui.act(Action::Open(Screen::Display));
+        rendered(&mut ui);
+        // The third row, under Full refresh and Frontlight.
+        let row = 144 + 2 * 96 + 48;
+        tap(&mut ui, 342, row);
+        assert_eq!((ui.screen(), ui.display().turn_table), (Screen::Display, TurnTable::StrongBlack));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        ui.act(Action::Open(Screen::RefreshEvery));
+        ui.act(Action::SetRefreshEvery(15));
+        // Saved: a restart keeps both.
+        let mut ui = Ui::new(ui.storage);
+        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::StrongBlack });
+        ui.act(Action::Open(Screen::Display));
+        rendered(&mut ui);
+        tap(&mut ui, 342, row);
+        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::Aligned });
+    }
+
     #[test]
     fn a_reader_turn_is_a_turn() {
         let mut ui = reading();
@@ -3524,7 +3568,7 @@ pub(super) mod tests {
         assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
         // Now it reads: its light stays, the power and refresh just picked win.
         ui.storage.1.clear();
-        let mut card = Device { display: Display { refresh_every: 3 }, ..Device::default() };
+        let mut card = Device { display: Display { refresh_every: 3, ..Display::default() }, ..Device::default() };
         card.light.on = !card.light.on;
         card.save(&mut ui.storage).unwrap();
         ui.set_power(Power { sleep_after_min: 30, cover: Fit::Fit, ..Power::default() });
@@ -3566,6 +3610,21 @@ pub(super) mod tests {
         card.save(&mut ui.storage).unwrap();
         ui.save_device();
         assert_eq!(Device::load(&mut ui.storage).unwrap().power, Power { lock: LockSource::Book, ..card.power });
+    }
+
+    #[test]
+    fn a_late_settings_read_keeps_the_display_field_not_touched_since() {
+        let card = Display { refresh_every: 15, turn_table: TurnTable::StrongBlack };
+        let after = |card: Display, action: Action| {
+            // device.json can't be read at start; one field is set, then it can.
+            let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
+            ui.storage.1.clear();
+            Device { display: card, ..Device::default() }.save(&mut ui.storage).unwrap();
+            ui.act(action);
+            Device::load(&mut ui.storage).unwrap().display
+        };
+        assert_eq!(after(Display { turn_table: TurnTable::Aligned, ..card }, Action::SetTurnTable(TurnTable::StrongBlack)), card);
+        assert_eq!(after(card, Action::SetRefreshEvery(3)), Display { refresh_every: 3, ..card });
     }
 
     #[test]
