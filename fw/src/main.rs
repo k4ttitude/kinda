@@ -11,6 +11,7 @@ mod core1;
 mod epd;
 mod gauge;
 mod light;
+mod rtc;
 mod sd;
 mod storage;
 mod tps;
@@ -81,6 +82,14 @@ const USB_POLL: Duration = Duration::from_secs(1);
 /// How often the gauge is read; also at once when USB comes or goes.
 /// Neither read runs during a panel update (see `Updating`).
 const GAUGE_POLL: Duration = Duration::from_secs(30);
+/// How often the UI's time is corrected from the RTC. Between reads it
+/// counts on from the main crystal: even 50 ppm off, that's 0.2 s an hour,
+/// so an hour keeps the shown minute right at one 0.3 ms read.
+const RTC_SYNC: Duration = Duration::from_secs(60 * 60);
+/// How soon a failed read is tried again. Unlike `RTC_SYNC`, which waits for
+/// the loop to wake for something else, this wakes it: the clock may be blank
+/// till then.
+const RTC_RETRY: Duration = Duration::from_secs(60);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
@@ -812,6 +821,63 @@ async fn pass_settings<S: Storage>(ui: &Ui<S>, links: &Links, light: &mut Light,
     }
 }
 
+/// Keeps the UI's clock and the RTC together. Only the UI loop runs it,
+/// between draws, so it never touches the bus during a panel update.
+struct Clock {
+    /// When the RTC is read next.
+    due: Instant,
+    /// The last read failed: logged once per run of failures.
+    failed: bool,
+}
+
+impl Clock {
+    /// Due at once: the first draw already shows the time.
+    fn new() -> Self {
+        Self { due: Instant::now(), failed: false }
+    }
+
+    /// When to wake the loop for another try, while reads fail.
+    fn retry_at(&self) -> Option<Instant> {
+        self.failed.then_some(self.due)
+    }
+
+    /// Writes the time the user just set, if any, and reads the RTC when
+    /// it's due. Two short blocking transfers at most, 1 ms.
+    async fn run<S: Storage>(&mut self, ui: &mut Ui<S>, board: &Shared<Board>) {
+        if let Some(at) = ui.take_clock_request() {
+            let written = rtc::write(&mut board.lock().await.bus, at);
+            match &written {
+                Ok(()) => log::info!("rtc: set to {at:?}"),
+                Err(e) => log::warn!("rtc: setting {at:?} failed: {e:?}"),
+            }
+            ui.tick(Instant::now().as_millis());
+            ui.clock_written(written.is_ok());
+        }
+        if Instant::now() < self.due {
+            return;
+        }
+        let read = rtc::read(&mut board.lock().await.bus);
+        ui.tick(Instant::now().as_millis());
+        match read {
+            Ok(time) => {
+                log::info!("rtc: {time:?}");
+                self.failed = false;
+                // Unset after it was set: the UI's own count is still good.
+                if let Some(time) = time {
+                    ui.sync_time(time);
+                }
+            }
+            Err(e) => {
+                if !self.failed {
+                    log::warn!("rtc: read failed, keeping the last time: {e:?}");
+                }
+                self.failed = true;
+            }
+        }
+        self.due = Instant::now() + if self.failed { RTC_RETRY } else { RTC_SYNC };
+    }
+}
+
 /// Draws the UI and shows it on the panel, then waits for events. Events
 /// that queue up during a panel update are all handled before the next draw.
 async fn ui_loop<S: Storage>(
@@ -828,7 +894,9 @@ async fn ui_loop<S: Storage>(
     let mut holds = ui.hold_keys();
     // The first update clears the panel; later ones follow the UI's refresh.
     let mut drives = Drives::new();
+    let mut clock = Clock::new();
     loop {
+        clock.run(&mut ui, board).await;
         // POWER pressed, or the sleep time passed: go the power-off way.
         if ui.wants_sleep() && !power.signaled() {
             power.signal(());
@@ -867,8 +935,8 @@ async fn ui_loop<S: Storage>(
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = (ui.screen(), ui.overlay(), ui.modal());
         let deadline = async {
-            match ui.deadline() {
-                Some(ms) => Timer::at(Instant::from_millis(ms)).await,
+            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).min() {
+                Some(at) => Timer::at(at).await,
                 None => core::future::pending().await,
             }
         };

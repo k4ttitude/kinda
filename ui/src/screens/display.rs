@@ -1,10 +1,11 @@
 //! Display settings (`13-settings-display.html`): how often a full refresh
-//! comes, and the way to the frontlight pull-down.
+//! comes, and the ways to the frontlight pull-down and the clock.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
-use super::{foot_note, open, strip};
+use super::{datetime::time_text, foot_note, open, strip};
 use crate::{
+    clock::DateTime,
     device::{Display, REFRESH_EVERY, TurnTable},
     gfx::text::Buf,
     light::Light,
@@ -24,7 +25,7 @@ fn every(n: u8) -> Buf<24> {
     out
 }
 
-pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display: Display, light: Light) {
+pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display: Display, light: Light, now: Option<DateTime>) {
     strip(frame, false);
     frame.header(s::DISPLAY, true);
     let refresh = every(display.refresh_every);
@@ -38,9 +39,11 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
         TurnTable::Aligned => s::TURN_ALIGNED,
         TurnTable::StrongBlack => s::TURN_STRONG_BLACK,
     };
+    let time = now.map(time_text);
     frame.rows(&[
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
+        Row::link(s::DATE_AND_TIME, open(Screen::DateTime)).value(time.as_ref().map_or(s::NOT_SET, Buf::as_str)),
         // Test only: a tap switches the page turn table.
         Row::act(s::TURN_TABLE, Action::SetTurnTable(display.turn_table.other())).value(table),
     ]);

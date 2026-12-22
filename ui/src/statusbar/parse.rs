@@ -8,7 +8,7 @@ use alloc::{format, vec::Vec};
 use super::{BarConfig, Config, Item, ParseError, TextSize};
 
 /// How much of a bad line, word or item an error quotes. The longest valid
-/// item, `progress_bar(normal/track)`, is 26 characters.
+/// item, `progress_bar(normal/track/100%)`, is 31 characters.
 const EXCERPT_CHARS: usize = 32;
 
 impl FromStr for Config {

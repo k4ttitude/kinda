@@ -64,7 +64,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 
 ## Tokens
 
-All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are Tabler SVGs in `icons/`, on its 24-unit grid with 2-unit round strokes. The battery icons are cropped to 18 units with 1.5-unit strokes, so their charge bars stay apart at 30 px.
+All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are Tabler SVGs in `icons/`, on its 24-unit grid with 2-unit round strokes. The firmware draws them with gray edges, as it does text. The battery icons are drawn for Kinda after Tabler's, on a 30-unit grid with 2-unit strokes, so every straight line lands on whole pixels at 30 px. They show one bar for each quarter of charge begun, and none at 5% or less.
 
 | Token | Value | Use |
 |---|---|---|
@@ -128,10 +128,10 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `08-toc` | Contents, current chapter marked with a bar and "Reading" |
 | `09-typography`, `09-typography-2`, `09-typography-size` | Typography panel, two pages, with a preview. Settings, Reader defaults opens the same panel |
 | `10-statusbar`, `10-statusbar-2` | Status bar settings with a live preview, a page for the top bar and one for the bottom |
-| `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item` | A slot's items in order; the items it can still take; one item, to move, remove or restyle |
+| `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item`, `10-statusbar-width` | A slot's items in order; the items it can still take; one item, to move, remove or restyle; the most a progress bar takes of its slot |
 | `11-ruled-lines` | Ruled Lines settings with a preview |
 | `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
-| `13-settings*` | Settings home, display, controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |
+| `13-settings*` | Settings home, display, date and time (`13-settings-datetime`), controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |
 | `14-fonts*` | Installed, get fonts with a download running, offline, download failed |
 | `15-wifi*` | Networks, connected network, password entry, wrong password |
 | `16-keyboard-*` | Keyboard: letters (library search), shift on, numbers and symbols. Keys are 63 px wide |
@@ -141,6 +141,8 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 
 ## Notes for the firmware
 
+- The system strip shows the time at the moment the screen was drawn, and nothing while the clock is unset. A new minute alone doesn't redraw it: that would cost a panel update a minute on a menu. The reader's status bar does follow the minute.
+- `13-settings-datetime` steps five values in place instead of opening a screen for each (rule 8b), because they only mean something together, and only Set applies them.
 - The sample data stays consistent within a screen and across home and stats: 214 books, 3 h 10 min this week, a 6-day streak. The reader page shows chapter 1 so it can use public-domain text, while home says chapter 22.
 - The QR code on `17-transfer` is a placeholder pattern and does not scan. Draw a real one.
 - The typography preview should draw 1-bit (no anti-aliasing) while the user steps a value, then refresh fully when the panel closes.

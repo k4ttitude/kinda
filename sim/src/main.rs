@@ -11,6 +11,9 @@
 //! `~/.local/share/kinda-sim/sd`. Put `.epub` and `.txt` books in it; Kinda
 //! keeps its data in `DIR/.kinda/` as on the card.
 //!
+//! The host clock stands in for the RTC. Setting the time in Kinda moves only
+//! the sim's clock, until it quits.
+//!
 //! `kinda-sim [--sd DIR] --shots OUT` runs without a window and writes a PGM
 //! image of each screen in a fixed walk to OUT, for checking layouts. The
 //! walk runs on a copy of the card without Kinda's saved state, so every run
@@ -37,7 +40,7 @@ use std::{
 };
 
 use embedded_graphics::prelude::Point;
-use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, power::Battery};
+use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, power::Battery, stats::Timestamp};
 use sdl2::{
     event::{Event as SdlEvent, WindowEvent},
     keyboard::Keycode,
@@ -124,7 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut ui = Ui::new(DirStorage::new(sd.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION"));
     let mut asleep = false;
-    let utc_offset = utc_offset_seconds();
+    let mut rtc = Rtc::new(utc_offset_seconds());
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     let mut panel = false;
@@ -140,13 +143,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         let now_ms = started.elapsed().as_millis() as u64;
         ui.tick(now_ms);
         // The host clock as the RTC: the status bar's minute turns on time.
-        ui.set_time(local_time(utc_offset));
+        ui.set_time(rtc.now());
         gestures.set_holds(ui.hold_keys());
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
-            ui.set_time(local_time(utc_offset));
+            ui.set_time(rtc.now());
             ui.handle(event);
         });
+        // The time the user set, before the next draw, as on the device.
+        if let Some(at) = ui.take_clock_request() {
+            let written = rtc.set(at);
+            println!("clock set to {at:?}: {written}");
+            ui.clock_written(written);
+        }
         // POWER, or the sleep time: the lock screen, then "off" until a key.
         if ui.wants_sleep() && !asleep {
             println!("sleep: lock screen");
@@ -219,7 +228,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             match event {
                 SdlEvent::Quit { .. } | SdlEvent::KeyDown { keycode: Some(Keycode::ESCAPE), .. } => {
                     // Quitting the sim is the device going to sleep.
-                    ui.set_time(local_time(utc_offset));
+                    ui.set_time(rtc.now());
                     ui.sleep();
                     return Ok(());
                 }
@@ -289,7 +298,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         return;
                     }
                     // Stamp each event when it happens, not at the last render.
-                    ui.set_time(local_time(utc_offset));
+                    ui.set_time(rtc.now());
                     ui.handle(event);
                 });
             }
@@ -428,7 +437,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     // A fixed time, so the reader's status bar shows a clock and two runs
     // give the same shots: 2026-12-22 14:05:30.
-    ui.set_time(Some(kinda_ui::stats::Timestamp(851_263_530)));
+    ui.set_time(Some(Timestamp(851_263_530)));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let mut model = Panel::new();
     let steps_len = steps.len();
@@ -548,7 +557,8 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     let n = typography_shots(dir, n + 6)?;
-    status_bar_shots(dir, n)
+    let n = status_bar_shots(dir, n)?;
+    clock_shots(dir, n)
 }
 
 /// Book fonts and hyphenation on a card of its own holding only the test
@@ -574,7 +584,7 @@ fn typography_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
 /// The status bar settings from the reader menu, on a card of their own so
 /// the other walks keep the default bars: a slot gets a progress bar, which
 /// is restyled and moved, then the reader page shows it all.
-fn status_bar_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+fn status_bar_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
     // Rows under the preview box, and under a bar page's group title too.
     let row = |row: i32| tap(300, 2 + 48 + 96 + 274 + row * 96 + 48);
@@ -594,11 +604,33 @@ fn status_bar_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
         ("bars-add-2", &[row(2), Event::Key(Key::Next)]),
         ("bars-progress", &[pick(1), row(2)]),
         ("bars-progress-thick", &[tap(600, 2 + 48 + 96 + 274 + 48), row(1)]),
-        ("bars-progress-first", &[row(2), row(2)]),
+        ("bars-progress-width", &[row(2)]),
+        ("bars-progress-60", &[pick(1)]),
+        ("bars-progress-first", &[row(3), row(3)]),
         ("bars-bottom-summary", &[back, back]),
         ("bars-bottom-large", &[tap(600, 2 + 48 + 96 + 274 + 64 + 96 + 48), bar_row(2)]),
-        ("bars-top-hidden", &[Event::Key(Key::Prev), bar_row(0)]),
+        // A bar alone in its slot, where the max width shows: the chapter
+        // title goes, the bar is the last of the 14 items offered.
+        ("bars-left-alone", &[bar_row(3), row(0), row(0), row(0), Event::Key(Key::Next), pick(3), row(0)]),
+        ("bars-left-60", &[row(2), pick(1)]),
+        ("bars-top-hidden", &[back, back, Event::Key(Key::Prev), bar_row(0)]),
         ("bars-reader-changed", &[bar_row(0), back, tap(342, 600)]),
+    ])
+}
+
+/// Date and time from a clock that was never set: the empty strip, the
+/// start date, a few steps, then the time in the strip and in the reader.
+fn clock_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    // Under the strip, the header and the date: five rows, then Set.
+    let row = |x: i32, row: i32| tap(x, 2 + 48 + 96 + 103 + row * 96 + 48);
+    let set = tap(342, 2 + 48 + 96 + 103 + 5 * 96 + 32 + 48);
+    book_shots(dir, n, "kinda-sim-clock-sd", &[
+        ("clock-unset", &[tap(150, 1165), tap(300, 2 + 48 + 96 + 60)]),
+        ("clock-start", &[tap(300, 2 + 48 + 96 + 2 * 96 + 48)]),
+        ("clock-stepped", &[row(602, 2), row(310, 2), row(506, 3), row(506, 3), row(214, 4), row(310, 4)]),
+        ("clock-set", &[set]),
+        ("clock-reader", &[Event::Key(Key::Home), OPEN_FIRST_BOOK[0], OPEN_FIRST_BOOK[1]]),
     ])?;
     Ok(())
 }
@@ -627,6 +659,10 @@ fn book_shots(dir: &Path, n: usize, card_name: &str, steps: &[(&str, &[Event])])
         let mut step_update = None;
         for &event in *events {
             ui.handle(event);
+            // The RTC takes every time: the UI's own clock runs on from it.
+            if ui.take_clock_request().is_some() {
+                ui.clock_written(true);
+            }
             let Ok(refresh) = ui.render(&mut fb);
             step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
             // The library indexes between inputs, as on the device.
@@ -701,12 +737,47 @@ fn parse_utc_offset(s: &str) -> Option<i64> {
     Some(sign * (h * 3600 + m * 60))
 }
 
-/// The host clock as the device's RTC would give it: local seconds since
-/// 2000-01-01.
-fn local_time(utc_offset: i64) -> Option<kinda_ui::stats::Timestamp> {
+/// The device's RTC, played by the host clock and a shift of the sim's own.
+struct Rtc {
+    /// The host's offset from UTC in seconds, plus what "Set" added.
+    offset_s: i64,
+}
+
+impl Rtc {
+    const fn new(utc_offset_s: i64) -> Self {
+        Self { offset_s: utc_offset_s }
+    }
+
+    /// Local seconds since 2000-01-01.
+    fn now(&self) -> Option<Timestamp> {
+        self.at(host_seconds()?)
+    }
+
+    /// The time when the host's clock says `host_s` seconds since 2000, UTC.
+    fn at(&self, host_s: i64) -> Option<Timestamp> {
+        u64::try_from(host_s.checked_add(self.offset_s)?).ok().map(Timestamp)
+    }
+
+    /// Makes it `at` now, by moving the shift: the host's clock stays.
+    /// Returns whether that worked.
+    fn set(&mut self, at: Timestamp) -> bool {
+        host_seconds().is_some_and(|host_s| self.set_at(at, host_s))
+    }
+
+    fn set_at(&mut self, at: Timestamp, host_s: i64) -> bool {
+        let shift = i64::try_from(at.0).ok().and_then(|at| at.checked_sub(host_s));
+        if let Some(offset_s) = shift {
+            self.offset_s = offset_s;
+        }
+        shift.is_some()
+    }
+}
+
+/// The host clock: seconds since 2000-01-01, UTC.
+fn host_seconds() -> Option<i64> {
     const UNIX_2000: i64 = 946_684_800;
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-    u64::try_from(unix + utc_offset - UNIX_2000).ok().map(kinda_ui::stats::Timestamp)
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    i64::try_from(unix).ok()?.checked_sub(UNIX_2000)
 }
 
 /// Monitor pixels per screen pixel that show the panel at its real size.
@@ -760,6 +831,18 @@ mod tests {
     fn half_scale_window_maps_to_full_screen_pixels() {
         assert_eq!(to_screen(342, 608, 0.5), Point::new(684, 1216));
         assert_eq!(to_screen(0, 0, 0.5), Point::zero());
+    }
+
+    #[test]
+    fn setting_the_time_moves_only_the_sims_clock() {
+        // The host at 1000 s, in UTC+7.
+        let mut rtc = Rtc::new(7 * 3600);
+        assert_eq!(rtc.at(1000), Some(Timestamp(26_200)));
+        assert!(rtc.set_at(Timestamp(500), 1000));
+        assert_eq!((rtc.at(1000), rtc.at(1060)), (Some(Timestamp(500)), Some(Timestamp(560))));
+        assert!(!rtc.set_at(Timestamp(u64::MAX), 1000));
+        assert_eq!(rtc.at(1000), Some(Timestamp(500)), "a time that doesn't fit changes nothing");
+        assert_eq!(rtc.at(0), None, "before 2000");
     }
 
     #[test]

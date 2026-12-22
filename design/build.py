@@ -599,8 +599,15 @@ def statusbar_add():
 def statusbar_item():
     return screen(strip(), header("Progress bar"), sb_preview(SB_PROGRESS),
                   rows(setting("Thickness", seg(["Thin", "Normal", "Thick"], "Normal")), setting("Track", toggle(True)),
+                       row("Max width", value="100%"),
                        row("Move left", value="Already first", chev=False), row("Move right", chev=False), row("Remove", chev=False)),
                   note("The track shows the unread part of the bar in gray.", foot=True))
+
+
+@page("10-statusbar-width.html", "Status bar, a progress bar's max width")
+def statusbar_width():
+    return screen(strip(), header("Max width"), rows(pick_rows(["50%", "60%", "70%", "80%", "90%", "100%"], "100%")),
+                  note("The widest the bar gets, as a share of its slot.", foot=True))
 
 
 @page("11-ruled-lines.html", "Ruled Lines settings")
@@ -663,8 +670,26 @@ def settings():
 @page("13-settings-display.html", "Settings, display")
 def settings_display():
     return screen(strip(), header("Display"),
-                  rows(row("Full refresh every", value="8 pages"), row("Default text darkness", value="70%")),
+                  rows(row("Full refresh every", value="8 pages"), row("Default text darkness", value="70%"),
+                       row("Date and time", value="14:32")),
                   note("A full refresh flashes the screen once and clears ghosting.", foot=True))
+
+
+@page("13-settings-datetime.html", "Settings, date and time")
+def settings_datetime():
+    def part(label, value, tens=False):
+        ten = lambda t: f'<div class="s">{t if tens else ""}</div>'
+        return (f'<div class="part"><div class="name">{label}</div>{ten("-10")}{icon("minus")}<div>{value}</div>'
+                f'{icon("plus")}{ten("+10")}</div>')
+    return screen(strip(), header("Date and time"), '<div class="when">Tue 22 Dec 2026, 14:32</div>',
+                  part("Year", "2026"), part("Month", "Dec"), part("Day", "22", True), part("Hour", "14"), part("Minute", "32", True),
+                  f'<div class="set-clock">{btn("Set", primary=True, full=True)}</div>',
+                  note("The clock changes when you tap Set, and starts at 0 seconds.", foot=True),
+                  css="""
+.when { padding: 32px 0 24px; text-align: center; font-size: var(--fs-l); font-weight: var(--fw-bold); flex: none; }
+.part { height: 96px; padding: 0 var(--margin); display: grid; grid-template-columns: 1fr 96px 96px 100px 96px 96px; align-items: center; justify-items: center; flex: none; }
+.part .name { justify-self: start; }
+.set-clock { padding: 50px var(--margin) 0; flex: none; }""")
 
 
 @page("13-settings-controls.html", "Settings, controls")

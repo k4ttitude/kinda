@@ -12,6 +12,7 @@ use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    clock::civil,
     cover::{self, CoverError, Fit},
     gfx::text::Buf,
     reader::{OpenError, epub},
@@ -472,23 +473,6 @@ pub fn when(at: Timestamp, now: Option<Timestamp>) -> Buf<24> {
         }
     }
     out
-}
-
-/// The date of day `days` since 2000-01-01: (year, month 1–12, day 1–31).
-/// Howard Hinnant's `civil_from_days`, counted from 1600-03-01 (one 400-year
-/// era before 2000-03-01, day 60), so every step stays positive and a leap
-/// day comes last in its year.
-pub(crate) fn civil(days: u64) -> (u64, u8, u8) {
-    const ERA: u64 = 146_097;
-    let z = days + ERA - 60;
-    let (era, doe) = (z / ERA, z % ERA);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / (ERA - 1)) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    // Fits: 1..=31 and 1..=12.
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
-    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
-    (1600 + era * 400 + yoe + u64::from(m <= 2), m, d)
 }
 
 #[cfg(test)]

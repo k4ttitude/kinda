@@ -7,7 +7,8 @@
 //!   snake_case: `clock`, `date`, `battery`, `battery_icon`,
 //!   `battery_percent`, `book_title`, `chapter_title`, `page_in_chapter`,
 //!   `page`, `book_percent`, `chapter_percent`, `chapter_time_left`,
-//!   `book_time_left`, and `progress_bar(<thickness>[/track])`.
+//!   `book_time_left`, and `progress_bar(<thickness>[/track][/<max width>])`.
+//!   The max width is newer than the format in `tests.rs`: see `width/tests.rs`.
 //! - `Config`: the parsed config, a top and a bottom bar. `FromStr` parses
 //!   it and `Display` prints it (both in `parse.rs`).
 //! - `Config::render`: config plus reader state to a `Rendered`, the pieces
@@ -21,12 +22,14 @@ mod io;
 mod parse;
 #[cfg(test)]
 mod tests;
+mod width;
 
 use core::{fmt, fmt::Write as _, mem, str::FromStr};
 
 use alloc::{format, string::String, vec::Vec};
 pub use edit::*;
 pub use io::*;
+pub use width::MaxWidth;
 
 /// The engine works, so the reader and the settings screen use it. `false`
 /// would bring back their placeholders (a plain page number at the bottom).
@@ -35,7 +38,8 @@ pub const IMPLEMENTED: bool = true;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ProgressBarStyle {
     thickness: Thickness,
-    track: bool
+    track: bool,
+    max_width: MaxWidth,
 }
 
 /// One thing the status bar can show.
@@ -132,13 +136,23 @@ impl FromStr for Item {
                 let bad = |why: &dyn fmt::Display| ParseError {
                     message: format!("invalid progress bar {s:?}: {why}"),
                 };
-                let (thickness, track) = match style.split_once('/') {
-                    None => (style, false),
-                    Some((thickness, "track")) => (thickness, true),
-                    Some(_) => return Err(bad(&"only /track may follow the thickness")),
-                };
-                let thickness = Thickness::from_str(thickness).map_err(|e| bad(&e))?;
-                Ok(Item::ProgressBar(ProgressBarStyle { thickness, track }))
+                let mut parts = style.split('/');
+                let thickness = Thickness::from_str(parts.next().unwrap_or_default()).map_err(|e| bad(&e))?;
+                let (mut track, mut max_width) = (false, None);
+                for part in parts {
+                    let repeated = match part {
+                        "track" => mem::replace(&mut track, true),
+                        width => {
+                            let width = MaxWidth::from_str(width)
+                                .map_err(|_| bad(&"only /track and a width of /50%, /60% and so on to /100% may follow the thickness"))?;
+                            max_width.replace(width).is_some()
+                        }
+                    };
+                    if repeated {
+                        return Err(bad(&"the track and the width go in once each"));
+                    }
+                }
+                Ok(Item::ProgressBar(ProgressBarStyle { thickness, track, max_width: max_width.unwrap_or_default() }))
             },
 
             other => Err(ParseError { message: format!("invalid item {other:?}")})
@@ -163,7 +177,11 @@ impl fmt::Display for Item {
             Item::ChapterTimeLeft => "chapter_time_left",
             Item::BookTimeLeft => "book_time_left",
             Item::ProgressBar(style) => {
-                return write!(f, "progress_bar({}{})", style.thickness, if style.track { "/track" } else { "" })
+                write!(f, "progress_bar({}{}", style.thickness, if style.track { "/track" } else { "" })?;
+                if style.max_width != MaxWidth::Full {
+                    write!(f, "/{}", style.max_width)?;
+                }
+                return f.write_str(")")
             },
         };
         f.write_str(name)
@@ -350,8 +368,13 @@ impl Item {
             Item::ChapterPercent => out.write(format_args!("{}%", percent(state.chapter_progress))),
             Item::ChapterTimeLeft => time_left(state.minutes_left_in_chapter, out),
             Item::BookTimeLeft => time_left(state.minutes_left_in_book, out),
-            Item::ProgressBar(ProgressBarStyle { thickness, track }) => {
-                out.piece(Piece::Progress { fraction: state.book_progress, thickness, track });
+            Item::ProgressBar(ProgressBarStyle { thickness, track, max_width }) => {
+                let fraction = state.book_progress;
+                out.piece(if max_width == MaxWidth::Full {
+                    Piece::Progress { fraction, thickness, track }
+                } else {
+                    Piece::CappedProgress { fraction, thickness, track, max_width }
+                });
             }
         }
     }

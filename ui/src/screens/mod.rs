@@ -2,6 +2,7 @@
 //! composes the mockups.
 
 mod controls;
+mod datetime;
 mod display;
 mod home;
 mod library;
@@ -23,6 +24,7 @@ pub use power::Lock;
 pub use statusbar::{PAGES as STATUS_BAR_PAGES, add_pages as status_add_pages};
 
 use crate::{
+    clock::DateTime,
     controls::Controls,
     cover::Image,
     device::{Display, Power},
@@ -50,8 +52,10 @@ pub struct Ctx<'a> {
     pub library_page: &'a LibraryPage,
     /// The book the details screen shows.
     pub details: Option<&'a Details>,
-    /// The clock, if set, for "Last read".
+    /// The clock, if set.
     pub now: Option<Timestamp>,
+    /// The time stepped on the "Date and time" screen, not set yet.
+    pub clock_draft: DateTime,
     pub shelf: &'a Shelf,
     /// The firmware's version, `None` until the firmware or sim sets it.
     pub version: Option<&'a str>,
@@ -186,6 +190,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::StatusBar { page } => statusbar::bar(frame, ctx.status_bar, page),
         Screen::StatusSlot(slot) => statusbar::slot(frame, ctx.status_bar, slot),
         Screen::StatusItem { slot, index } => statusbar::item(frame, ctx.status_bar, slot, index),
+        Screen::StatusWidth { slot, index } => statusbar::width(frame, ctx.status_bar, slot, index),
         Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
@@ -210,8 +215,9 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Notice => notice(frame, ctx.notice_title, ctx.notice),
         Screen::Power => power::settings(frame, ctx.power),
         Screen::SleepAfter => power::sleep_after(frame, ctx.power),
-        Screen::Display => display::settings(frame, ctx.display, ctx.light),
+        Screen::Display => display::settings(frame, ctx.display, ctx.light, ctx.now.and_then(DateTime::from_timestamp)),
         Screen::RefreshEvery => display::refresh_every(frame, ctx.display),
+        Screen::DateTime => datetime::screen(frame, ctx.clock_draft),
         Screen::Controls { page } => controls::settings(frame, ctx.controls, page),
         Screen::ControlPick(setting) => controls::pick(frame, ctx.controls, setting),
         Screen::Lock => power::lock(frame, ctx.lock),
@@ -227,9 +233,12 @@ fn notice<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, b
 }
 
 /// The system strip. `sample`: the screen shows placeholder data, which the
-/// strip's note owns up to.
+/// strip's note owns up to. The time is the one at this draw, and blank while
+/// the clock is unset: a new minute alone doesn't redraw a menu screen, which
+/// would cost a panel update a minute.
 fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, sample: bool) {
-    frame.strip(sample::TIME, sample::WIFI, sample.then_some(s::PREVIEW_BUILD));
+    let time = frame.clock().map(datetime::time_text);
+    frame.strip(time.as_ref().map_or("", text::Buf::as_str), sample::WIFI, sample.then_some(s::PREVIEW_BUILD));
 }
 
 /// "Kinda 0.1.1", or "Kinda" before the version is set.

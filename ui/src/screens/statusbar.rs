@@ -11,11 +11,14 @@ use crate::{
         text::{self, Align, Font},
     },
     nav::{Action, Screen},
-    placeholder as sample,
-    statusbar::{self, Config, Edge, Edit, Item, MAX_SLOT_ITEMS, Place, SlotId, TextSize, Thickness, Toward},
+    placeholder as sample, power,
+    statusbar::{self, Config, Edge, Edit, Item, MAX_SLOT_ITEMS, MaxWidth, Place, ProgressBarStyle, SlotId, TextSize, Thickness, Toward},
     strings as s,
     view::{Control, Frame, Row},
 };
+
+#[cfg(test)]
+mod battery_tests;
 
 /// The status bar settings' pages: the top bar, then the bottom one.
 pub const PAGES: u8 = 2;
@@ -87,6 +90,7 @@ pub fn item<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Con
         frame.choice(s::THICKNESS, &s::THICKNESSES, on, &all.map(|t| restyle(style.with_thickness(t))), true);
         let row = frame.setting(s::TRACK, Control::Toggle(style.track()), true);
         frame.tappable(row, restyle(style.with_track(!style.track())));
+        frame.row(&Row::link(s::MAX_WIDTH, open(Screen::StatusWidth { slot, index })).value(style.max_width().label()), true);
         foot_note(frame, s::TRACK_NOTE);
     }
     if items.len() > 1 {
@@ -100,6 +104,24 @@ pub fn item<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Con
         }
     }
     frame.row(&Row::act(s::REMOVE, Action::EditBar(Edit::Remove(slot, index))), false);
+}
+
+/// The widths a progress bar may be held to, the current one checked. A pick
+/// goes back to the bar's own screen, whose preview shows it.
+pub fn width<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, index: u8) {
+    strip(frame, false);
+    frame.header(s::MAX_WIDTH, true);
+    let Some(style) = progress_style(config, slot, index) else { return };
+    let rows = MaxWidth::ALL.map(|width| {
+        Row::choice(width.label(), Action::EditBar(Edit::Style(slot, index, style.with_max_width(width))), width == style.max_width())
+    });
+    frame.rows(&rows);
+    foot_note(frame, s::MAX_WIDTH_NOTE);
+}
+
+/// The style of the item at `index`, if it's a progress bar.
+fn progress_style(config: &Config, slot: SlotId, index: u8) -> Option<ProgressBarStyle> {
+    config.items(slot).get(usize::from(index)).and_then(|item| if let Item::ProgressBar(style) = item { Some(*style) } else { None })
 }
 
 /// The items `slot` can still take. A pick adds it at the end and goes back.
@@ -252,14 +274,32 @@ fn measure(font: &Font, slot: &statusbar::Slot) -> (i32, i32) {
     slot.0.iter().fold((0, 0), |(width, bars), piece| match piece {
         statusbar::Piece::Text(s) => (width + font.width(s), bars),
         statusbar::Piece::BatteryIcon { .. } => (width + IconSize::S as i32, bars),
-        statusbar::Piece::Progress { .. } => (width, bars + 1),
+        statusbar::Piece::Progress { .. } | statusbar::Piece::CappedProgress { .. } => (width, bars + 1),
     })
+}
+
+/// How wide a progress bar piece draws in a slot `slot_px` wide, given its
+/// `share` of the room the other pieces leave. Other pieces give 0.
+fn bar_width(piece: &statusbar::Piece, share: i32, slot_px: i32) -> i32 {
+    match piece {
+        statusbar::Piece::Progress { .. } => share,
+        statusbar::Piece::CappedProgress { max_width, .. } => share.min(max_width.of(slot_px)),
+        statusbar::Piece::Text(_) | statusbar::Piece::BatteryIcon { .. } => 0,
+    }
+}
+
+/// The y the battery icon and the progress bar are centred on: the middle of the digits beside it.
+/// Inter's digits are 8/11 of the font size tall.
+fn digits_middle(font: &Font, baseline: i32) -> i32 {
+    // The cast fits: a font size.
+    baseline - font.size as i32 * 4 / 11
 }
 
 /// A slot's pieces in `left..left + width`. Text past the edge is cut; a
 /// slot that doesn't fit at all shows what fits. Progress bars share the
 /// room the other pieces leave, so a slot with one fills `width` (less the
-/// remainder when two bars split an odd width).
+/// remainder when two bars split an odd width), unless its bar is held to a
+/// smaller share: then the slot is shorter and keeps to its side.
 fn draw_slot<D: DrawTarget<Color = Gray4>>(
     t: &mut D,
     font: &Font,
@@ -273,10 +313,11 @@ fn draw_slot<D: DrawTarget<Color = Gray4>>(
         return Ok(());
     }
     let (natural, bars) = measure(font, slot);
-    let bar_w = if bars > 0 { (width.saturating_sub(natural) / bars).max(0) } else { 0 };
+    let share = if bars > 0 { (width.saturating_sub(natural) / bars).max(0) } else { 0 };
     // Counting what the bars really take keeps a right-aligned slot flush
-    // with its right edge when the split leaves a remainder.
-    let used = natural.saturating_add(bar_w.saturating_mul(bars)).min(width);
+    // with its right edge when they leave a remainder.
+    let bars_w = slot.0.iter().fold(0i32, |sum, piece| sum.saturating_add(bar_width(piece, share, width)));
+    let used = natural.saturating_add(bars_w).min(width);
     let mut x = if align == Align::Right { left + width - used } else { left };
     let end = left + width;
     for piece in &slot.0 {
@@ -286,22 +327,20 @@ fn draw_slot<D: DrawTarget<Color = Gray4>>(
                 font.draw_line(t, s, Point::new(x, baseline), room as u32, Align::Left, INK)?;
                 x += font.width(s).min(room);
             }
-            statusbar::Piece::BatteryIcon { charging, .. } => {
+            statusbar::Piece::BatteryIcon { percent, charging } => {
                 let side = IconSize::S as i32;
                 if x + side <= end {
-                    let icon = if *charging { Icon::BatteryCharging } else { Icon::Battery };
-                    let at = Point::new(x, baseline - font.size as i32 * 3 / 4 - (side - font.size as i32) / 2);
+                    let icon = power::icon(Some(statusbar::Battery { percent: *percent, charging: *charging }));
+                    let at = Point::new(x, digits_middle(font, baseline) - side / 2);
                     gfx::icon(t, icon, IconSize::S, at, INK)?;
                 }
                 x += side;
             }
-            statusbar::Piece::Progress { fraction, thickness, track } => {
-                let w = bar_w.min(end - x).max(0);
+            statusbar::Piece::Progress { fraction, thickness, track } | statusbar::Piece::CappedProgress { fraction, thickness, track, .. } => {
+                let w = bar_width(piece, share, width).min(end - x).max(0);
                 let thick = thickness.pixels();
-                // Centred where the battery icon is centred: a quarter of the
-                // font size above the baseline.
-                // Both casts fit: a font size and at most 8 px.
-                let top = baseline - font.size as i32 / 4 - thick as i32 / 2;
+                // The cast fits: at most 8 px.
+                let top = digits_middle(font, baseline) - thick as i32 / 2;
                 draw_progress(t, Point::new(x, top), w, thick, *fraction, *track)?;
                 x += w;
             }
@@ -388,7 +427,7 @@ mod tests {
 
     fn thick_bar(x: i32, width: u32, thickness: Thickness) -> Rectangle {
         let px = thickness.pixels();
-        let top = BASELINE - FONT.size as i32 / 4 - px as i32 / 2;
+        let top = digits_middle(FONT, BASELINE) - px as i32 / 2;
         Rectangle::new(Point::new(x, top), Size::new(width, px))
     }
 
@@ -416,6 +455,49 @@ mod tests {
         assert_eq!(fills(&slot, Align::Right, INK), [bar(LEFT, (WIDTH - text_w) as u32)]);
         let slot = Slot(vec![Piece::Text(text.to_string()), progress(0.0)]);
         assert_eq!(fills(&slot, Align::Left, gfx::STROKE), [bar(LEFT + text_w, (WIDTH - text_w) as u32)]);
+    }
+
+    /// A `progress_bar(normal/track/<width>)` piece at 0%: all track.
+    fn capped(max_width: MaxWidth) -> Piece {
+        Piece::CappedProgress { fraction: 0.0, thickness: Thickness::Normal, track: true, max_width }
+    }
+
+    #[test]
+    fn a_capped_bar_is_a_share_of_the_slot_and_keeps_its_side() {
+        for (width, px) in MaxWidth::ALL.into_iter().zip([100, 120, 140, 160, 180, 200]) {
+            let slot = Slot(vec![capped(width)]);
+            assert_eq!(fills(&slot, Align::Left, gfx::STROKE), [bar(LEFT, px as u32)]);
+            assert_eq!(fills(&slot, Align::Right, gfx::STROKE), [bar(LEFT + WIDTH - px, px as u32)]);
+        }
+        // The read part is a fraction of the shorter bar.
+        let half = Slot(vec![Piece::CappedProgress { fraction: 0.5, thickness: Thickness::Thin, track: false, max_width: MaxWidth::Percent60 }]);
+        assert_eq!(fills(&half, Align::Left, INK), [thick_bar(LEFT, 60, Thickness::Thin)]);
+    }
+
+    #[test]
+    fn a_capped_bar_stays_next_to_the_text() {
+        let text = " 1%";
+        let text_w = FONT.width(text);
+        let before = Slot(vec![capped(MaxWidth::Percent50), Piece::Text(text.to_string())]);
+        assert_eq!(fills(&before, Align::Right, gfx::STROKE), [bar(LEFT + WIDTH - text_w - 100, 100)]);
+        assert_eq!(fills(&before, Align::Left, gfx::STROKE), [bar(LEFT, 100)]);
+        let after = Slot(vec![Piece::Text(text.to_string()), capped(MaxWidth::Percent50)]);
+        assert_eq!(fills(&after, Align::Left, gfx::STROKE), [bar(LEFT + text_w, 100)]);
+        assert_eq!(fills(&after, Align::Right, gfx::STROKE), [bar(LEFT + WIDTH - 100, 100)]);
+    }
+
+    #[test]
+    fn a_cap_wider_than_the_room_left_changes_nothing() {
+        let text = "a chapter title";
+        let room = WIDTH - FONT.width(text);
+        assert!(room > 0 && room < MaxWidth::Percent90.of(WIDTH));
+        let slot = Slot(vec![Piece::Text(text.to_string()), capped(MaxWidth::Percent90)]);
+        for align in [Align::Left, Align::Right] {
+            assert_eq!(fills(&slot, align, gfx::STROKE), [bar(LEFT + WIDTH - room, room as u32)]);
+        }
+        // Two bars: each takes the smaller of its half and its own cap.
+        let slot = Slot(vec![capped(MaxWidth::Percent60), progress(0.0)]);
+        assert_eq!(fills(&slot, Align::Left, gfx::STROKE), [bar(LEFT, 100), bar(LEFT + 100, 100)]);
     }
 
     #[test]

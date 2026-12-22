@@ -29,7 +29,6 @@ pub const RECENT: [Book<'static>; 4] = [
 ];
 
 
-pub const TIME: &str = "14:32";
 pub const WIFI: bool = true;
 
 /// Minutes read per day for the heatmap, 18 weeks of Monday to Sunday.

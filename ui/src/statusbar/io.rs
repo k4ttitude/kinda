@@ -116,6 +116,9 @@ pub enum Piece {
         /// shows at 0%. Set by `progress_bar(thin/track)`; off by default.
         track: bool,
     },
+    /// The same with a width part, as in `progress_bar(thin/60%)`: the bar
+    /// is never wider than that share of the slot.
+    CappedProgress { fraction: f32, thickness: Thickness, track: bool, max_width: super::MaxWidth },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,7 +164,7 @@ impl fmt::Display for Slot {
                 Piece::Text(text) => f.write_str(text)?,
                 Piece::BatteryIcon { charging: false, .. } => f.write_str("[battery]")?,
                 Piece::BatteryIcon { charging: true, .. } => f.write_str("[charging]")?,
-                Piece::Progress { .. } => f.write_str("[progress]")?,
+                Piece::Progress { .. } | Piece::CappedProgress { .. } => f.write_str("[progress]")?,
             }
         }
         Ok(())

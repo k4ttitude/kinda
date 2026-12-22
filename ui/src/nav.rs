@@ -8,6 +8,7 @@
 mod clock;
 mod library;
 mod prerender;
+mod set_clock;
 mod status_bar;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
@@ -15,6 +16,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use crate::{
+    clock::{DateTime, Field},
     Key, SCREEN_SIZE, fonts,
     gfx::PAPER,
     input::{Event, KeySet, Swipe},
@@ -60,6 +62,9 @@ pub enum Screen {
     /// One item of a slot: move it, remove it, or restyle a progress bar
     /// (`10-statusbar-item.html`). `index` is its place in the slot.
     StatusItem { slot: statusbar::SlotId, index: u8 },
+    /// Pick the most a progress bar takes of its slot
+    /// (`10-statusbar-width.html`).
+    StatusWidth { slot: statusbar::SlotId, index: u8 },
     /// The items `slot` can still take (`10-statusbar-add.html`).
     StatusAdd { slot: statusbar::SlotId, page: u8 },
     /// The typography panel with its preview; three pages: Text, Layout and
@@ -98,6 +103,8 @@ pub enum Screen {
     Display,
     /// Pick how often a full refresh comes.
     RefreshEvery,
+    /// Set the clock by hand (`13-settings-datetime.html`).
+    DateTime,
     /// Controls settings (`13-settings-controls.html`), on three pages:
     /// touch areas, then buttons.
     Controls { page: u8 },
@@ -165,14 +172,14 @@ impl Screen {
             Screen::StatusBar { .. } => screens::STATUS_BAR_PAGES,
             Screen::Typography { .. } => 3,
             Screen::Controls { .. } => screens::CONTROLS_PAGES,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page } | Screen::Controls { page } => page,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -181,7 +188,7 @@ impl Screen {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
             Screen::Controls { .. } => Screen::Controls { page },
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -256,6 +263,10 @@ pub enum Action {
     /// Status bar settings: change the config. Adding or removing an item
     /// also goes back to its slot.
     EditBar(statusbar::Edit),
+    /// Date and time: move one part of the time on screen by this much.
+    StepClock(Field, i8),
+    /// Date and time: set the clock to the time on screen, then back.
+    SetClock,
     /// Controls picker: use these controls, then back.
     SetControls(Controls),
     /// A tap on a reader touch area: what it's set to do.
@@ -397,7 +408,9 @@ fn card_files(family: &fonts::Family) -> [Option<String>; 4] {
 }
 
 /// Deepest the screen stack goes. Opening more drops the oldest above home.
-const MAX_DEPTH: usize = 8;
+/// The deepest path has 9: a book from its details, then a status bar item's
+/// width from the reader menu. The lock screen goes over any of them.
+const MAX_DEPTH: usize = 10;
 
 /// Contents rows per page (96 px rows between the header and the pager).
 pub const TOC_ROWS: usize = 10;
@@ -475,6 +488,10 @@ pub struct Ui<S: Storage> {
     now: Option<Timestamp>,
     /// The `tick` clock at the last `set_time`.
     now_set_ms: u64,
+    /// The time stepped on the "Date and time" screen.
+    clock_draft: DateTime,
+    /// A time the user set, on its way to the RTC.
+    clock_request: set_clock::Request,
     /// `bar_clock()` as the last render drew it.
     clock_drawn: Option<u64>,
     /// A stats session is open: `Opened` was sent without `Closed`.
@@ -682,6 +699,8 @@ impl<S: Storage> Ui<S> {
             stats: None,
             now: None,
             now_set_ms: 0,
+            clock_draft: DateTime::START,
+            clock_request: set_clock::Request::None,
             clock_drawn: None,
             session: false,
             power: power::Monitor::default(),
@@ -1177,6 +1196,7 @@ impl<S: Storage> Ui<S> {
             library_page: &self.library_page,
             details: self.details.as_ref(),
             now: self.now(),
+            clock_draft: self.clock_draft,
             shelf: &self.shelf,
             version: self.version,
             notice: &self.notice,
@@ -1336,7 +1356,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1365,6 +1385,8 @@ impl<S: Storage> Ui<S> {
                 self.act(Action::Back);
             }
             Action::EditBar(edit) => self.edit_bar(edit),
+            Action::StepClock(field, delta) => self.step_clock(field, delta),
+            Action::SetClock => self.request_clock(),
             Action::PullDown => self.show(Overlay::Frontlight, None),
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
@@ -1629,7 +1651,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1647,7 +1669,10 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+        }
+        if screen == Screen::DateTime {
+            self.start_clock_draft();
         }
         if matches!(screen, Screen::StatusBar { .. }) {
             // Edits build on the card's config, so try a failed read again.
@@ -1666,7 +1691,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1680,10 +1705,11 @@ impl<S: Storage> Ui<S> {
         let same = self.reader.as_ref().is_some_and(|r| r.book().path == path);
         if !same {
             // Another book: close the old one's session first.
+            let now = self.now();
             if self.session
-                && let Ui { stats: Some(stats), reader: Some(reader), storage, now, .. } = self
+                && let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
             {
-                stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: *now }, storage);
+                stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: now }, storage);
                 self.session = false;
             }
             self.flush();
@@ -1735,7 +1761,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1769,7 +1795,7 @@ impl<S: Storage> Ui<S> {
             Command::ReaderMenu => match self.screen() {
                 Screen::Reader => self.act(Action::Menu(true)),
                 Screen::ReaderMenu => self.act(Action::Menu(false)),
-                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
             },
             Command::Frontlight => self.show(Overlay::Frontlight, None),
             Command::Sleep => self.sleep_wanted = true,
@@ -1877,7 +1903,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -1978,7 +2004,8 @@ impl<S: Storage> Ui<S> {
             screens::build(screen, &Ctx { page: Page::Kept, ..self.ctx() }, &mut frame);
             frame.finish()?;
         } else {
-            let mut frame = Frame::draw(target).with_battery(battery);
+            let clock = self.now().and_then(DateTime::from_timestamp);
+            let mut frame = Frame::draw(target).with_battery(battery).with_clock(clock);
             screens::build(screen, &self.ctx(), &mut frame);
             frame.finish()?;
         }
@@ -2979,6 +3006,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_deepest_path_fits_the_stack_with_the_lock_screen_over_it() {
+        let slot = statusbar::SlotId { edge: statusbar::Edge::Top, place: statusbar::Place::Left };
+        let mut ui = reading();
+        ui.home();
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        ui.act(Action::Details(0));
+        ui.act(Action::OpenBook(0));
+        ui.act(Action::Menu(true));
+        let settings = [Screen::StatusBar { page: 0 }, Screen::StatusSlot(slot), Screen::StatusItem { slot, index: 0 }, Screen::StatusWidth { slot, index: 0 }];
+        for screen in settings {
+            ui.act(Action::Open(screen));
+        }
+        let mut path = alloc::vec![Screen::Home, Screen::Library { page: 0 }, Screen::Book { book: 0 }, Screen::Reader, Screen::ReaderMenu];
+        path.extend(settings);
+        assert_eq!(ui.stack, path);
+        // The power stayed on: the next input goes back to where it was.
+        ui.lock();
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.stack, path);
+    }
+
+    #[test]
     fn the_stack_stays_bounded_and_keeps_home() {
         let mut ui = new();
         for _ in 0..20 {
@@ -2997,10 +3046,12 @@ pub(super) mod tests {
             Screen::Settings,
             Screen::ReaderDefaults,
             Screen::StatusBar { page: 0 },
+            Screen::DateTime,
             Screen::StatusBar { page: 1 },
             Screen::StatusSlot(TOP_LEFT),
             Screen::StatusItem { slot: TOP_LEFT, index: 0 },
             Screen::StatusItem { slot: TOP_LEFT, index: 9 },
+            Screen::StatusWidth { slot: TOP_LEFT, index: 0 },
             Screen::StatusAdd { slot: TOP_LEFT, page: 1 },
             Screen::Reader,
             Screen::ReaderMenu,
@@ -3037,8 +3088,10 @@ pub(super) mod tests {
             Screen::StatusBar { page: 1 },
             Screen::StatusSlot(TOP_LEFT),
             Screen::StatusItem { slot: TOP_LEFT, index: 0 },
+            Screen::StatusWidth { slot: TOP_LEFT, index: 0 },
             Screen::StatusAdd { slot: TOP_LEFT, page: 0 },
             Screen::About,
+            Screen::DateTime,
             Screen::Stub(Stub::WiFi),
             Screen::Typography { page: 1 },
             Screen::Fonts { page: 0 },
@@ -3498,8 +3551,8 @@ pub(super) mod tests {
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        // The third row, under Full refresh and Frontlight.
-        let row = 144 + 2 * 96 + 48;
+        // The fourth row, under Full refresh, Frontlight and Date and time.
+        let row = 144 + 3 * 96 + 48;
         tap(&mut ui, 342, row);
         assert_eq!((ui.screen(), ui.display().turn_table), (Screen::Display, TurnTable::StrongBlack));
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));

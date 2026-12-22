@@ -44,7 +44,12 @@ impl<S: Storage> Ui<S> {
     /// Makes one change to the status bar config and goes on to the screen
     /// that shows it. `persist` saves it once the panel has.
     pub(super) fn edit_bar(&mut self, edit: Edit) {
+        // A pick goes back, also when it's the width already set.
+        let picking = matches!(self.screen(), Screen::StatusWidth { .. });
         if !self.status_bar.apply(edit) {
+            if picking {
+                self.act(Action::Back);
+            }
             return;
         }
         self.status_bar_unsaved.note(edit);
@@ -52,6 +57,7 @@ impl<S: Storage> Ui<S> {
         self.load_status_bar();
         match edit {
             Edit::Add(..) | Edit::Remove(..) => self.act(Action::Back),
+            Edit::Style(..) if picking => self.act(Action::Back),
             Edit::Move(slot, index, toward) => {
                 // Follow the item to its new place.
                 let index = match toward {
@@ -160,6 +166,28 @@ mod tests {
         assert_eq!(ui.status_bar, config("top: right=progress_bar(thick)"));
         tap_row(&mut ui, ROWS_Y, 1);
         assert_eq!(restarted(&mut ui).status_bar, config("top: right=progress_bar(thick/track)"));
+    }
+
+    #[test]
+    fn a_progress_bar_takes_its_max_width_by_touch() {
+        let mut ui = Ui::new(MemStorage::with(&[(PATH, b"top: right=progress_bar(thin/track)")]));
+        let item = Screen::StatusItem { slot: TOP_RIGHT, index: 0 };
+        ui.act(Action::Open(item));
+        // 60%, then 60% again: both go back to the bar's screen.
+        for _ in 0..2 {
+            tap_row(&mut ui, ROWS_Y, 2);
+            assert_eq!(ui.screen(), Screen::StatusWidth { slot: TOP_RIGHT, index: 0 });
+            tap_row(&mut ui, 146, 1);
+            assert_eq!(ui.screen(), item);
+            assert_eq!(ui.status_bar, config("top: right=progress_bar(thin/track/60%)"));
+        }
+        ui.flush();
+        assert_eq!(Config::load(&mut ui.storage).map(|l| l.config), Ok(config("top: right=progress_bar(thin/track/60%)")));
+        // 100% takes the width out again.
+        tap_row(&mut ui, ROWS_Y, 2);
+        tap_row(&mut ui, 146, 5);
+        assert_eq!(ui.status_bar, config("top: right=progress_bar(thin/track)"));
+        assert_eq!(restarted(&mut ui).status_bar, config("top: right=progress_bar(thin/track)"));
     }
 
     #[test]
@@ -340,6 +368,8 @@ mod tests {
             Screen::StatusItem { slot: full, index: 0 },
             Screen::StatusItem { slot: full, index: progress },
             Screen::StatusItem { slot: empty, index: 200 },
+            Screen::StatusWidth { slot: full, index: progress },
+            Screen::StatusWidth { slot: full, index: 200 },
             Screen::StatusAdd { slot: empty, page: 0 },
             Screen::StatusAdd { slot: empty, page: 1 },
         ] {

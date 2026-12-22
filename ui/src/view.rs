@@ -9,6 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use crate::{
     SCREEN_SIZE,
+    clock::DateTime,
     gfx::{
         self, INK, Icon, IconSize, PAPER, STROKE,
         text::{self, Align, Buf, Font, Paint},
@@ -188,6 +189,8 @@ pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     bottom: i32,
     /// What the strip and the reader's status bar show.
     battery: Option<Battery>,
+    /// The time the strip shows, `None` while the clock is unset.
+    clock: Option<DateTime>,
 }
 
 impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
@@ -199,7 +202,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     fn blank(target: Option<&'t mut D>, tap: Option<Point>) -> Self {
-        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32, battery: None }
+        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32, battery: None, clock: None }
     }
 
     /// A pass that draws on `target` over what it shows (an overlay).
@@ -211,6 +214,16 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     pub fn with_battery(mut self, battery: Option<Battery>) -> Self {
         self.battery = battery;
         self
+    }
+
+    /// Sets the time the strip shows.
+    pub fn with_clock(mut self, clock: Option<DateTime>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn clock(&self) -> Option<DateTime> {
+        self.clock
     }
 
     pub fn battery(&self) -> Option<Battery> {
@@ -272,8 +285,10 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.paint(|t| font.draw_line(t, s, Point::new(at.x, baseline), width, align, paint));
     }
 
-    pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, color: Gray4) {
-        self.paint(|t| gfx::icon(t, icon, size, at, color));
+    /// An icon with its top-left corner at `at`. `paint` is as for `text`.
+    pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, paint: impl Into<Paint>) {
+        let paint = paint.into();
+        self.paint(|t| gfx::icon(t, icon, size, at, paint));
     }
 
     /// An icon centered in `area`.
