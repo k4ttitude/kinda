@@ -46,7 +46,7 @@ pub fn bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Conf
     frame.tappable(row, Action::EditBar(Edit::Separators(edge, !bar.separators())));
     for place in Place::ALL {
         let summary = summary(bar.items(place));
-        let row = Row::link(place_label(place), open(Screen::StatusSlot(SlotId { edge, place }))).value(summary.as_str());
+        let row = Row::link(place_label(place), open(Screen::StatusSlot(SlotId { edge, place }))).long_value(summary.as_str());
         frame.row(&row, place != Place::Right);
     }
 }
