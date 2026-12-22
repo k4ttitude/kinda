@@ -19,7 +19,7 @@
 /// One phase: `[to][from / 4]`.
 pub type Phase = [[u8; 4]; 16];
 
-/// Black, the gray `STRONG_BLACK` drives white to for longer.
+/// Black.
 const BLACK: usize = 0;
 
 /// White, the gray `ALIGNED` gives no erase.
@@ -27,6 +27,9 @@ const WHITE: usize = 15;
 
 /// The code that darkens a pixel.
 const DARKEN: u8 = 0b01;
+
+/// The code that lightens a pixel.
+const LIGHTEN: u8 = 0b10;
 
 /// DU: black and white only, fast, no flash. A gray target is drawn as the
 /// nearer of black and white. The firmware doesn't use it: on this panel it
@@ -229,10 +232,46 @@ pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned(ALIGNED_ERASE_FROM);
 /// back to white nets 5 more than in `ALIGNED`: +9 against +4 through level
 /// 11, where full GC16 gives -2.
 ///
-/// Not tested on the panel: whether it leaves fewer specks is unknown, and
-/// so is whether the grays land darker than with `ALIGNED`, since they get
-/// more darkening before the same tail.
+/// On the panel (2026-12-22, by eye): fewer specks than with `ALIGNED`, and
+/// darker ink, but specks still build up. Whether the grays land darker is
+/// not measured: they get more darkening before the same tail.
 pub static STRONG_BLACK: [Phase; ALIGNED.len()] = strong_black();
+
+/// `STRONG_BLACK` that also redraws black pixels which were already black or
+/// come from a gray, for page turns.
+///
+/// Why: with `STRONG_BLACK` specks still build up on the panel, fewer than
+/// with `ALIGNED` (2026-12-22, by eye). It drives two groups of black pixels
+/// for fewer frames than full GC16 does. The guess is that specks form there.
+///
+/// What changes:
+/// - Black that stays black: 8 phases lighten it (17 to 24), then 10 darken
+///   it (25 to 34). `STRONG_BLACK` only darkens it for 2, and full GC16
+///   lightens for 18 and darkens for 17. The net stays +2 a turn, counted in
+///   darken minus lighten frames.
+/// - A gray to black: the same window, phases 12 to 32, with less erase and
+///   more darkening, so the net is as near full GC16's for that gray as 21
+///   phases allow. Between two equally near it takes the darker. Levels 9 to
+///   11 get 8 lighten and 13 darken phases, 12 and 13 get 7 and 14, and 14
+///   gets 6 and 15. Levels 1 to 8 stay at 9 and 12: for 4 to 8 that is already
+///   the nearest, and for 1 to 3 matching GC16 would darken less.
+///
+/// Everything else is `STRONG_BLACK`, white staying white included.
+///
+/// A page scans the same phases as with `STRONG_BLACK`: from phase 12 with
+/// anti-aliasing and 16 without, to 34. Level 14 to black starts at 12
+/// instead of 13, but the UI draws no level 14 (see `image::LEVEL`).
+///
+/// Risks: black that both pages share turns lighter for 8 phases before it
+/// darkens again, which may show as a flicker. A gray's shorter erase may
+/// leave a ghost of the old edge. Lighten and darken frames may not cancel
+/// out on the glass, so black that stays black for many turns can drift. A
+/// pixel that goes from black to a gray and back gains more darkening than
+/// with `STRONG_BLACK`, because the way to the gray is still `ALIGNED`'s:
+/// +11 against +7 through level 13, where full GC16 gives -2.
+///
+/// Not tested on the panel: whether it leaves fewer specks is unknown.
+pub static REDRIVE_BLACK: [Phase; STRONG_BLACK.len()] = redrive_black();
 
 /// The table taps and overlays drive their region with (`Refresh::Partial`
 /// in the UI). `ALIGNED`, because UI text has anti-aliased edges: the
@@ -283,28 +322,67 @@ const fn strong_black() -> [Phase; ALIGNED.len()] {
     let mut table = ALIGNED;
     let mut p = STRONG_BLACK_RUN.start;
     while p < STRONG_BLACK_RUN.end {
-        darken_white(&mut table, BLACK, p);
+        set_code(&mut table, WHITE, BLACK, p, DARKEN);
         p += 1;
     }
     let mut to = BLACK + 1;
     while to < WHITE {
         let mut start = first_drive(&ALIGNED, WHITE, to);
-        let mut missing = darken_count(&GC16, WHITE, to).saturating_sub(darken_count(&ALIGNED, WHITE, to));
+        let mut missing = count_of(&GC16, WHITE, to, DARKEN).saturating_sub(count_of(&ALIGNED, WHITE, to, DARKEN));
         while missing > 0 && start > STRONG_BLACK_FROM {
             start -= 1;
             missing -= 1;
-            darken_white(&mut table, to, start);
+            set_code(&mut table, WHITE, to, start, DARKEN);
         }
         to += 1;
     }
     table
 }
 
-/// Makes `table` darken white to `to` in phase `p`.
-const fn darken_white(table: &mut [Phase], to: usize, p: usize) {
-    let shift = 6 - 2 * (WHITE % 4);
-    let byte = &mut table[p][to][WHITE / 4];
-    *byte = (*byte & !(0b11 << shift)) | DARKEN << shift;
+/// The phases `REDRIVE_BLACK` drives black that stays black on: it lightens
+/// before `REDRIVE_DARKEN_FROM` and darkens from there. The run ends where
+/// `STRONG_BLACK`'s 2 darken phases do.
+const REDRIVE_RUN: core::ops::Range<usize> = 17..35;
+const REDRIVE_DARKEN_FROM: usize = 25;
+
+/// The phases `REDRIVE_BLACK` drives a gray to black on, as `ALIGNED` does
+/// (but for level 14, which starts at 13 there).
+const GRAY_TO_BLACK_RUN: core::ops::Range<usize> = ALIGNED_ERASE_FROM..33;
+
+/// `STRONG_BLACK` with black from black and from grays driven again (see
+/// `REDRIVE_BLACK`).
+const fn redrive_black() -> [Phase; STRONG_BLACK.len()] {
+    let mut table = STRONG_BLACK;
+    lighten_then_darken(&mut table, BLACK, REDRIVE_RUN, REDRIVE_DARKEN_FROM);
+    let run = GRAY_TO_BLACK_RUN.end - GRAY_TO_BLACK_RUN.start;
+    let mut from = BLACK + 1;
+    while from < WHITE {
+        // `darken` phases of `run` net `2 * darken - run`. Solved for GC16's
+        // net, rounded up.
+        let net_as_gc16 = (run + 1 + count_of(&GC16, from, BLACK, DARKEN) - count_of(&GC16, from, BLACK, LIGHTEN)) / 2;
+        let least = count_of(&STRONG_BLACK, from, BLACK, DARKEN);
+        let darken = if net_as_gc16 > least { net_as_gc16 } else { least };
+        lighten_then_darken(&mut table, from, GRAY_TO_BLACK_RUN, GRAY_TO_BLACK_RUN.end - darken);
+        from += 1;
+    }
+    table
+}
+
+/// Makes `table` drive `from` to black over `run`: lighten before phase
+/// `darken_from`, darken from there.
+const fn lighten_then_darken(table: &mut [Phase], from: usize, run: core::ops::Range<usize>, darken_from: usize) {
+    let mut p = run.start;
+    while p < run.end {
+        set_code(table, from, BLACK, p, if p < darken_from { LIGHTEN } else { DARKEN });
+        p += 1;
+    }
+}
+
+/// Gives `from` to `to` the code `code` in phase `p` of `table`.
+const fn set_code(table: &mut [Phase], from: usize, to: usize, p: usize, code: u8) {
+    let shift = 6 - 2 * (from % 4);
+    let byte = &mut table[p][to][from / 4];
+    *byte = (*byte & !(0b11 << shift)) | code << shift;
 }
 
 /// The first phase `table` drives `from` to `to`, or its length if none does.
@@ -316,11 +394,11 @@ const fn first_drive(table: &[Phase], from: usize, to: usize) -> usize {
     p
 }
 
-/// How many phases of `table` darken `from` to `to`.
-const fn darken_count(table: &[Phase], from: usize, to: usize) -> usize {
+/// How many phases of `table` give `from` to `to` the code `code`.
+const fn count_of(table: &[Phase], from: usize, to: usize, code: u8) -> usize {
     let (mut p, mut n) = (0, 0);
     while p < table.len() {
-        if code_of(table, from, to, p) == DARKEN {
+        if code_of(table, from, to, p) == code {
             n += 1;
         }
         p += 1;
@@ -365,7 +443,7 @@ mod tests {
     use super::*;
 
     const DARK: u8 = DARKEN;
-    const LIGHT: u8 = 0b10;
+    const LIGHT: u8 = LIGHTEN;
 
     /// The codes `table` drives `from` to `to` with, phase by phase.
     fn codes(table: &[Phase], from: usize, to: usize) -> Vec<u8> {
@@ -534,5 +612,62 @@ mod tests {
         // Without a faint edge an update from white can start earlier.
         assert_eq!((first_drive(&STRONG_BLACK, 15, 0), first_drive(&ALIGNED, 15, 0)), (Some(17), Some(21)));
         assert_eq!((first_drive(&STRONG_BLACK, 15, 5), first_drive(&ALIGNED, 15, 5)), (Some(12), Some(16)));
+    }
+
+    /// Pins `STRONG_BLACK`'s bytes, as `aligned_is_the_pinned_table` does.
+    #[test]
+    fn strong_black_is_the_pinned_table() {
+        assert_eq!(fnv(&STRONG_BLACK), 0xdc8e_3d70_c62f_65a3);
+    }
+
+    /// `lighten` phases of lighten from `start`, then `darken` of darken, and
+    /// nothing else.
+    fn lighten_darken(start: usize, lighten: usize, darken: usize) -> Vec<u8> {
+        let mut c = std::vec![0; REDRIVE_BLACK.len()];
+        c[start..start + lighten].fill(LIGHT);
+        c[start + lighten..start + lighten + darken].fill(DARK);
+        c
+    }
+
+    #[test]
+    fn redrive_black_redraws_black_that_stays_black() {
+        // Lighten 17 to 24, darken 25 to 34.
+        assert_eq!(codes(&REDRIVE_BLACK, 0, 0), lighten_darken(17, 8, 10));
+        assert_eq!((net(&STRONG_BLACK, 0, 0), net(&REDRIVE_BLACK, 0, 0)), (2, 2));
+    }
+
+    #[test]
+    fn redrive_black_darkens_grays_to_black_near_gc16s_net() {
+        let darken = [12, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 14, 14, 15];
+        for (from, darken) in (1..15).zip(darken) {
+            // Phases 12 to 32, 21 of them.
+            assert_eq!(codes(&REDRIVE_BLACK, from, 0), lighten_darken(12, 21 - darken, darken), "{from} to black");
+            assert!(darken >= count(&codes(&STRONG_BLACK, from, 0), DARK), "{from} to black");
+            // One phase less or more would be no nearer GC16's net, unless
+            // the 12 darken phases of `STRONG_BLACK` are the floor.
+            let off = |table: &[Phase]| (net(table, from, 0) - net(&GC16, from, 0)).abs();
+            assert!(off(&REDRIVE_BLACK) <= 1 || darken == 12, "{from} to black");
+        }
+        // Levels 1 to 8 keep `STRONG_BLACK`'s frames.
+        for from in 1..9 {
+            assert_eq!(codes(&REDRIVE_BLACK, from, 0), codes(&STRONG_BLACK, from, 0), "{from} to black");
+        }
+    }
+
+    #[test]
+    fn redrive_black_darkens_more_through_a_gray_and_back() {
+        let through_13 = |table: &[Phase]| round_trip(table, 0, 13);
+        assert_eq!((through_13(&GC16), through_13(&STRONG_BLACK), through_13(&REDRIVE_BLACK)), (-2, 7, 11));
+    }
+
+    #[test]
+    fn redrive_black_changes_only_black_from_black_or_gray() {
+        for from in 0..16 {
+            for to in 0..16 {
+                if to != 0 || from == 15 {
+                    assert_eq!(codes(&REDRIVE_BLACK, from, to), codes(&STRONG_BLACK, from, to), "{from} to {to}");
+                }
+            }
+        }
     }
 }
