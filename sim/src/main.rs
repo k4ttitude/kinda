@@ -599,7 +599,11 @@ fn status_bar_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
         ("bars-progress-first", &[row(3), row(3)]),
         ("bars-bottom-summary", &[back, back]),
         ("bars-bottom-large", &[tap(600, 2 + 48 + 96 + 274 + 64 + 96 + 48), bar_row(2)]),
-        ("bars-top-hidden", &[Event::Key(Key::Prev), bar_row(0)]),
+        // A bar alone in its slot, where the max width shows: the chapter
+        // title goes, the bar is the last of the 14 items offered.
+        ("bars-left-alone", &[bar_row(3), row(0), row(0), row(0), Event::Key(Key::Next), pick(3), row(0)]),
+        ("bars-left-60", &[row(2), pick(1)]),
+        ("bars-top-hidden", &[back, back, Event::Key(Key::Prev), bar_row(0)]),
         ("bars-reader-changed", &[bar_row(0), back, tap(342, 600)]),
     ])?;
     Ok(())

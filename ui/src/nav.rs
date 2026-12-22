@@ -398,8 +398,8 @@ fn card_files(family: &fonts::Family) -> [Option<String>; 4] {
 
 /// Deepest the screen stack goes. Opening more drops the oldest above home.
 /// The deepest path has 9: a book from its details, then a status bar item's
-/// width from the reader menu.
-const MAX_DEPTH: usize = 9;
+/// width from the reader menu. The lock screen goes over any of them.
+const MAX_DEPTH: usize = 10;
 
 /// Contents rows per page (96 px rows between the header and the pager).
 pub const TOC_ROWS: usize = 10;
@@ -2960,6 +2960,28 @@ pub(super) mod tests {
         ui.act(Action::Menu(true));
         ui.act(Action::CloseBook);
         assert_eq!(ui.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn the_deepest_path_fits_the_stack_with_the_lock_screen_over_it() {
+        let slot = statusbar::SlotId { edge: statusbar::Edge::Top, place: statusbar::Place::Left };
+        let mut ui = reading();
+        ui.home();
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        ui.act(Action::Details(0));
+        ui.act(Action::OpenBook(0));
+        ui.act(Action::Menu(true));
+        let settings = [Screen::StatusBar { page: 0 }, Screen::StatusSlot(slot), Screen::StatusItem { slot, index: 0 }, Screen::StatusWidth { slot, index: 0 }];
+        for screen in settings {
+            ui.act(Action::Open(screen));
+        }
+        let mut path = alloc::vec![Screen::Home, Screen::Library { page: 0 }, Screen::Book { book: 0 }, Screen::Reader, Screen::ReaderMenu];
+        path.extend(settings);
+        assert_eq!(ui.stack, path);
+        // The power stayed on: the next input goes back to where it was.
+        ui.lock();
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.stack, path);
     }
 
     #[test]

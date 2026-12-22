@@ -8,6 +8,7 @@
 //!   `battery_percent`, `book_title`, `chapter_title`, `page_in_chapter`,
 //!   `page`, `book_percent`, `chapter_percent`, `chapter_time_left`,
 //!   `book_time_left`, and `progress_bar(<thickness>[/track][/<max width>])`.
+//!   The max width is newer than the format in `tests.rs`: see `width/tests.rs`.
 //! - `Config`: the parsed config, a top and a bottom bar. `FromStr` parses
 //!   it and `Display` prints it (both in `parse.rs`).
 //! - `Config::render`: config plus reader state to a `Rendered`, the pieces
@@ -143,7 +144,7 @@ impl FromStr for Item {
                         "track" => mem::replace(&mut track, true),
                         width => {
                             let width = MaxWidth::from_str(width)
-                                .map_err(|_| bad(&"only /track and a width from /50% to /100% may follow the thickness"))?;
+                                .map_err(|_| bad(&"only /track and a width of /50%, /60% and so on to /100% may follow the thickness"))?;
                             max_width.replace(width).is_some()
                         }
                     };

@@ -181,7 +181,13 @@ mod tests {
             assert_eq!(ui.screen(), item);
             assert_eq!(ui.status_bar, config("top: right=progress_bar(thin/track/60%)"));
         }
-        assert_eq!(restarted(&mut ui).status_bar, config("top: right=progress_bar(thin/track/60%)"));
+        ui.flush();
+        assert_eq!(Config::load(&mut ui.storage).map(|l| l.config), Ok(config("top: right=progress_bar(thin/track/60%)")));
+        // 100% takes the width out again.
+        tap_row(&mut ui, ROWS_Y, 2);
+        tap_row(&mut ui, 146, 5);
+        assert_eq!(ui.status_bar, config("top: right=progress_bar(thin/track)"));
+        assert_eq!(restarted(&mut ui).status_bar, config("top: right=progress_bar(thin/track)"));
     }
 
     #[test]

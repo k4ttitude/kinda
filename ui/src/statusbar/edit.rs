@@ -23,7 +23,7 @@ const FILE_HEADER: &str = "# Kinda status bar";
 const BAD_PATH: &str = "/.kinda/statusbar.conf.bad";
 /// The most of such a file that is kept. No one wrote more by hand.
 const MAX_BAD_BYTES: usize = 64 * 1024;
-/// Six full slots of the longest item print to under 1300 bytes. Anything
+/// Six full slots of the longest item print to under 1500 bytes. Anything
 /// far bigger isn't ours, and isn't read.
 const MAX_FILE_BYTES: u64 = 4096;
 
