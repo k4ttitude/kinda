@@ -227,13 +227,13 @@ PRIDE = """<h3>Chapter 1</h3>
 
 
 def sbar_bottom():
-    return (f'<div class="sbar bottom"><div class="sl">Chapter 1</div><div class="sc">3 / 14</div>'
+    return (f'<div class="sbar bottom"><div class="sl">Chapter 1</div><div class="sc">3/14</div>'
             f'<div class="sr">1% · {icon("battery")} 82%</div></div>')
 
 
 def reader(extra="", ruled=False, bars=True):
     top = '<div class="sbar top"><div class="sl">Pride and Prejudice</div><div class="sr">14:32</div></div>' if bars else ""
-    bot = (sbar_bottom() + '<div class="sbar-progress"><i style="width:1%"></i></div>') if bars else ""
+    bot = sbar_bottom() if bars else ""
     return f'<div class="read{" ruled" if ruled else ""}"><div class="body" lang="en">{PRIDE}</div>{top}{bot}</div>{extra}'
 
 
@@ -551,32 +551,56 @@ def typography_size():
 
 
 # ================================================================ 10 status bar, 11 ruled lines
-SB_PREVIEW = preview('<div>…must be in want of a wife. However little known the feelings or views of such a man may be on his first entering</div>'
-                     + sbar_bottom().replace(' bottom"', '"') + '<div class="bar"><i style="width:1%"></i></div>')
+SB_RIGHT = f'<div class="sr">38% · {icon("battery")} 82%</div>'
 
 
-@page("10-statusbar.html", "Status bar settings")
+def sb_preview(right=None):
+    """Sample text between the two bars, as the engine renders them. right: the bottom right slot, if not the default."""
+    top = '<div class="sbar"><div class="sl">Pride and Prejudice</div><div class="sr">14:32</div></div>'
+    return preview(top + '<div>…must be in want of a wife. However little known the feelings or views of such a man may be</div>'
+                   + f'<div class="sbar"><div class="sl">Chapter 22</div><div class="sc">3/14</div>{right or SB_RIGHT}</div>')
+
+
+def bar_rows(size, left, center, right):
+    return rows(setting("Show", toggle(True)), setting("Text size", seg(["S", "M", "L"], size)), setting("Separators", toggle(False)),
+                row("Left", value=left), row("Center", value=center), row("Right", value=right))
+
+
+# The bottom right slot with a progress bar moved to its front, with its track on.
+SB_PROGRESS = f'<div class="sr fill"><div class="pbar"><i style="width:38%"></i></div><span>38% · {icon("battery")} 82%</span></div>'
+
+
+@page("10-statusbar.html", "Status bar settings, top bar")
 def statusbar():
-    return screen(strip(), header("Status bar"), SB_PREVIEW,
-                  rows(row("Position", value="Top and bottom"), setting("Text size", seg(["S", "M", "L"], "M")),
-                       row("Progress bar", value="Thin"), setting("Separators", toggle(False))),
-                  pager(1, 2))
+    return screen(strip(), header("Status bar"), sb_preview(), group("Top bar"),
+                  bar_rows("M", "Book title", "None", "Clock"), pager(1, 2))
 
 
-@page("10-statusbar-2.html", "Status bar settings, slots")
+@page("10-statusbar-2.html", "Status bar settings, bottom bar")
 def statusbar2():
-    return screen(strip(), header("Status bar"), SB_PREVIEW,
-                  rows(row("Top left", value="Book title"), row("Top center", value="None"), row("Top right", value="Clock"),
-                       row("Bottom left", value="Chapter title"), row("Bottom center", value="Page in chapter"),
-                       row("Bottom right", value="Book %, battery")),
-                  pager(2, 2))
+    return screen(strip(), header("Status bar"), sb_preview(), group("Bottom bar"),
+                  bar_rows("M", "Chapter title", "Page in chapter", "Book %, Battery icon and %"), pager(2, 2))
 
 
-@page("10-statusbar-item.html", "Status bar, pick an item")
+@page("10-statusbar-slot.html", "Status bar, a slot's items in order")
+def statusbar_slot():
+    return screen(strip(), header("Bottom right"), sb_preview(),
+                  rows(row("Book %"), row("Battery icon and %"), row("Add item", lead="plus", chev=False)))
+
+
+@page("10-statusbar-add.html", "Status bar, add an item to a slot")
+def statusbar_add():
+    items = ["Clock", "Date", "Battery icon", "Battery %", "Book title", "Chapter title", "Page in chapter", "Page in book",
+             "Chapter %", "Time left in chapter"]
+    return screen(strip(), header("Add item"), rows(*(row(it, chev=False) for it in items)), pager(1, 2))
+
+
+@page("10-statusbar-item.html", "Status bar, one item of a slot")
 def statusbar_item():
-    items = ["None", "Clock", "Date", "Battery icon and %", "Battery icon", "Battery %", "Book title", "Chapter title",
-             "Page in chapter (12/30)"]
-    return screen(strip(), header("Bottom center"), rows(pick_rows(items, "Page in chapter (12/30)")), pager(1, 2))
+    return screen(strip(), header("Progress bar"), sb_preview(SB_PROGRESS),
+                  rows(setting("Thickness", seg(["Thin", "Normal", "Thick"], "Normal")), setting("Track", toggle(True)),
+                       row("Move left", value="Already first", chev=False), row("Move right", chev=False), row("Remove", chev=False)),
+                  note("The track shows the unread part of the bar in gray.", foot=True))
 
 
 @page("11-ruled-lines.html", "Ruled Lines settings")

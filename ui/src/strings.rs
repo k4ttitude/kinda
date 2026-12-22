@@ -35,22 +35,50 @@ pub const DEVICE_NAME: &str = "Metalio E-Ink 4 Plus";
 pub const TYPOGRAPHY: &str = "Typography";
 pub const STATUS_BAR: &str = "Status bar";
 
-// Status bar settings
-pub const POSITION: &str = "Position";
+// Status bar settings (`10-statusbar*.html`)
+pub const TOP_BAR: &str = "Top bar";
+pub const BOTTOM_BAR: &str = "Bottom bar";
+pub const SHOW_BAR: &str = "Show";
 pub const TEXT_SIZE: &str = "Text size";
 pub const SIZES: [&str; 3] = ["S", "M", "L"];
-pub const PROGRESS_BAR: &str = "Progress bar";
 pub const SEPARATORS: &str = "Separators";
+pub const LEFT: &str = "Left";
+pub const CENTER: &str = "Center";
+pub const RIGHT: &str = "Right";
 pub const TOP_LEFT: &str = "Top left";
 pub const TOP_CENTER: &str = "Top center";
 pub const TOP_RIGHT: &str = "Top right";
 pub const BOTTOM_LEFT: &str = "Bottom left";
 pub const BOTTOM_CENTER: &str = "Bottom center";
 pub const BOTTOM_RIGHT: &str = "Bottom right";
-/// In the preview box until the status bar engine is written (exercise 1:
-/// set `IMPLEMENTED` in `ui/src/statusbar/mod.rs` when its tests pass).
-pub const ENGINE_TODO: &str = "A preview of the status bar will show here. Status bar settings are coming soon.";
-pub const ENGINE_ERROR: &str = "The default config didn't parse:";
+/// A slot with no items.
+pub const NONE: &str = "None";
+pub const ADD_ITEM: &str = "Add item";
+/// The count is `statusbar::MAX_SLOT_ITEMS`.
+pub const SLOT_FULL_NOTE: &str = "A slot holds up to 7 items.";
+pub const MOVE_LEFT: &str = "Move left";
+pub const MOVE_RIGHT: &str = "Move right";
+pub const ALREADY_FIRST: &str = "Already first";
+pub const ALREADY_LAST: &str = "Already last";
+pub const REMOVE: &str = "Remove";
+pub const THICKNESS: &str = "Thickness";
+pub const THICKNESSES: [&str; 3] = ["Thin", "Normal", "Thick"];
+pub const TRACK: &str = "Track";
+pub const TRACK_NOTE: &str = "The track shows the unread part of the bar in gray.";
+pub const ITEM_CLOCK: &str = "Clock";
+pub const ITEM_DATE: &str = "Date";
+pub const ITEM_BATTERY: &str = "Battery icon and %";
+pub const ITEM_BATTERY_ICON: &str = "Battery icon";
+pub const ITEM_BATTERY_PERCENT: &str = "Battery %";
+pub const ITEM_BOOK_TITLE: &str = "Book title";
+pub const ITEM_CHAPTER_TITLE: &str = "Chapter title";
+pub const ITEM_PAGE_IN_CHAPTER: &str = "Page in chapter";
+pub const ITEM_PAGE: &str = "Page in book";
+pub const ITEM_BOOK_PERCENT: &str = "Book %";
+pub const ITEM_CHAPTER_PERCENT: &str = "Chapter %";
+pub const ITEM_CHAPTER_TIME_LEFT: &str = "Time left in chapter";
+pub const ITEM_BOOK_TIME_LEFT: &str = "Time left in book";
+pub const ITEM_PROGRESS_BAR: &str = "Progress bar";
 
 // Typography (`09-typography*`) and the font list
 pub const FONT: &str = "Font";
@@ -142,7 +170,6 @@ pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to K
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";
 pub const STUB_WIFI: &str = "Wi-Fi will connect Kinda to your network, to send books and get fonts.";
 pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
-pub const STUB_STATUS_BAR_OPTION: &str = "You will be able to choose what each corner of the status bar shows.";
 pub const RULED_LINES: &str = "Ruled Lines";
 pub const STUB_RULED_LINES: &str = "Ruled Lines will draw faint guide lines under the text, like a notebook page.";
 

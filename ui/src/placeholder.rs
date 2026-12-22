@@ -59,19 +59,15 @@ pub const SETTINGS_SUMMARIES: [&str; 7] = [
     "Send books from a browser",
 ];
 
-/// Status bar settings values, as the default config sets them.
-pub const STATUS_POSITION: &str = "Top and bottom";
-pub const STATUS_PROGRESS: &str = "Thin";
-pub const STATUS_SLOTS: [&str; 6] = ["Book title", "None", "Clock", "Chapter title", "Page in chapter", "Book %, battery"];
-
-/// Reader state for the status bar preview.
+/// Reader state for the status bar preview, at the place home shows.
 pub const READER: ReaderState<'static> = ReaderState {
     book_title: "Pride and Prejudice",
-    chapter_title: "Chapter 1",
+    chapter_title: "Chapter 22",
     page_in_chapter: 3,
     pages_in_chapter: 14,
-    page: 3,
-    book_progress: 0.0149,
+    page: 153,
+    // Far enough in that a progress bar shows in the preview.
+    book_progress: 0.38,
     chapter_progress: 0.214,
     minutes_left_in_chapter: Some(12),
     minutes_left_in_book: Some(192),

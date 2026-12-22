@@ -139,12 +139,14 @@ impl Storage for NoCard {
 #[derive(Default)]
 pub struct MemStorage {
     pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
+    /// Every write fails and changes nothing, as on a full card.
+    pub fail_writes: bool,
 }
 
 #[cfg(test)]
 impl MemStorage {
     pub fn with(files: &[(&str, &[u8])]) -> Self {
-        Self { files: files.iter().map(|(p, d)| (String::from(*p), d.to_vec())).collect() }
+        Self { files: files.iter().map(|(p, d)| (String::from(*p), d.to_vec())).collect(), fail_writes: false }
     }
 }
 
@@ -187,6 +189,9 @@ impl Storage for MemStorage {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        if self.fail_writes {
+            return Err(StorageError::Io);
+        }
         self.files.insert(String::from(path), data.to_vec());
         Ok(())
     }

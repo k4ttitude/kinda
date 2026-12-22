@@ -1,74 +1,186 @@
-//! Status bar settings (`10-statusbar.html`, `10-statusbar-2.html`): a live
-//! preview drawn from exercise 1's engine, and the settings rows. The rows
-//! show the default config's values; editing them comes with M2.
+//! Status bar settings (`10-statusbar*.html`), under a live preview drawn
+//! by exercise 1's engine: a page for each bar, a slot's list of items, one
+//! item (moved, removed or restyled), and the items a slot can still take.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{open, strip};
+use super::{foot_note, open, strip};
 use crate::{
     gfx::{
         self, INK, Icon, IconSize,
         text::{self, Align, Font},
     },
-    nav::{Screen, Stub},
-    placeholder as sample, statusbar, strings as s,
+    nav::{Action, Screen},
+    placeholder as sample,
+    statusbar::{self, Config, Edge, Edit, Item, MAX_SLOT_ITEMS, Place, SlotId, TextSize, Thickness, Toward},
+    strings as s,
     view::{Control, Frame, Row},
 };
 
-pub fn build<D: DrawTarget<Color = Gray4>>(
-    frame: &mut Frame<'_, D>,
-    config: Result<&statusbar::Config, &statusbar::ParseError>,
-    page: u8,
-) {
-    strip(frame, true);
+/// The status bar settings' pages: the top bar, then the bottom one.
+pub const PAGES: u8 = 2;
+
+/// Rows on a page of the item picker (96 px rows between the header and the
+/// pager).
+const PICK_ROWS: usize = 10;
+
+/// Bytes for a slot's items as one line, more than the widest value column
+/// shows. Longer ones are cut.
+const SUMMARY_BYTES: usize = 192;
+
+/// One bar's settings and slots.
+pub fn bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, page: u8) {
+    let (edge, title) = if page == 0 { (Edge::Top, s::TOP_BAR) } else { (Edge::Bottom, s::BOTTOM_BAR) };
+    let bar = config.bar(edge);
+    strip(frame, false);
     frame.header(s::STATUS_BAR, true);
-    let inner = frame.preview();
-    preview(frame, inner, config);
-    let edit = open(Screen::Stub(Stub::StatusBarOption));
-    if page == 0 {
-        frame.row(&Row::link(s::POSITION, edit).value(sample::STATUS_POSITION), true);
-        frame.setting(s::TEXT_SIZE, Control::Seg { options: &s::SIZES, on: 1 }, true);
-        frame.row(&Row::link(s::PROGRESS_BAR, edit).value(sample::STATUS_PROGRESS), true);
-        frame.setting(s::SEPARATORS, Control::Toggle(false), false);
-    } else {
-        let labels = [s::TOP_LEFT, s::TOP_CENTER, s::TOP_RIGHT, s::BOTTOM_LEFT, s::BOTTOM_CENTER, s::BOTTOM_RIGHT];
-        let rows = core::array::from_fn::<_, 6, _>(|i| Row::link(labels[i], edit).value(sample::STATUS_SLOTS[i]));
-        frame.rows(&rows);
+    preview(frame, config);
+    frame.pager(u16::from(page), u16::from(PAGES));
+    frame.group(title, None);
+    let row = frame.setting(s::SHOW_BAR, Control::Toggle(bar.shown()), true);
+    frame.tappable(row, Action::EditBar(Edit::Shown(edge, !bar.shown())));
+    let sizes = [TextSize::Small, TextSize::Medium, TextSize::Large];
+    let on = sizes.iter().position(|&size| size == bar.text_size()).unwrap_or(0);
+    frame.choice(s::TEXT_SIZE, &s::SIZES, on, &sizes.map(|size| Action::EditBar(Edit::TextSize(edge, size))), true);
+    let row = frame.setting(s::SEPARATORS, Control::Toggle(bar.separators()), true);
+    frame.tappable(row, Action::EditBar(Edit::Separators(edge, !bar.separators())));
+    for place in Place::ALL {
+        let summary = summary(bar.items(place));
+        let row = Row::link(place_label(place), open(Screen::StatusSlot(SlotId { edge, place }))).long_value(summary.as_str());
+        frame.row(&row, place != Place::Right);
     }
-    frame.pager(u16::from(page), 2);
 }
 
-/// Sample text with the status bar under it, as the engine renders
-/// `config`. Without the engine, says so instead.
-fn preview<D: DrawTarget<Color = Gray4>>(
-    frame: &mut Frame<'_, D>,
-    area: Rectangle,
-    config: Result<&statusbar::Config, &statusbar::ParseError>,
-) {
+/// A slot's items in order, each opening its own screen, and a row to add
+/// one while the slot has room.
+pub fn slot<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId) {
+    strip(frame, false);
+    frame.header(slot_label(slot), true);
+    preview(frame, config);
+    let items = config.items(slot);
+    let room = items.len() < MAX_SLOT_ITEMS;
+    // `zip` counts the items in u8: a slot holds at most `MAX_SLOT_ITEMS`.
+    for (index, &item) in (0u8..).zip(items) {
+        let row = Row::link(item_label(item), open(Screen::StatusItem { slot, index }));
+        frame.row(&row, room || usize::from(index) + 1 < items.len());
+    }
+    if room {
+        frame.row(&Row::act(s::ADD_ITEM, Action::Open(Screen::StatusAdd { slot, page: 0 })).lead(Icon::Plus), false);
+    } else {
+        foot_note(frame, s::SLOT_FULL_NOTE);
+    }
+}
+
+/// One item of a slot: a progress bar's style, then where it goes. Nothing
+/// under the preview if the slot has no such item.
+pub fn item<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, index: u8) {
+    let items = config.items(slot);
+    let item = items.get(usize::from(index)).copied();
+    strip(frame, false);
+    frame.header(item.map_or(slot_label(slot), item_label), true);
+    preview(frame, config);
+    let Some(item) = item else { return };
+    if let Item::ProgressBar(style) = item {
+        let restyle = |style| Action::EditBar(Edit::Style(slot, index, style));
+        let all = [Thickness::Thin, Thickness::Normal, Thickness::Thick];
+        let on = all.iter().position(|&t| t == style.thickness()).unwrap_or(0);
+        frame.choice(s::THICKNESS, &s::THICKNESSES, on, &all.map(|t| restyle(style.with_thickness(t))), true);
+        let row = frame.setting(s::TRACK, Control::Toggle(style.track()), true);
+        frame.tappable(row, restyle(style.with_track(!style.track())));
+        foot_note(frame, s::TRACK_NOTE);
+    }
+    if items.len() > 1 {
+        let last = usize::from(index) + 1 == items.len();
+        for (label, toward, end) in [(s::MOVE_LEFT, Toward::Left, index == 0), (s::MOVE_RIGHT, Toward::Right, last)] {
+            let row = Row::act(label, Action::EditBar(Edit::Move(slot, index, toward)));
+            // At the end the row stays, so nothing under it shifts as the
+            // item moves, and says why it does nothing.
+            let at_end = if toward == Toward::Left { s::ALREADY_FIRST } else { s::ALREADY_LAST };
+            frame.row(&if end { Row { action: None, ..row.value(at_end) } } else { row }, true);
+        }
+    }
+    frame.row(&Row::act(s::REMOVE, Action::EditBar(Edit::Remove(slot, index))), false);
+}
+
+/// The items `slot` can still take. A pick adds it at the end and goes back.
+pub fn add<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, page: u8) {
+    strip(frame, false);
+    frame.header(s::ADD_ITEM, true);
+    let pages = add_pages(config, slot);
+    if pages > 1 {
+        frame.pager(u16::from(page), u16::from(pages));
+    }
+    let mut items = config.offered(slot).skip(usize::from(page) * PICK_ROWS).take(PICK_ROWS).peekable();
+    while let Some(item) = items.next() {
+        frame.row(&Row::act(item_label(item), Action::EditBar(Edit::Add(slot, item))), items.peek().is_some());
+    }
+}
+
+/// How many pages `add` has for `slot`.
+pub fn add_pages(config: &Config, slot: SlotId) -> u8 {
+    // Fits: the engine has 14 items.
+    u8::try_from(config.offered(slot).count().div_ceil(PICK_ROWS)).unwrap_or(1).max(1)
+}
+
+const fn place_label(place: Place) -> &'static str {
+    match place {
+        Place::Left => s::LEFT,
+        Place::Center => s::CENTER,
+        Place::Right => s::RIGHT,
+    }
+}
+
+const fn slot_label(slot: SlotId) -> &'static str {
+    match (slot.edge, slot.place) {
+        (Edge::Top, Place::Left) => s::TOP_LEFT,
+        (Edge::Top, Place::Center) => s::TOP_CENTER,
+        (Edge::Top, Place::Right) => s::TOP_RIGHT,
+        (Edge::Bottom, Place::Left) => s::BOTTOM_LEFT,
+        (Edge::Bottom, Place::Center) => s::BOTTOM_CENTER,
+        (Edge::Bottom, Place::Right) => s::BOTTOM_RIGHT,
+    }
+}
+
+const fn item_label(item: Item) -> &'static str {
+    match item {
+        Item::Clock => s::ITEM_CLOCK,
+        Item::Date => s::ITEM_DATE,
+        Item::Battery => s::ITEM_BATTERY,
+        Item::BatteryIcon => s::ITEM_BATTERY_ICON,
+        Item::BatteryPercent => s::ITEM_BATTERY_PERCENT,
+        Item::BookTitle => s::ITEM_BOOK_TITLE,
+        Item::ChapterTitle => s::ITEM_CHAPTER_TITLE,
+        Item::PageInChapter => s::ITEM_PAGE_IN_CHAPTER,
+        Item::Page => s::ITEM_PAGE,
+        Item::BookPercent => s::ITEM_BOOK_PERCENT,
+        Item::ChapterPercent => s::ITEM_CHAPTER_PERCENT,
+        Item::ChapterTimeLeft => s::ITEM_CHAPTER_TIME_LEFT,
+        Item::BookTimeLeft => s::ITEM_BOOK_TIME_LEFT,
+        Item::ProgressBar(_) => s::ITEM_PROGRESS_BAR,
+    }
+}
+
+/// A slot's items on one line, "Book %, Battery %", or "None".
+fn summary(items: &[Item]) -> text::Buf<SUMMARY_BYTES> {
+    let mut out = text::Buf::new();
+    if items.is_empty() {
+        out.write_cut(format_args!("{}", s::NONE));
+    }
+    for (i, &item) in items.iter().enumerate() {
+        let comma = if i > 0 { ", " } else { "" };
+        out.write_cut(format_args!("{comma}{}", item_label(item)));
+    }
+    out
+}
+
+/// Sample text between the two bars, as the engine renders `config`.
+fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config) {
+    let area = frame.preview();
     let body = &text::REGULAR_26;
     let left = area.top_left.x;
     let width = area.size.width;
-    if !statusbar::IMPLEMENTED {
-        let mut y = area.top_left.y;
-        for line in body.wrap(s::ENGINE_TODO, width as i32, 3) {
-            frame.text(body, line, Point::new(left, y), width, Align::Left, INK);
-            y += body.line_height();
-        }
-        return;
-    }
     // Rendering only matters when drawing, not when hit-testing.
     frame.paint(|t| {
-        let config = match config {
-            Ok(config) => config,
-            Err(e) => {
-                let mut msg = text::Buf::<160>::new();
-                // A cut-off message still helps.
-                msg.write_cut(format_args!("{e}"));
-                body.draw_line(t, s::ENGINE_ERROR, Point::new(left, area.top_left.y + body.baseline()), width, Align::Left, INK)?;
-                let y = area.top_left.y + body.line_height() + body.baseline();
-                return body.draw_line(t, msg.as_str(), Point::new(left, y), width, Align::Left, INK);
-            }
-        };
         let rendered = config.render(&sample::READER);
         let mut y = area.top_left.y;
         if let Some(bar) = &rendered.top {

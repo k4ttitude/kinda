@@ -27,8 +27,7 @@ use crate::{
 };
 
 /// Status bar text tops, from `design/kinda.css` (`.sbar.top`,
-/// `.sbar.bottom`). The design's `.sbar-progress` edge line has no setting:
-/// a bar holds a `progress_bar(..)` item instead.
+/// `.sbar.bottom`).
 const TOP_BAR: i32 = 12;
 const BOTTOM_BAR: i32 = 14;
 
@@ -113,13 +112,13 @@ fn date(now: Timestamp) -> Option<Date> {
     Some(Date { month, day: day_of_month, weekday })
 }
 
-/// The status bar from exercise 1's engine, with the config `Ui` parsed
-/// once. Without the engine, only the page in the chapter, centered at the
+/// The status bar from exercise 1's engine, with the config `Ui` keeps
+/// parsed. Without the engine, only the page in the chapter, centered at the
 /// bottom.
 fn status_bar<D: DrawTarget<Color = Gray4>>(
     frame: &mut Frame<'_, D>,
     reader: &Reader,
-    config: Result<&statusbar::Config, &statusbar::ParseError>,
+    config: &statusbar::Config,
     now: Option<Timestamp>,
 ) {
     let area = reader.area();
@@ -136,8 +135,6 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(
             let baseline = screen_h - BOTTOM_BAR - font.line_height() + font.baseline();
             return font.draw_line(t, label.as_str(), Point::new(left, baseline), width, Align::Center, INK);
         }
-        // A config that doesn't parse shows no bar; the settings screen says why.
-        let Ok(config) = config else { return Ok(()) };
         let rendered = config.render(&state(reader, battery, now));
         if let Some(bar) = &rendered.top {
             draw_bar(t, bar, left, width, TOP_BAR)?;

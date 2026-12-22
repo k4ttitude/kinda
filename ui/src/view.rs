@@ -445,7 +445,8 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
         if let Some(value) = row.value {
             let font = &text::REGULAR_26;
-            let w = font.width(value).min(right - left).max(0);
+            let label_w = if row.cut_value { text::REGULAR_30.width(row.label) + ROW_GAP } else { 0 };
+            let w = font.width(value).min(right - left - label_w).max(0);
             self.text(font, value, Point::new(right - w, y + (h - font.line_height()) / 2), w as u32, Align::Right, INK);
             right -= w + ROW_GAP;
         }
@@ -691,6 +692,8 @@ pub struct Row<'a> {
     pub label: &'a str,
     pub sub: Option<&'a str>,
     pub value: Option<&'a str>,
+    /// Cut a long value, not the label, when both don't fit.
+    pub cut_value: bool,
     pub lead: Option<Icon>,
     /// Keep the lead's room even without an icon, so a list of choices
     /// lines up with its checked row.
@@ -709,7 +712,12 @@ pub struct Row<'a> {
 impl<'a> Row<'a> {
     /// A row that opens `action`, with a chevron.
     pub const fn link(label: &'a str, action: Action) -> Self {
-        Self { label, sub: None, value: None, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+        Self { label, sub: None, value: None, cut_value: false, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+    }
+
+    /// A row that does `action` in place, without a chevron.
+    pub const fn act(label: &'a str, action: Action) -> Self {
+        Self { chevron: false, ..Self::link(label, action) }
     }
 
     /// One choice of a list: a check mark if `on`, no chevron (`13-settings-key`).
@@ -726,6 +734,12 @@ impl<'a> Row<'a> {
     /// "Value >": the current value before the chevron.
     pub const fn value(self, value: &'a str) -> Self {
         Self { value: Some(value), ..self }
+    }
+
+    /// `value`, cut to the room the label leaves: for a list of any length
+    /// under a short label.
+    pub const fn long_value(self, value: &'a str) -> Self {
+        Self { cut_value: true, ..self.value(value) }
     }
 
     pub const fn lead(self, icon: Icon) -> Self {
@@ -795,6 +809,53 @@ mod tests {
         let Ok(()) = t.draw_iter([Pixel(Point::new(3, 100), INK), Pixel(Point::new(-1, 200), INK)]);
         let runs: alloc::vec::Vec<_> = t.0.runs().collect();
         assert_eq!(runs, [0..6, 100..101]);
+    }
+
+    /// The columns inked, as one flag each.
+    struct Columns([bool; SCREEN_SIZE.width as usize]);
+    impl OriginDimensions for Columns {
+        fn size(&self) -> Size {
+            SCREEN_SIZE
+        }
+    }
+    impl DrawTarget for Columns {
+        type Color = Gray4;
+        type Error = Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
+            for Pixel(p, color) in pixels {
+                if color != PAPER && let Some(column) = usize::try_from(p.x).ok().and_then(|x| self.0.get_mut(x)) {
+                    *column = true;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_long_value_leaves_the_label_whole() {
+        let long = "Progress bar, Book %, Battery icon and %, Time left in chapter, Time left in book";
+        assert!(text::REGULAR_26.width(long) > CONTENT_WIDTH as i32);
+        let mut columns = Columns([false; SCREEN_SIZE.width as usize]);
+        let mut frame = Frame::over(&mut columns);
+        frame.row(&Row::link("Center", Action::Back).long_value(long), false);
+        let label_end = LEFT + text::REGULAR_30.width("Center");
+        let inked = |from: i32, to: i32| (from..to).any(|x| columns.0[x as usize]);
+        assert!(inked(LEFT, label_end), "the label shows");
+        assert!(!inked(label_end + 1, label_end + ROW_GAP - 1), "a gap follows it");
+        assert!(inked(label_end + ROW_GAP, label_end + ROW_GAP + 60), "the value fills the rest");
+    }
+
+    #[test]
+    fn a_plain_value_shows_whole_beside_a_long_label() {
+        let title = "A chapter title much longer than a contents row has room for, and then some";
+        let mut columns = Columns([false; SCREEN_SIZE.width as usize]);
+        let mut frame = Frame::over(&mut columns);
+        frame.row(&Row::link(title, Action::Back).entry(0, false).value("38%"), false);
+        let right = LEFT + CONTENT_WIDTH as i32;
+        let value_left = right - text::REGULAR_26.width("38%");
+        let inked = |from: i32, to: i32| (from..to).any(|x| columns.0[x as usize]);
+        assert!(!inked(value_left - ROW_GAP + 1, value_left - 1), "the label is cut before the value");
+        assert!(inked(value_left, value_left + 15) && inked(right - 15, right), "all of the value shows");
     }
 
     #[test]

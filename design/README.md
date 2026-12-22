@@ -53,7 +53,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 16. **Nothing animates or scrolls.** Lists are paged with a pager ("Page 1 of 27"). PREV, NEXT and the volume keys turn list pages. There is no focus cursor.
 17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens Files, a screen of its own with File browser and File transfer under a header with a back button, like Settings. The space above the last row is intended, to set it apart.
 18. **Don't repeat information.** No book count next to "+210 more", no stats row when the heatmap already leads to stats, no On/Off next to a toggle.
-19. **Progress bars draw only the read part.** No track, no outline, no end dot. The reader's status bar line works the same way.
+19. **Progress bars draw only the read part.** No track, no outline, no end dot. A progress bar in the reader's status bar works the same way, unless its own Track setting is on.
 20. **Icons come from Tabler.** Take a new icon from the same version (3.61.0) of the [Tabler set](https://tabler.io/icons), outline style. The filled style is only for the bolt and shift when it is on.
 
 ## Lock and boot screens
@@ -97,7 +97,7 @@ All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.
 | Progress bars, level bars | `#000` and `#FFF` only |
 | Book covers and thumbnails | Any of the 16 levels |
 | Reader body text | Black glyphs with anti-aliased gray edges |
-| Reader status bar | `#000` text and a 2 px black progress line |
+| Reader status bar | Text with gray edges, black progress bars of 2, 4 or 8 px, and level 11 for a bar's track |
 | Ruled Lines | `#000` by default. Dark or Light uses a gray, and then a page turn needs a full refresh |
 | Lock screens and boot art | Any of the 16 levels |
 
@@ -127,7 +127,8 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `07-reader-menu`, `07-reader-goto` | Reader menu over the page (icon-only tools); go to by percent or chapter |
 | `08-toc` | Contents, current chapter marked with a bar and "Reading" |
 | `09-typography`, `09-typography-2`, `09-typography-size` | Typography panel, two pages, with a preview. Settings, Reader defaults opens the same panel |
-| `10-statusbar`, `10-statusbar-2`, `10-statusbar-item` | Status bar settings with a live preview; picking an item for a slot |
+| `10-statusbar`, `10-statusbar-2` | Status bar settings with a live preview, a page for the top bar and one for the bottom |
+| `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item` | A slot's items in order; the items it can still take; one item, to move, remove or restyle |
 | `11-ruled-lines` | Ruled Lines settings with a preview |
 | `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
 | `13-settings*` | Settings home, display, controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |
