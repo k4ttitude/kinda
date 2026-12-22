@@ -37,7 +37,7 @@ use embedded_graphics::prelude::Point;
 use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Drive, Drives, Update},
+    drive::{Change, Drive, Drives, TurnTable, Update},
     image::{Gray, PairTable, Skip},
     schedule::{self, Cores, Timing},
     waveform,
@@ -54,7 +54,7 @@ use embassy_sync::{
     signal::Signal,
 };
 use kinda_ui::{
-    Event, Gestures, Inputs, Key, Refresh, Ui,
+    Event, Gestures, Inputs, Key, Refresh, Ui, device,
     input::KeySet,
     light::Light,
     power::Battery,
@@ -506,8 +506,8 @@ impl Screen {
             log::error!("phases {phases:?} outside the {} of the waveform", all_phases.len());
             all_phases
         });
-        // A region that holds a change always has a phase (the trimmed GC16
-        // and `ALIGNED` drive every change); with none, there's nothing to show.
+        // A region that holds a change always has a phase (every table a
+        // `Drive` uses drives every change); with none, there's nothing to show.
         if waveform.is_empty() {
             self.shown.copy_rows(&self.next, rows);
             return true;
@@ -912,7 +912,10 @@ async fn ui_loop<S: Storage>(
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
-                Refresh::Turn => Change::Turn,
+                Refresh::Turn => Change::Turn(match ui.display().turn_table {
+                    device::TurnTable::Standard => TurnTable::Standard,
+                    device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
+                }),
             };
             let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
             if let Some(update) = update {
@@ -1057,7 +1060,7 @@ async fn power_off<S: Storage>(
     let Links { light: wanted_light, updating, .. } = links;
     // Save the place first: the lock screen may decode a cover.
     // Then the lock screen, with the trimmed GC16 rather than the
-    // `ALIGNED` that screens and page turns use. The lock screen is a
+    // `ALIGNED` that new screens use. The lock screen is a
     // big change that then stays up for hours, and `ALIGNED` cuts the
     // erase drive and worsens DC balance (see `waveform::ALIGNED`);
     // nobody has tried it on a lock screen yet. The full GC16 took

@@ -12,14 +12,15 @@
 //! chunks a turn has. "device period" estimates the device's `of N us` for
 //! each turn from a fit of the 2026-12-12 device logs (`DEVICE_ROW_US`,
 //! `DEVICE_DRIVEN_US`): on one core, as before step 3 (the first frame plus
-//! `phase_period`'s old margin), and on two. "phase mean" is the cost of one rebuild, over every
-//! phase of the table (the device skips a rebuild when a phase repeats).
-//! Times are the fastest of 20 warm runs: good for comparing commits and
-//! pages, not as device times, where the first frame reads cold PSRAM.
-//! Last, the phases and table builds a turn takes through the trimmed GC16
-//! and through `ALIGNED`, the reader's page turn. `--dump` writes each
-//! page's `Gray` bytes, so another commit's frame code can time the same
-//! pages.
+//! `phase_period`'s old margin), and on two. "phase mean" is the cost of one
+//! rebuild, over every phase of the table (the device skips a rebuild when a
+//! phase repeats). Times are the fastest of 20 warm runs: good for comparing
+//! commits and pages, not as device times, where the first frame reads cold
+//! PSRAM. Last, the phases and table builds a turn takes through the trimmed
+//! GC16, through `ALIGNED`, which new screens use, and through `STRONG_BLACK`
+//! and `REDRIVE_BLACK`, the reader's page turns, then the net push black
+//! pixels hold after each turn. `--dump` writes each page's `Gray` bytes, so
+//! another commit's frame code can time the same pages.
 
 use std::{error::Error, rc::Rc, time::Instant};
 
@@ -168,6 +169,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         sum_two / u64::from(turns.max(1))
     );
     print_phase_counts(&images);
+    print_net_push(&images);
     Ok(())
 }
 
@@ -195,14 +197,56 @@ fn device_periods(active: &Active) -> (u32, u32) {
     (one, two)
 }
 
-/// For the trimmed GC16 (`GC16_FAST`, new screens) and `ALIGNED` (reader
-/// page turns, and taps from their first phase), on every phase at once: the phases each turn drives
-/// (`driven_phases` with the firmware's lead phases) and the tables it
-/// builds (one per phase that differs from the one before), as means over
-/// the turns.
+/// For the trimmed GC16 (`GC16_FAST`, the lock screen), `ALIGNED` (new
+/// screens, and taps from their first phase), `STRONG_BLACK` and
+/// `REDRIVE_BLACK` (page turns), on every phase at once: the phases each turn
+/// drives (`driven_phases` with the firmware's lead phases) and the tables it
+/// builds (one per phase that differs from the one before), as means over the
+/// turns.
 fn print_phase_counts(images: &[Gray]) {
     print_table_counts("gc16_fast", &waveform::GC16_FAST, images);
     print_table_counts("aligned", &waveform::ALIGNED, images);
+    print_table_counts("strong_black", &waveform::STRONG_BLACK, images);
+    print_table_counts("redrive_black", &waveform::REDRIVE_BLACK, images);
+}
+
+/// The push black pixels hold after each turn, per table: darken minus
+/// lighten frames, summed per pixel over the turns so far (0 on the first
+/// page), as a mean over the pixels that are black on the new page, and the
+/// most any pixel of the page holds (over-darkened, whatever it shows now). A
+/// count of frames, not a model of the ink.
+fn print_net_push(images: &[Gray]) {
+    println!("net push after each turn: mean of the black pixels / most of any pixel");
+    let tables: [(&str, &[waveform::Phase]); 5] =
+        [("gc16", &waveform::GC16), ("gc16_fast", &waveform::GC16_FAST), ("aligned", &waveform::ALIGNED), ("strong_black", &waveform::STRONG_BLACK), ("redrive_black", &waveform::REDRIVE_BLACK)];
+    for (name, table) in tables {
+        let net: Vec<i32> = (0..256).map(|pair| (0..table.len()).map(|p| net_frame(table, pair >> 4, pair & 15, p)).sum()).collect();
+        let mut push = vec![0i32; images.first().map_or(0, |g| g.as_bytes().len() * 2)];
+        print!("{name:>13}");
+        for w in images.windows(2) {
+            let [old, new] = w else { continue };
+            let levels = |g: &Gray| g.as_bytes().iter().flat_map(|b| [b >> 4, b & 15]).map(usize::from).collect::<Vec<_>>();
+            let (mut sum, mut black) = (0i64, 0i64);
+            for ((push, from), to) in push.iter_mut().zip(levels(old)).zip(levels(new)) {
+                *push += net[from << 4 | to];
+                if to == 0 {
+                    sum += i64::from(*push);
+                    black += 1;
+                }
+            }
+            print!(" {:>6.1}/{:<3}", sum as f64 / black.max(1) as f64, push.iter().max().unwrap_or(&0));
+        }
+        println!();
+    }
+}
+
+/// What phase `p` of `table` adds to a pixel's push: 1 darkens, -1 lightens, 0 leaves it.
+fn net_frame(table: &[waveform::Phase], from: usize, to: usize, p: usize) -> i32 {
+    match waveform::code_of(table, from, to, p) {
+        0b01 => 1,
+        0b10 => -1,
+        _ => 0,
+    }
 }
 
 /// One line of `print_phase_counts`.

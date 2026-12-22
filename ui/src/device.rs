@@ -60,9 +60,39 @@ const MAX_FILE_BYTES: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Display {
-    /// A full GC16 replaces the fast drive (`ALIGNED`) on every this many
-    /// screen changes (page turns and new screens; taps and overlays don't count).
+    /// A full GC16 replaces the fast drive (`ALIGNED` for new screens,
+    /// `turn_table`'s for page turns) on every this many screen changes (page
+    /// turns and new screens; taps and overlays don't count).
     pub refresh_every: u8,
+    /// Which table page turns drive with.
+    pub turn_table: TurnTable,
+}
+
+/// "Page turns" in the Display settings: the panel table a page turn drives
+/// with. The firmware and the simulator map it to
+/// `kinda_panel::drive::TurnTable`. Test builds saved "Aligned" and
+/// "`StrongBlack`" too: like any value that isn't one of these, they load as
+/// `Standard` (see `lenient`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnTable {
+    /// `STRONG_BLACK`: no flicker, but specks build up in black strokes until
+    /// the next full refresh.
+    #[default]
+    Standard,
+    /// `REDRIVE_BLACK`: black is drawn again on every turn. No specks seen,
+    /// but the letters flicker.
+    RedriveBlack,
+}
+
+impl TurnTable {
+    /// The one a tap on the "Page turns" row switches to.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            TurnTable::Standard => TurnTable::RedriveBlack,
+            TurnTable::RedriveBlack => TurnTable::Standard,
+        }
+    }
 }
 
 /// Today's cadence before M5, one of `REFRESH_EVERY`.
@@ -71,7 +101,7 @@ const _: () = assert!(REFRESH_EVERY[2] == DEFAULT_REFRESH_EVERY);
 
 impl Default for Display {
     fn default() -> Self {
-        Self { refresh_every: DEFAULT_REFRESH_EVERY }
+        Self { refresh_every: DEFAULT_REFRESH_EVERY, turn_table: TurnTable::default() }
     }
 }
 
@@ -146,7 +176,8 @@ impl Device {
 
     fn clamped(self) -> Self {
         let sleep_after_min = if SLEEP_AFTER_MIN.contains(&self.power.sleep_after_min) { self.power.sleep_after_min } else { Power::default().sleep_after_min };
-        let display = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display } else { Display::default() };
+        let refresh_every = if REFRESH_EVERY.contains(&self.display.refresh_every) { self.display.refresh_every } else { DEFAULT_REFRESH_EVERY };
+        let display = Display { refresh_every, ..self.display };
         Self { light: self.light.clamped(), power: Power { sleep_after_min, ..self.power }, display, controls: self.controls.clamped() }
     }
 }
@@ -164,7 +195,7 @@ mod tests {
         let mut storage = MemStorage::default();
         assert_eq!(Device::load(&mut storage), Ok(Device::default()));
         let controls = Controls { layout: Layout::Two, prev_press: Command::PrevChapter, boot_hold: Command::Home, home_hold: Command::Sleep, middle_hold: Command::NextChapter, ..Controls::default() };
-        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15 }, controls };
+        let device = Device { light: Light { on: true, brightness: 70, warmth: 10 }, power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit }, display: Display { refresh_every: 15, ..Display::default() }, controls };
         device.save(&mut storage).unwrap();
         assert_eq!(Device::load(&mut storage), Ok(device));
     }
@@ -193,7 +224,7 @@ mod tests {
         let good = Device {
             light: Light { on: true, brightness: 70, warmth: 10 },
             power: Power { sleep_after_min: 30, lock: LockSource::Art, cover: Fit::Fit },
-            display: Display { refresh_every: 15 },
+            display: Display { refresh_every: 15, ..Display::default() },
             controls: Controls::default(),
         };
         let file = |l: &str, p: &str, d: &str| alloc::format!("{{{l},{p},{d}}}");
@@ -224,13 +255,13 @@ mod tests {
         for style in ["Fade", "Aligned", "Sweep", "Clear", "Curl"] {
             let json = alloc::format!(r#"{{"display":{{"refresh_every":15,"page_turn":"{style}"}}}}"#);
             let mut storage = MemStorage::with(&[(PATH, json.as_bytes())]);
-            assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15 }, "{style}");
+            assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 15, ..Display::default() }, "{style}");
             assert_eq!(storage.read(PATH).unwrap(), json.as_bytes(), "{style}: not written");
         }
         // With the round 7 tuning fields too.
         let json = br#"{"display":{"refresh_every":3,"page_turn":"Aligned","aligned_cut_from":8,"aligned_scope":"All"}}"#;
         let mut storage = MemStorage::with(&[(PATH, json)]);
-        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 3 });
+        assert_eq!(Device::load(&mut storage).unwrap().display, Display { refresh_every: 3, ..Display::default() });
         assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
@@ -242,7 +273,7 @@ mod tests {
         let mut storage = MemStorage::with(&[(PATH, json)]);
         let device = Device::load(&mut storage).unwrap();
         assert_eq!(device.controls, Controls::default());
-        assert_eq!(device.display, Display { refresh_every: 15 });
+        assert_eq!(device.display, Display { refresh_every: 15, ..Display::default() });
         assert_eq!(device.light, Light { on: true, brightness: 70, warmth: 10 });
         assert_eq!(storage.read(PATH).unwrap(), json);
     }
@@ -284,14 +315,32 @@ mod tests {
         assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
+    /// A saved page turn table loads. A missing, unknown or bad value, or one
+    /// only test builds had, gives `Standard` and keeps the refresh interval.
+    #[test]
+    fn the_turn_table_loads_and_defaults_to_standard() {
+        let load = |display: &str| Device::load(&mut MemStorage::with(&[(PATH, alloc::format!(r#"{{"display":{display}}}"#).as_bytes())])).unwrap().display;
+        assert_eq!(Display::default().turn_table, TurnTable::Standard);
+        assert_eq!(load(r#"{"refresh_every":3}"#), Display { refresh_every: 3, turn_table: TurnTable::Standard });
+        assert_eq!(load(r#"{"refresh_every":3,"turn_table":"RedriveBlack"}"#), Display { refresh_every: 3, turn_table: TurnTable::RedriveBlack });
+        for other in [r#""Standard""#, r#""Aligned""#, r#""StrongBlack""#, r#""Later""#, "7", "null", "[]"] {
+            assert_eq!(load(&alloc::format!(r#"{{"refresh_every":3,"turn_table":{other}}}"#)), Display { refresh_every: 3, turn_table: TurnTable::Standard }, "{other}");
+        }
+        // The other way round: a bad interval keeps the table.
+        for bad in ["7", r#""x""#] {
+            let display = load(&alloc::format!(r#"{{"refresh_every":{bad},"turn_table":"RedriveBlack"}}"#));
+            assert_eq!(display, Display { turn_table: TurnTable::RedriveBlack, ..Display::default() }, "{bad}");
+        }
+    }
+
     #[test]
     fn a_full_refresh_comes_every_n_changes() {
         // Counted since the last full refresh: the 6th change is the full one.
         assert_eq!((0..30).find(|&since| Display::default().full_due(since)), Some(5));
-        assert!(Display { refresh_every: 1 }.full_due(0));
+        assert!(Display { refresh_every: 1, ..Display::default() }.full_due(0));
         // Lowered from 30 to 3 after 20 changes: the next one is full.
-        assert!(Display { refresh_every: 3 }.full_due(20));
-        assert!(!Display { refresh_every: 30 }.full_due(28));
-        assert!(Display { refresh_every: 30 }.full_due(29));
+        assert!(Display { refresh_every: 3, ..Display::default() }.full_due(20));
+        assert!(!Display { refresh_every: 30, ..Display::default() }.full_due(28));
+        assert!(Display { refresh_every: 30, ..Display::default() }.full_due(29));
     }
 }

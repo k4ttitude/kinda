@@ -258,10 +258,10 @@ pub fn tap_region(rows: Range<usize>, chunks: Range<usize>) -> (Range<usize>, Ra
 /// box can start there: the phases before it are no-ops for every pixel in
 /// it. `waveform.len()` when no phase drives any of them.
 ///
-/// For the trimmed GC16 and `ALIGNED`, black to white starts at phase 16
-/// and white to black at 21; a pixel going to or from a gray may need
-/// earlier phases (from phase 1 in the trimmed GC16, 12 in `ALIGNED` for
-/// the grays the UI draws).
+/// For the trimmed GC16 and `ALIGNED`, black to white starts at phase 16 and
+/// white to black at 21 (17 in the page turn tables); a pixel going to or
+/// from a gray may need earlier phases (from phase 1 in the trimmed GC16, 12
+/// in `ALIGNED` for the grays the UI draws).
 #[must_use]
 pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize>, chunks: Range<usize>) -> usize {
     // The first phase that drives each (from, to), `from << 4 | to`.
@@ -295,11 +295,12 @@ pub fn first_phase(waveform: &[Phase], old: &Gray, new: &Gray, rows: Range<usize
 /// drives one. The phases after it are no-ops for every pixel in the box.
 /// Empty, at `waveform.len()`, when no phase drives any of them.
 ///
-/// For `ALIGNED` (36 phases), a page of black and white drives phases 16
-/// to 34, the last two only to reinforce pixels that stay black or white.
-/// A change from a gray, or to the level 13 of faint edges, starts at
-/// phase 12, so an anti-aliased page drives phases 12 to 34. The trimmed GC16 drives a pixel going to a light
-/// gray from phase 1.
+/// For `ALIGNED` and the page turn tables, `STRONG_BLACK` and
+/// `REDRIVE_BLACK` (36 phases each), a page of black and white drives phases
+/// 16 to 34, the last two only for pixels that stay black or white. A change
+/// from a gray, or to the level 13 of faint edges, starts at phase 12, so an
+/// anti-aliased page drives phases 12 to 34. The trimmed GC16 drives a pixel
+/// going to a light gray from phase 1.
 ///
 /// The scan stops once the range can't grow: once the start, less `lead`,
 /// reaches 0 and the end reaches the widest pair's end. On an anti-aliased

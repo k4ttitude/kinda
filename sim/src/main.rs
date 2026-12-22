@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     model.update_with(&framebuffer, &Update::whole(Drive::Fast))
                 })
             } else {
-                model.update(&framebuffer, refresh, |since| ui.display().full_due(since))
+                model.update(&framebuffer, refresh, panel::turns(ui.display()), |since| ui.display().full_due(since))
             };
             println!("refresh: {refresh:?}{}", panel::suffix(modeled.as_ref()));
             if panel_time && let Some(m) = &modeled {
@@ -495,7 +495,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let lock_steps: [(&str, &[Event]); 12] = [
         ("display", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 60)]),
         ("refresh-every", &[tap(300, 146 + 48)]),
-        ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 96 + 48)]),
+        ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 2 * 96 + 48)]),
         ("controls", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 2 * 120 + 60)]),
         ("controls-layout", &[tap(300, controls_rows + 48)]),
         ("controls-two-areas", &[tap(300, 146 + 96 + 48)]),
@@ -627,7 +627,7 @@ fn clock_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     let set = tap(342, 2 + 48 + 96 + 103 + 5 * 96 + 32 + 48);
     book_shots(dir, n, "kinda-sim-clock-sd", &[
         ("clock-unset", &[tap(150, 1165), tap(300, 2 + 48 + 96 + 60)]),
-        ("clock-start", &[tap(300, 2 + 48 + 96 + 2 * 96 + 48)]),
+        ("clock-start", &[tap(300, 2 + 48 + 96 + 3 * 96 + 48)]),
         ("clock-stepped", &[row(602, 2), row(310, 2), row(506, 3), row(506, 3), row(214, 4), row(310, 4)]),
         ("clock-set", &[set]),
         ("clock-reader", &[Event::Key(Key::Home), OPEN_FIRST_BOOK[0], OPEN_FIRST_BOOK[1]]),
@@ -685,7 +685,7 @@ fn book_shots(dir: &Path, n: usize, card_name: &str, steps: &[(&str, &[Event])])
 
 /// Shows `fb` on the modeled panel, if the UI drew something.
 fn show(model: &mut Panel, fb: &Framebuffer, ui: &Ui<DirStorage>, refresh: Option<Refresh>) -> Option<panel::Modeled> {
-    model.update(fb, refresh?, |since| ui.display().full_due(since))
+    model.update(fb, refresh?, panel::turns(ui.display()), |since| ui.display().full_due(since))
 }
 
 /// Sizes the window: at the panel's real size on a monitor of `ppi` pixels

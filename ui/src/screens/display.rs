@@ -1,12 +1,13 @@
 //! Display settings (`13-settings-display.html`): how often a full refresh
-//! comes, and the ways to the frontlight pull-down and the clock.
+//! comes, how page turns are drawn, and the ways to the frontlight pull-down
+//! and the clock.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{datetime::time_text, foot_note, open, strip};
 use crate::{
     clock::DateTime,
-    device::{Display, REFRESH_EVERY},
+    device::{Display, REFRESH_EVERY, TurnTable},
     gfx::text::Buf,
     light::Light,
     nav::{Action, Screen},
@@ -35,9 +36,15 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
     } else {
         level.write_cut(format_args!("{}", s::OFF));
     }
+    let table = match display.turn_table {
+        TurnTable::Standard => s::TURN_STANDARD,
+        TurnTable::RedriveBlack => s::TURN_REDRIVE_BLACK,
+    };
     let time = now.map(time_text);
     frame.rows(&[
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
+        // Two choices: a tap switches between them in place.
+        Row::act(s::PAGE_TURNS, Action::SetTurnTable(display.turn_table.other())).value(table),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
         Row::link(s::DATE_AND_TIME, open(Screen::DateTime)).value(time.as_ref().map_or(s::NOT_SET, Buf::as_str)),
     ]);

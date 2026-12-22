@@ -151,17 +151,17 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         })
     };
     assert!(du_final(15, 3) < 0 && du_final(0, 12) > 0);
-    // The trimmed GC16 and `ALIGNED` (the tap table) drive every change, so
-    // a tap's region always has a first phase.
+    // Every table that updates a changed region drives every change: the
+    // firmware takes an update with no phase as already shown.
     for from in 0..16 {
         for to in (0..16).filter(|&to| to != from) {
-            assert!(waveform::GC16_FAST.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
-            assert!(waveform::ALIGNED.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
-            assert!(waveform::TAP.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            for table in [&waveform::GC16[..], &waveform::GC16_FAST, &waveform::ALIGNED, waveform::TAP, &waveform::STRONG_BLACK, &waveform::REDRIVE_BLACK] {
+                assert!(table.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
+            }
         }
     }
     // No table uses the undefined code 11.
-    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED) {
+    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED).chain(&waveform::STRONG_BLACK).chain(&waveform::REDRIVE_BLACK) {
         for to in 0..16 {
             for from in 0..16 {
                 assert_ne!(code(phase, from, to), 3);
@@ -431,6 +431,18 @@ fn aligned_starts_a_gray_page_at_its_cut() {
     let (old, new) = black_text_pages();
     let ((rows, chunks), (rows2, chunks2)) = (all(), all());
     assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows, chunks, 1), driven_phases(&waveform::GC16_FAST, &old, &new, rows2, chunks2, 1));
+}
+
+/// `STRONG_BLACK` and `REDRIVE_BLACK` scan the phases `ALIGNED` does on a
+/// page with every gray and on a black and white one: their longer runs start
+/// inside the scan.
+#[test]
+fn the_stronger_tables_add_no_phases_to_a_page() {
+    let range = |table: &[waveform::Phase], (old, new): &(Gray, Gray)| driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, 1);
+    let (gray, black) = (text_pages(), black_text_pages());
+    for table in [&waveform::ALIGNED, &waveform::STRONG_BLACK, &waveform::REDRIVE_BLACK] {
+        assert_eq!((range(table, &gray), range(table, &black)), (11..35, 15..35));
+    }
 }
 
 /// The phase a tap of `old` to `new` starts on with `table`, over the
