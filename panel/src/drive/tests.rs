@@ -37,13 +37,14 @@ fn after_boot() -> Drives {
 
 const TURN: Change = Change::Turn(TurnTable::Aligned);
 const STRONG_TURN: Change = Change::Turn(TurnTable::StrongBlack);
+const REDRIVE_TURN: Change = Change::Turn(TurnTable::RedriveBlack);
 
 const NEVER: fn(u32) -> bool = |_| false;
 
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN] {
+    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -58,7 +59,7 @@ fn the_first_update_clears_the_whole_panel_with_gc16() {
 #[test]
 fn nothing_changed_means_no_update() {
     let image = with_rect(100, 100, 40, 30, 0);
-    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN] {
+    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
         assert_eq!(after_boot().plan(&image, &image, change, |_| true), None, "{change:?}");
     }
 }
@@ -131,29 +132,32 @@ fn a_screen_change_drives_aligned_from_its_first_phase() {
 }
 
 #[test]
-fn only_a_turn_that_asks_drives_strong_black() {
+fn a_turn_drives_the_table_it_asks_for() {
     let drives = after_boot();
     // Anti-aliased text, and black alone: the same phases as `Aligned`.
     let (row, inverted) = (edge_row(false), edge_row(true));
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let turn = |change, old: &Gray, new: &Gray| drives.plan(old, new, change, NEVER).expect("changed");
-    for (old, new) in [(&row, &inverted), (&black, &white)] {
-        let (strong, aligned) = (turn(STRONG_TURN, old, new), turn(TURN, old, new));
-        assert_eq!((&strong, &aligned), (&Update::whole(Drive::StrongBlack), &Update::whole(Drive::Aligned)));
-        assert_eq!(strong.phases(old, new), aligned.phases(old, new));
+    let cases = [(STRONG_TURN, Drive::StrongBlack, &waveform::STRONG_BLACK), (REDRIVE_TURN, Drive::RedriveBlack, &waveform::REDRIVE_BLACK)];
+    for (change, drive, table) in cases {
+        for (old, new) in [(&row, &inverted), (&black, &white)] {
+            let (strong, aligned) = (turn(change, old, new), turn(TURN, old, new));
+            assert_eq!((&strong, &aligned), (&Update::whole(drive), &Update::whole(Drive::Aligned)));
+            assert_eq!(strong.phases(old, new), aligned.phases(old, new), "{drive:?}");
+        }
+        let (runs, skip) = drive.waveform();
+        assert!(core::ptr::eq(runs, &table[..]), "{drive:?}");
+        assert_eq!(skip, Skip::Nothing);
+        // It counts toward the next full refresh, as `Aligned` does.
+        assert_eq!(drive.since_full(1), 2);
     }
-    let (table, skip) = Drive::StrongBlack.waveform();
-    assert!(core::ptr::eq(table, &waveform::STRONG_BLACK[..]));
-    assert_eq!(skip, Skip::Nothing);
-    // It counts toward the next full refresh, as `Aligned` does.
-    assert_eq!(Drive::StrongBlack.since_full(1), 2);
 }
 
 #[test]
 fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
     let drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Screen, TURN, STRONG_TURN] {
+    for change in [Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
         assert_eq!(drives.plan(&white, &black, change, |_| true), Some(Update::whole(Drive::Gc16)), "{change:?}");
     }
     assert_eq!(drives.plan(&white, &black, Change::Partial, |_| true).map(|u| u.drive()), Some(Drive::Tap));

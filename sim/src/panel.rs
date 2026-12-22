@@ -37,7 +37,7 @@ impl fmt::Display for Modeled {
         let Self { drive, phases, min_us } = self;
         let clear = match drive {
             Drive::Full => ", plus the clear",
-            Drive::Gc16 | Drive::Fast | Drive::Tap | Drive::Aligned | Drive::StrongBlack => "",
+            Drive::Gc16 | Drive::Fast | Drive::Tap | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => "",
         };
         write!(f, "update: {drive:?}, phases {phases:?} ({}) >= {} ms (lower bound{clear})", phases.len(), min_us / 1000)
     }
