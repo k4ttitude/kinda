@@ -28,7 +28,7 @@ use crate::{
     cover::{self, CoverError, Fit, Image},
     device::{Display, LockSource, Power},
     power::{self, Battery, Notice},
-    ruled,
+    ruled, statusbar,
     stats::{self, Event as StatsEvent, Timestamp, Tracker},
     library::{Library, Sort, View},
     screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent, RowState, Shelf},
@@ -443,6 +443,9 @@ pub struct Ui<S: Storage> {
     notice_title: &'static str,
     /// Ruled Lines settings (exercise 2); off until changed.
     ruled: ruled::Settings,
+    /// The status bar config, parsed once here so a redraw only renders it.
+    /// `statusbar::DEFAULT` until the settings screen can change it (M2).
+    status_bar: Result<statusbar::Config, statusbar::ParseError>,
     /// Reading Stats (exercise 3), once written.
     stats: Option<Tracker>,
     /// The time from the RTC, `None` while unset.
@@ -636,6 +639,7 @@ impl<S: Storage> Ui<S> {
             notice: String::new(),
             notice_title: s::CANT_OPEN,
             ruled: ruled::Settings::default(),
+            status_bar: statusbar::DEFAULT.parse(),
             stats: None,
             now: None,
             session: false,
@@ -1123,6 +1127,7 @@ impl<S: Storage> Ui<S> {
             notice: &self.notice,
             notice_title: self.notice_title,
             ruled: &self.ruled,
+            status_bar: self.status_bar.as_ref(),
             engine: self.engine.as_deref(),
             settings: &self.settings,
             families: &self.families,

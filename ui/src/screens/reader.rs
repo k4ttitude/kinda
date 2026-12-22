@@ -4,9 +4,12 @@
 //! the middle opens the menu).
 
 
-use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
+use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
-use super::{Ctx, Page, statusbar::draw_bar};
+use super::{
+    Ctx, Page,
+    statusbar::{bar_font, draw_bar},
+};
 use crate::{
     SCREEN_SIZE,
     controls::TapCommand,
@@ -17,15 +20,15 @@ use crate::{
     nav::Action,
     reader::Reader,
     ruled,
-    statusbar::{self, Battery, ReaderState, TextSize},
+    statusbar::{self, Battery, ReaderState},
     view::Frame,
 };
 
-/// Status bar text tops and the progress line, from `design/kinda.css`
-/// (`.sbar.top`, `.sbar.bottom`, `.sbar-progress`).
+/// Status bar text tops, from `design/kinda.css` (`.sbar.top`,
+/// `.sbar.bottom`). The design's `.sbar-progress` edge line has no setting:
+/// a bar holds a `progress_bar(..)` item instead.
 const TOP_BAR: i32 = 12;
 const BOTTOM_BAR: i32 = 14;
-const PROGRESS_BOTTOM: i32 = 4;
 
 pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
     page_under(frame, reader, ctx);
@@ -52,7 +55,7 @@ pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader
         frame.paint(|t| ruled::draw(reader.line_boxes(), ruled, reader.area(), t));
     }
     frame.paint(|t| reader.draw(t));
-    status_bar(frame, reader);
+    status_bar(frame, reader, ctx.status_bar);
 }
 
 /// What the status bar engine gets about the page.
@@ -78,9 +81,14 @@ pub fn state(reader: &Reader, battery: Option<Battery>) -> ReaderState<'_> {
     }
 }
 
-/// The status bar from exercise 1's engine with the default config. Until
-/// the engine exists, only the page in the chapter, centered at the bottom.
-fn status_bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader) {
+/// The status bar from exercise 1's engine, with the config `Ui` parsed
+/// once. Without the engine, only the page in the chapter, centered at the
+/// bottom.
+fn status_bar<D: DrawTarget<Color = Gray4>>(
+    frame: &mut Frame<'_, D>,
+    reader: &Reader,
+    config: Result<&statusbar::Config, &statusbar::ParseError>,
+) {
     let area = reader.area();
     let (left, width) = (area.top_left.x, area.size.width);
     let screen_h = SCREEN_SIZE.height as i32;
@@ -96,24 +104,15 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &R
             return font.draw_line(t, label.as_str(), Point::new(left, baseline), width, Align::Center, INK);
         }
         // A config that doesn't parse shows no bar; the settings screen says why.
-        let Ok(config) = statusbar::DEFAULT.parse::<statusbar::Config>() else { return Ok(()) };
+        let Ok(config) = config else { return Ok(()) };
         let rendered = config.render(&state(reader, battery));
-        let font = match rendered.text_size {
-            TextSize::Small => &text::REGULAR_20,
-            TextSize::Medium => &text::REGULAR_22,
-            TextSize::Large => &text::REGULAR_26,
-        };
         if let Some(bar) = &rendered.top {
-            draw_bar(t, font, bar, rendered.separators, left, width, TOP_BAR)?;
+            draw_bar(t, bar, left, width, TOP_BAR)?;
         }
         if let Some(bar) = &rendered.bottom {
-            draw_bar(t, font, bar, rendered.separators, left, width, screen_h - BOTTOM_BAR - font.line_height())?;
-        }
-        if let Some(progress) = rendered.progress {
-            let thick = progress.thickness.pixels();
-            let w = (width as f32 * progress.fraction.clamp(0.0, 1.0)) as u32;
-            let bar = Rectangle::new(Point::new(left, screen_h - PROGRESS_BOTTOM - thick as i32), Size::new(w, thick));
-            t.fill_solid(&bar, INK)?;
+            // Each bar has its own font, so the bottom one sits by its own height.
+            let top = screen_h - BOTTOM_BAR - bar_font(bar.text_size).line_height();
+            draw_bar(t, bar, left, width, top)?;
         }
         Ok(())
     });

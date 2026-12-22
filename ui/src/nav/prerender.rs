@@ -16,10 +16,6 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 use super::{Refresh, Screen, Ui};
 use crate::{power::Battery, reader::Reader, screens, statusbar, storage::Storage, view::Frame};
 
-/// Whether the status bar draws the battery. Until exercise 1's engine
-/// exists the bar shows only the page in the chapter. Once it does, its
-/// config may show the battery, so a battery change counts.
-const BAR_SHOWS_BATTERY: bool = statusbar::IMPLEMENTED;
 
 /// What a reader frame shows. Two frames with equal keys have the same
 /// pixels.
@@ -64,7 +60,14 @@ impl<S: Storage> Ui<S> {
             return None;
         }
         let reader = self.reader.as_ref()?;
-        Some(PageKey::new(reader, page, self.style, self.battery(), BAR_SHOWS_BATTERY))
+        Some(PageKey::new(reader, page, self.style, self.battery(), self.bar_shows_battery()))
+    }
+
+    /// Whether the status bar draws the battery, so a reading changes the
+    /// page. Without the engine the bar shows only the page in the chapter;
+    /// a config that doesn't parse shows no bar.
+    fn bar_shows_battery(&self) -> bool {
+        statusbar::IMPLEMENTED && self.status_bar.as_ref().is_ok_and(statusbar::Config::shows_battery)
     }
 
     /// Draws the page a forward turn would show next on `target`, whole, if
@@ -375,7 +378,7 @@ mod tests {
         assert!(prerender(&mut ui, &mut spare));
         ui.set_battery(Some(Battery { percent: 79, charging: false }));
         ui.handle(Event::Key(Key::Next));
-        if BAR_SHOWS_BATTERY {
+        if ui.bar_shows_battery() {
             assert_eq!(ui.take_prerendered(), None);
             assert_eq!(rendered(&mut ui), Some(Refresh::Turn));
         } else {

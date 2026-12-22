@@ -6,12 +6,10 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 /// The default config, in the format `Config` parses and prints. It matches
-/// the status bar in the design (`design/10-statusbar.html`).
+/// the status bar in the design (`design/10-statusbar.html`), except for the
+/// design's progress line along the page edge: the format has no such line,
+/// and a bar can hold a `progress_bar(..)` item instead.
 pub const DEFAULT: &str = "\
-position: both
-size: medium
-separators: off
-progress: thin
 top: left=book_title right=clock
 bottom: left=chapter_title center=page_in_chapter right=book_percent,battery
 ";
@@ -78,59 +76,65 @@ pub enum Weekday {
 /// The status bar, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rendered {
-    /// `None` when the config hides that bar.
+    /// `None` only when the config hides that bar with `shown=off`. A bar
+    /// the config doesn't mention shows, with empty slots.
     pub top: Option<Bar>,
     pub bottom: Option<Bar>,
-    pub text_size: TextSize,
-    /// Draw a thin line between neighbouring slots that have something.
-    pub separators: bool,
-    /// The book progress line along the bottom of the page. `None` when off
-    /// or when both bars are hidden.
-    pub progress: Option<ProgressBar>,
 }
 
-/// One bar's three slots.
+/// One bar: its three slots, and how this bar draws them. Each bar has its
+/// own text size and separators.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bar {
     pub left: Slot,
     pub center: Slot,
     pub right: Slot,
+    pub text_size: TextSize,
+    /// Draw a thin line between neighbouring slots that have something.
+    pub separators: bool,
 }
 
 /// What one slot shows, left to right. Empty when the slot has no items.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slot(pub Vec<Piece>);
 
-/// A piece of a slot: text, or the battery icon. Pieces are drawn edge to
-/// edge, so text carries its own spacing (`" 82%"` after the icon).
+/// A piece of a slot: text, the battery icon, or a progress bar. Pieces are
+/// drawn edge to edge, so text carries its own spacing (`" 82%"` after the
+/// icon).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     Text(String),
     /// `percent` is for an icon that shows the charge level.
     BatteryIcon { percent: u8, charging: bool },
+    /// The `progress_bar(thickness)` item: a bar that fills the width the
+    /// slot's other pieces leave. `fraction` is the book progress, from 0.0
+    /// to 1.0.
+    Progress {
+        fraction: f32,
+        thickness: Thickness,
+        /// Draw the unread part too, as a gray track, so the bar's length
+        /// shows at 0%. Set by `progress_bar(thin/track)`; off by default.
+        track: bool,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextSize {
     /// 20 px (`--status-xs`).
     Small,
-    /// 22 px (`--status-s`).
+    /// 22 px (`--status-s`). A bar's size when its line doesn't say.
+    #[default]
     Medium,
     /// 26 px (`--status-m`).
     Large,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ProgressBar {
-    /// How much of the bar is drawn, from 0.0 to 1.0: the book progress.
-    pub fraction: f32,
-    pub thickness: Thickness,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How thick a `progress_bar(..)` item draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Thickness {
     /// 2 px.
     Thin,
+    #[default]
     /// 4 px.
     Normal,
     /// 8 px.
@@ -148,7 +152,8 @@ impl Thickness {
 }
 
 /// A slot as plain text, with the battery icon written `[battery]` (or
-/// `[charging]`). The tests compare slots this way.
+/// `[charging]`) and a progress bar `[progress]`. The tests compare slots
+/// this way.
 impl fmt::Display for Slot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for piece in &self.0 {
@@ -156,6 +161,7 @@ impl fmt::Display for Slot {
                 Piece::Text(text) => f.write_str(text)?,
                 Piece::BatteryIcon { charging: false, .. } => f.write_str("[battery]")?,
                 Piece::BatteryIcon { charging: true, .. } => f.write_str("[charging]")?,
+                Piece::Progress { .. } => f.write_str("[progress]")?,
             }
         }
         Ok(())

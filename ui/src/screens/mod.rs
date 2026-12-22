@@ -55,6 +55,8 @@ pub struct Ctx<'a> {
     pub notice: &'a str,
     pub notice_title: &'a str,
     pub ruled: &'a ruled::Settings,
+    /// The parsed status bar config, or why it didn't parse.
+    pub status_bar: Result<&'a crate::statusbar::Config, &'a crate::statusbar::ParseError>,
     /// The reader's fonts, once loaded (the typography screens load them).
     pub engine: Option<&'a FontEngine>,
     pub settings: &'a Settings,
@@ -179,7 +181,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Settings => settings(frame, ctx.version),
         Screen::About => about(frame, ctx.version),
         Screen::ReaderDefaults => reader_defaults(frame),
-        Screen::StatusBar { page } => statusbar::build(frame, page),
+        Screen::StatusBar { page } => statusbar::build(frame, ctx.status_bar, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
         Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
