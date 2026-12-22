@@ -195,8 +195,7 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 .preview.short { height: 212px; }
 .preview.ruled .txt { background: var(--rule-dashed); padding-bottom: 96px; text-align: left; }
 .preview .sbar { position: static; margin-top: var(--sp-2); }
-.preview .bar { height: 4px; margin-top: var(--sp-1); position: relative; }
-.preview .bar > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink); }
+.preview .sbar:first-child { margin-top: 0; }
 
 /* Font sample line in a font row. */
 .sample { font-size: var(--fs-m); }
@@ -310,8 +309,11 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 .sbar .sr { text-align: right; }
 .sbar .sc { flex: none; }
 .sbar img { width: 28px; height: 28px; display: inline-block; vertical-align: middle; }
-.sbar-progress { position: absolute; left: var(--read-margin-x); right: var(--read-margin-x); bottom: 4px; height: 4px; }
-.sbar-progress > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--g0); }
+/* A slot with a progress bar, which fills what the slot's other items leave. The unread part is an optional track. */
+.sbar .fill { display: flex; align-items: center; gap: 6px; }
+.sbar .fill > span { flex: none; }
+.sbar .pbar { flex: 1; height: 4px; background: var(--stroke); }
+.sbar .pbar > i { display: block; height: 100%; background: var(--ink); }
 
 /* Ruled Lines, dashed, 2 px, 6 px under the baseline of each 48 px line. */
 :root { --rule-dashed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='48'%3E%3Crect x='0' y='41' width='10' height='2'/%3E%3C/svg%3E"); }

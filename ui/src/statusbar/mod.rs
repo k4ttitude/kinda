@@ -16,6 +16,7 @@
 //! The reader and the settings preview parse the config once (`Ui` keeps
 //! it) and call `render` on every draw.
 
+mod edit;
 mod io;
 mod parse;
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 use core::{fmt, fmt::Write as _, mem, str::FromStr};
 
 use alloc::{format, string::String, vec::Vec};
+pub use edit::*;
 pub use io::*;
 
 /// The engine works, so the reader and the settings screen use it. `false`

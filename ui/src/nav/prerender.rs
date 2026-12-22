@@ -69,10 +69,9 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Whether the status bar draws the battery, so a reading changes the
-    /// page. Without the engine the bar shows only the page in the chapter;
-    /// a config that doesn't parse shows no bar.
+    /// page. Without the engine the bar shows only the page in the chapter.
     fn bar_shows_battery(&self) -> bool {
-        statusbar::IMPLEMENTED && self.status_bar.as_ref().is_ok_and(statusbar::Config::shows_battery)
+        statusbar::IMPLEMENTED && self.status_bar.shows_battery()
     }
 
     /// Draws the page a forward turn would show next on `target`, whole, if

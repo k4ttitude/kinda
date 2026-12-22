@@ -445,7 +445,9 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
         if let Some(value) = row.value {
             let font = &text::REGULAR_26;
-            let w = font.width(value).min(right - left).max(0);
+            // A long value is cut before it takes room from the label.
+            let label_w = if row.current || row.bold { &text::BOLD_30 } else { &text::REGULAR_30 }.width(row.label);
+            let w = font.width(value).min(right - left - label_w - ROW_GAP).max(0);
             self.text(font, value, Point::new(right - w, y + (h - font.line_height()) / 2), w as u32, Align::Right, INK);
             right -= w + ROW_GAP;
         }
@@ -710,6 +712,11 @@ impl<'a> Row<'a> {
     /// A row that opens `action`, with a chevron.
     pub const fn link(label: &'a str, action: Action) -> Self {
         Self { label, sub: None, value: None, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+    }
+
+    /// A row that does `action` in place, without a chevron.
+    pub const fn act(label: &'a str, action: Action) -> Self {
+        Self { chevron: false, ..Self::link(label, action) }
     }
 
     /// One choice of a list: a check mark if `on`, no chevron (`13-settings-key`).

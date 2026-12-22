@@ -345,8 +345,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("reader-defaults", Some(tap(300, 2 + 48 + 96 + 120 + 60))),
         ("statusbar", Some(tap(300, 2 + 48 + 96 + 96 + 48))),
         ("statusbar-2", Some(Event::Key(Key::Next))),
-        ("stub-option", Some(tap(300, 2 + 48 + 96 + 274 + 48))),
-        ("home-from-stub", Some(Event::Key(Key::Home))),
+        ("home-from-statusbar", Some(Event::Key(Key::Home))),
         // Home's "Library" header. It sits here until a book has been opened;
         // after that Continue reading and the heatmap push it down to y 820.
         ("library-indexing", Some(tap(300, HOME_LIBRARY_NO_BOOK_Y))),
@@ -548,43 +547,85 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
-    typography_shots(dir, n + 6)
+    let n = typography_shots(dir, n + 6)?;
+    status_bar_shots(dir, n)
 }
 
 /// Book fonts and hyphenation on a card of its own holding only the test
 /// book that embeds fonts (`ui/src/reader/testdata/fonts.py`): its first
 /// page in the reader's font, the Features page, the same page in the
 /// book's fonts, then its long words hyphenated and with Hyphenation off.
-fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
-    let card = std::env::temp_dir().join("kinda-sim-fonts-sd");
-    if card.exists() {
-        std::fs::remove_dir_all(&card)?;
-    }
-    std::fs::create_dir_all(&card)?;
-    std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
+fn typography_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let features_row = |row: i32| tap(300, 2 + 48 + 96 + 236 + 64 + row * 96 + 48);
     let features = [tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)];
     let hyphens_off = [features.as_slice(), &[features_row(0), tap(40, 90), tap(342, 600)]].concat();
-    let steps: [(&str, &[Event]); 7] = [
-        ("fonts-reader", &[tap(300, HOME_LIBRARY_NO_BOOK_Y), tap(300, 2 + 48 + 96 + 96 + 54)]),
+    book_shots(dir, n, "kinda-sim-fonts-sd", &[
+        ("fonts-reader", &OPEN_FIRST_BOOK),
         ("fonts-features", &features),
         ("fonts-book-on", &[features_row(1)]),
         ("fonts-book", &[tap(40, 90), tap(342, 600)]),
         ("fonts-book-2", &[Event::Key(Key::Next)]),
         ("hyphens-on", &[Event::Key(Key::Next), Event::Key(Key::Next)]),
         ("hyphens-off", &hyphens_off),
-    ];
+    ])
+}
+
+/// The status bar settings from the reader menu, on a card of their own so
+/// the other walks keep the default bars: a slot gets a progress bar, which
+/// is restyled and moved, then the reader page shows it all.
+fn status_bar_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    // Rows under the preview box, and under a bar page's group title too.
+    let row = |row: i32| tap(300, 2 + 48 + 96 + 274 + row * 96 + 48);
+    let bar_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
+    let pick = |row: i32| tap(300, 2 + 48 + 96 + row * 96 + 48);
+    let back = tap(40, 90);
+    book_shots(dir, n, "kinda-sim-statusbar-sd", &[
+        ("bars-reader", &OPEN_FIRST_BOOK),
+        // The menu's Status tool is its last.
+        ("bars-top", &[tap(342, 600), tap(614, 1160)]),
+        // Clock, the date and the battery icon beside it, 3 items.
+        ("bars-top-right", &[bar_row(5)]),
+        ("bars-add", &[row(1)]),
+        ("bars-top-right-3", &[pick(0), row(2), pick(1)]),
+        ("bars-bottom-right", &[back, Event::Key(Key::Next), bar_row(5)]),
+        // The progress bar is the last of the 12 items left, on page 2.
+        ("bars-add-2", &[row(2), Event::Key(Key::Next)]),
+        ("bars-progress", &[pick(1), row(2)]),
+        ("bars-progress-thick", &[tap(600, 2 + 48 + 96 + 274 + 48), row(1)]),
+        ("bars-progress-first", &[row(2), row(2)]),
+        ("bars-bottom-summary", &[back, back]),
+        ("bars-bottom-large", &[tap(600, 2 + 48 + 96 + 274 + 64 + 96 + 48), bar_row(2)]),
+        ("bars-top-hidden", &[Event::Key(Key::Prev), bar_row(0)]),
+        ("bars-reader-changed", &[bar_row(0), back, tap(342, 600)]),
+    ])?;
+    Ok(())
+}
+
+/// From home on a fresh card, the library, then its first book.
+const OPEN_FIRST_BOOK: [Event; 2] =
+    [Event::Tap(Point::new(300, HOME_LIBRARY_NO_BOOK_Y)), Event::Tap(Point::new(300, 2 + 48 + 96 + 96 + 54))];
+
+/// Runs `steps` on a fresh card `card_name` holding only the fonts test
+/// book, and shoots the screen after each. Returns the next shot's number.
+fn book_shots(dir: &Path, n: usize, card_name: &str, steps: &[(&str, &[Event])]) -> Result<usize, Box<dyn Error>> {
+    let card = std::env::temp_dir().join(card_name);
+    if card.exists() {
+        std::fs::remove_dir_all(&card)?;
+    }
+    std::fs::create_dir_all(&card)?;
+    std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
     let mut ui = Ui::new(DirStorage::new(card));
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let mut model = Panel::new();
     let mut ms = 0;
-    for (i, (name, events)) in steps.into_iter().enumerate() {
+    for (i, (name, events)) in steps.iter().enumerate() {
         // The step's last update, if its final draw has none of its own.
         let mut step_update = None;
-        for &event in events {
+        for &event in *events {
             ui.handle(event);
             let Ok(refresh) = ui.render(&mut fb);
             step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
@@ -603,7 +644,7 @@ fn typography_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
         let fonts = ui.reader().map_or(0, kinda_ui::reader::Reader::font_bytes);
         println!("{}: {:?} {refresh:?}{}, book fonts {fonts} bytes", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
-    Ok(())
+    Ok(n + steps.len())
 }
 
 /// Shows `fb` on the modeled panel, if the UI drew something.

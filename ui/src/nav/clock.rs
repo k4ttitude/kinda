@@ -40,7 +40,7 @@ impl<S: Storage> Ui<S> {
         if !statusbar::IMPLEMENTED || self.screen() != Screen::Reader || self.reader.is_none() {
             return None;
         }
-        let config = self.status_bar.as_ref().ok()?;
+        let config = &self.status_bar;
         if config.shows_clock() {
             Some(Timestamp::MINUTE)
         } else if config.shows_date() {
@@ -101,8 +101,7 @@ mod tests {
     }
 
     fn with_bar(ui: &mut Ui, config: &str) {
-        ui.status_bar = config.parse();
-        assert!(ui.status_bar.is_ok(), "{config:?} parses");
+        ui.status_bar = config.parse().expect("the test's config parses");
     }
 
     #[test]

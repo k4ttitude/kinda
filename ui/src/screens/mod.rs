@@ -20,6 +20,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 pub use controls::PAGES as CONTROLS_PAGES;
 pub use power::Lock;
+pub use statusbar::{PAGES as STATUS_BAR_PAGES, add_pages as status_add_pages};
 
 use crate::{
     controls::Controls,
@@ -57,8 +58,7 @@ pub struct Ctx<'a> {
     pub notice: &'a str,
     pub notice_title: &'a str,
     pub ruled: &'a ruled::Settings,
-    /// The parsed status bar config, or why it didn't parse.
-    pub status_bar: Result<&'a crate::statusbar::Config, &'a crate::statusbar::ParseError>,
+    pub status_bar: &'a crate::statusbar::Config,
     /// The reader's fonts, once loaded (the typography screens load them).
     pub engine: Option<&'a FontEngine>,
     pub settings: &'a Settings,
@@ -183,7 +183,10 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Settings => settings(frame, ctx.version),
         Screen::About => about(frame, ctx.version),
         Screen::ReaderDefaults => reader_defaults(frame),
-        Screen::StatusBar { page } => statusbar::build(frame, ctx.status_bar, page),
+        Screen::StatusBar { page } => statusbar::bar(frame, ctx.status_bar, page),
+        Screen::StatusSlot(slot) => statusbar::slot(frame, ctx.status_bar, slot),
+        Screen::StatusItem { slot, index } => statusbar::item(frame, ctx.status_bar, slot, index),
+        Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
         Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
@@ -324,7 +327,6 @@ fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
-        Stub::StatusBarOption => (s::STATUS_BAR, Icon::Statusbar, s::STUB_STATUS_BAR_OPTION),
         Stub::RuledLines => (s::RULED_LINES, Icon::Ruled, s::STUB_RULED_LINES),
     }
 }
@@ -343,7 +345,6 @@ mod tests {
             Stub::TypographyOption,
             Stub::WiFi,
             Stub::Fonts,
-            Stub::StatusBarOption,
             Stub::RuledLines,
         ];
         // The empty state's body font (`Frame::empty`).
