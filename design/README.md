@@ -54,7 +54,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens Files, a screen of its own with File browser and File transfer under a header with a back button, like Settings. The space above the last row is intended, to set it apart.
 18. **Don't repeat information.** No book count next to "+210 more", no stats row when the heatmap already leads to stats, no On/Off next to a toggle.
 19. **Progress bars draw only the read part.** No track, no outline, no end dot. The reader's status bar line works the same way.
-20. **Icons are simple and temporary.** The set in `icons/` is a stand-in, to be refined later. Keep new icons as plain line drawings on the 40 px grid.
+20. **Icons come from Tabler.** Take a new icon from the same version (3.61.0) of the [Tabler set](https://tabler.io/icons), outline style. The filled style is only for the bolt and shift when it is on.
 
 ## Lock and boot screens
 
@@ -64,7 +64,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 
 ## Tokens
 
-All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are 40×40 SVGs in `icons/`, drawn with 3 px square-capped strokes.
+All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are Tabler SVGs in `icons/`, on its 24-unit grid with 2-unit round strokes. The battery icons are cropped to 18 units with 1.5-unit strokes, so their charge bars stay apart at 30 px.
 
 | Token | Value | Use |
 |---|---|---|

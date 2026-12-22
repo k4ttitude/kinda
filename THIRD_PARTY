@@ -33,6 +33,16 @@ ui/src/reader/hyphen.rs
   copyright notice and this notice are preserved."
 
 
+Icons
+-----
+
+design/icons/*.svg, compiled into the firmware as bitmaps
+  Tabler Icons 3.61.0 (https://github.com/tabler/tabler-icons), with the
+  markup trimmed and the battery icons cropped and thinned
+  Copyright (c) 2020-2026 Paweł Kuna
+  License: MIT (text below)
+
+
 Code ported from MIT projects
 -----------------------------
 
