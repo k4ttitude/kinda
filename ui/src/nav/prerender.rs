@@ -7,8 +7,9 @@
 //!
 //! The spare frame is keyed on what the reader page's pixels depend on: the
 //! book, the chapter, the page, a style counter that every `mark` bumps
-//! (settings, fonts, jumps, any other screen), and the battery when the
-//! status bar shows it. Menus, go to and overlays use the marks that don't
+//! (settings, fonts, jumps, any other screen), the battery when the status
+//! bar shows it, and the minute (or the day) when it shows the clock (or
+//! the date). Menus, go to and overlays use the marks that don't
 //! bump, so opening and closing them keeps the spare frame.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
@@ -28,17 +29,21 @@ pub(super) struct PageKey {
     page: usize,
     /// `None` when the bar doesn't show it, so a reading doesn't count.
     battery: Option<Battery>,
+    /// `Ui::bar_clock`: the minute or the day the bar's clock shows, `None`
+    /// when it shows neither, so a page drawn ahead lasts across minutes.
+    clock: Option<u64>,
 }
 
 impl PageKey {
     /// The key of `reader`'s page `page` in its open chapter.
-    fn new(reader: &Reader, page: usize, style: u32, battery: Option<Battery>, bar_shows_battery: bool) -> Self {
+    fn new(reader: &Reader, page: usize, style: u32, battery: Option<Battery>, bar_shows_battery: bool, clock: Option<u64>) -> Self {
         Self {
             book: fnv1a(reader.book().path.as_bytes()),
             style,
             chapter: reader.position().chapter,
             page,
             battery: battery.filter(|_| bar_shows_battery),
+            clock,
         }
     }
 }
@@ -60,7 +65,7 @@ impl<S: Storage> Ui<S> {
             return None;
         }
         let reader = self.reader.as_ref()?;
-        Some(PageKey::new(reader, page, self.style, self.battery(), self.bar_shows_battery()))
+        Some(PageKey::new(reader, page, self.style, self.battery(), self.bar_shows_battery(), self.bar_clock()))
     }
 
     /// Whether the status bar draws the battery, so a reading changes the
@@ -135,6 +140,8 @@ impl<S: Storage> Ui<S> {
         // What `render` records about the frame it drew.
         self.drawn = self.covered();
         self.darkness_row_drawn = self.render.antialias;
+        // Equal keys: the spare frame shows this clock.
+        self.clock_drawn = self.bar_clock();
         Some(refresh)
     }
 }
@@ -391,20 +398,20 @@ mod tests {
         let reader = reading();
         let reader = reader.reader().expect("open");
         let (full, low) = (Some(Battery { percent: 80, charging: false }), Some(Battery { percent: 79, charging: false }));
-        assert_ne!(PageKey::new(reader, 1, 0, full, true), PageKey::new(reader, 1, 0, low, true));
-        assert_ne!(PageKey::new(reader, 1, 0, full, true), PageKey::new(reader, 1, 0, None, true));
-        assert_eq!(PageKey::new(reader, 1, 0, full, false), PageKey::new(reader, 1, 0, low, false));
+        assert_ne!(PageKey::new(reader, 1, 0, full, true, None), PageKey::new(reader, 1, 0, low, true, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, true, None), PageKey::new(reader, 1, 0, None, true, None));
+        assert_eq!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 1, 0, low, false, None));
         // The page and the style always count.
-        assert_ne!(PageKey::new(reader, 1, 0, full, false), PageKey::new(reader, 2, 0, full, false));
-        assert_ne!(PageKey::new(reader, 1, 0, full, false), PageKey::new(reader, 1, 1, full, false));
+        assert_ne!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 2, 0, full, false, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 1, 1, full, false, None));
     }
 
     #[test]
     fn another_book_has_another_key() {
         let mut ui = reading_with(&[("/c.txt", b"Chapter 1\n\nOther words.")]);
-        let b = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false));
+        let b = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None));
         ui.open_book("/c.txt");
-        let c = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false));
+        let c = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None));
         assert!(b.is_some() && c.is_some());
         assert_ne!(b, c);
     }

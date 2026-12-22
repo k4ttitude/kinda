@@ -9,6 +9,8 @@ mod menu;
 pub mod overlay;
 mod power;
 mod reader;
+#[cfg(test)]
+pub(crate) use reader::state as reader_state;
 mod statusbar;
 mod typography;
 

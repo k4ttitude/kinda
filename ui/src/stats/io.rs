@@ -9,6 +9,7 @@ pub struct Timestamp(pub u64);
 
 impl Timestamp {
     pub const MINUTE: u64 = 60;
+    pub const HOUR: u64 = 60 * 60;
     pub const DAY: u64 = 24 * 60 * 60;
 
     /// Days since 2000-01-01; the same number means the same date.

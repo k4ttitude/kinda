@@ -17,10 +17,12 @@ use crate::{
         INK,
         text::{self, Align, Buf},
     },
+    library::civil,
     nav::Action,
     reader::Reader,
     ruled,
-    statusbar::{self, Battery, ReaderState},
+    stats::Timestamp,
+    statusbar::{self, Battery, Date, ReaderState, Time, Weekday},
     view::Frame,
 };
 
@@ -55,11 +57,12 @@ pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader
         frame.paint(|t| ruled::draw(reader.line_boxes(), ruled, reader.area(), t));
     }
     frame.paint(|t| reader.draw(t));
-    status_bar(frame, reader, ctx.status_bar);
+    status_bar(frame, reader, ctx.status_bar, ctx.now);
 }
 
-/// What the status bar engine gets about the page.
-pub fn state(reader: &Reader, battery: Option<Battery>) -> ReaderState<'_> {
+/// What the status bar engine gets about the page. `now` is the RTC time,
+/// `None` while it isn't set: the bar then shows `--:--`.
+pub fn state(reader: &Reader, battery: Option<Battery>, now: Option<Timestamp>) -> ReaderState<'_> {
     let (page, pages) = reader.page_in_chapter();
     ReaderState {
         book_title: &reader.book().title,
@@ -69,16 +72,45 @@ pub fn state(reader: &Reader, battery: Option<Battery>) -> ReaderState<'_> {
         page: reader.book().stable_page(reader.position()),
         book_progress: reader.progress(),
         chapter_progress: (page + 1) as f32 / pages as f32,
-        // Estimates need reading history (exercise 3); the clock comes
-        // with the RTC. Anything here that changes without a `mark` (the
-        // clock, the estimates) must join `PageKey` in `nav/prerender.rs`,
-        // or a page drawn ahead shows the old value.
+        // Estimates need reading history (exercise 3). Anything here that
+        // changes without a `mark` (the clock, the estimates) must join
+        // `PageKey` in `nav/prerender.rs`, or a page drawn ahead shows the
+        // old value; the clock does, through `Ui::bar_clock`.
         minutes_left_in_chapter: None,
         minutes_left_in_book: None,
         battery,
-        time: None,
-        date: None,
+        time: now.and_then(time_of_day),
+        date: now.and_then(date),
     }
+}
+
+/// 2000-01-01, day 0 of `Timestamp`, was a Saturday.
+const WEEKDAYS: [Weekday; 7] = [
+    Weekday::Saturday,
+    Weekday::Sunday,
+    Weekday::Monday,
+    Weekday::Tuesday,
+    Weekday::Wednesday,
+    Weekday::Thursday,
+    Weekday::Friday,
+];
+
+/// The hour and minute of `now`. Always `Some`; an `Option` so a value
+/// that didn't fit would show `--:--`, not a wrong time.
+fn time_of_day(now: Timestamp) -> Option<Time> {
+    let seconds = now.0 % Timestamp::DAY;
+    Some(Time {
+        hour: u8::try_from(seconds / Timestamp::HOUR).ok()?,
+        minute: u8::try_from(seconds % Timestamp::HOUR / Timestamp::MINUTE).ok()?,
+    })
+}
+
+/// The month, day and weekday of `now`.
+fn date(now: Timestamp) -> Option<Date> {
+    let day = now.day();
+    let (_, month, day_of_month) = civil(day);
+    let weekday = *WEEKDAYS.get(usize::try_from(day % 7).ok()?)?;
+    Some(Date { month, day: day_of_month, weekday })
 }
 
 /// The status bar from exercise 1's engine, with the config `Ui` parsed
@@ -88,6 +120,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(
     frame: &mut Frame<'_, D>,
     reader: &Reader,
     config: Result<&statusbar::Config, &statusbar::ParseError>,
+    now: Option<Timestamp>,
 ) {
     let area = reader.area();
     let (left, width) = (area.top_left.x, area.size.width);
@@ -105,7 +138,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(
         }
         // A config that doesn't parse shows no bar; the settings screen says why.
         let Ok(config) = config else { return Ok(()) };
-        let rendered = config.render(&state(reader, battery));
+        let rendered = config.render(&state(reader, battery, now));
         if let Some(bar) = &rendered.top {
             draw_bar(t, bar, left, width, TOP_BAR)?;
         }

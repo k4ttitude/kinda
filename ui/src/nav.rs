@@ -5,6 +5,7 @@
 //! works by touch alone, lists are paged (PREV, NEXT, the volume keys and
 //! swipes turn pages), and taps change only black and white pixels.
 
+mod clock;
 mod library;
 mod prerender;
 
@@ -448,8 +449,13 @@ pub struct Ui<S: Storage> {
     status_bar: Result<statusbar::Config, statusbar::ParseError>,
     /// Reading Stats (exercise 3), once written.
     stats: Option<Tracker>,
-    /// The time from the RTC, `None` while unset.
+    /// The time from the RTC at the last `set_time`, `None` while unset.
+    /// `now()` moves it on by the `tick` clock.
     now: Option<Timestamp>,
+    /// The `tick` clock at the last `set_time`.
+    now_set_ms: u64,
+    /// `bar_clock()` as the last render drew it.
+    clock_drawn: Option<u64>,
     /// A stats session is open: `Opened` was sent without `Closed`.
     session: bool,
     /// The battery and whether its warning showed.
@@ -642,6 +648,8 @@ impl<S: Storage> Ui<S> {
             status_bar: statusbar::DEFAULT.parse(),
             stats: None,
             now: None,
+            now_set_ms: 0,
+            clock_drawn: None,
             session: false,
             power: power::Monitor::default(),
             overlay: None,
@@ -819,7 +827,7 @@ impl<S: Storage> Ui<S> {
     /// everything and closes the card. Call it last: the card stays closed.
     pub fn sleep(&mut self) {
         self.load_stats();
-        let at = self.now;
+        let at = self.now();
         if let Some(stats) = &mut self.stats {
             stats.record(StatsEvent::Sleeping { at }, &mut self.storage);
         }
@@ -828,14 +836,9 @@ impl<S: Storage> Ui<S> {
         self.storage.close();
     }
 
-    /// The time of day from the RTC, `None` while it isn't set. Reading
-    /// Stats stamps events with it.
-    pub fn set_time(&mut self, now: Option<Timestamp>) {
-        self.now = now;
-    }
-
-    /// The time since start, in ms. Call it before `handle` and
-    /// `set_battery`, and again at `deadline`: a toast goes then.
+    /// The time since start, in ms. Call it before `handle`, `set_battery`
+    /// and `set_time`, and again at `deadline`: a toast goes then, and the
+    /// status bar's clock turns.
     pub fn tick(&mut self, ms: u64) {
         self.clock_ms = ms;
         if self.overlay_until.is_some_and(|until| ms >= until) {
@@ -844,6 +847,7 @@ impl<S: Storage> Ui<S> {
         if self.sleep_at().is_some_and(|at| ms >= at) {
             self.sleep_wanted = true;
         }
+        self.mark_if_bar_clock_changed();
     }
 
     /// Whether a modal popup (indexing) is up. Part of what the user saw: a
@@ -870,7 +874,7 @@ impl<S: Storage> Ui<S> {
     /// make), that's now: it runs a step at a time, between inputs.
     pub fn deadline(&self) -> Option<u64> {
         let work = self.library_work().then_some(self.clock_ms);
-        [self.overlay_until, self.sleep_at(), work].into_iter().flatten().min()
+        [self.overlay_until, self.sleep_at(), work, self.bar_clock_deadline()].into_iter().flatten().min()
     }
 
     /// When Kinda sleeps if nothing happens, unless it never does.
@@ -1060,19 +1064,21 @@ impl<S: Storage> Ui<S> {
         // Reading while the reader page is anywhere on the stack: a detour to
         // the status bar settings from the menu isn't a new session.
         let reading = self.stack.contains(&Screen::Reader);
-        let Ui { stats: Some(stats), reader: Some(reader), storage, now, session, .. } = self else { return };
+        let now = self.now();
+        let Ui { stats: Some(stats), reader: Some(reader), storage, session, .. } = self else { return };
         if reading != *session {
             let book = reader.book().path.as_str();
-            let event = if reading { StatsEvent::Opened { book, at: *now } } else { StatsEvent::Closed { book, at: *now } };
+            let event = if reading { StatsEvent::Opened { book, at: now } } else { StatsEvent::Closed { book, at: now } };
             stats.record(event, storage);
             *session = reading;
         }
     }
 
     fn save(&mut self, force: bool) {
+        let now = self.now();
         if let Some(reader) = &mut self.reader {
             #[expect(clippy::let_underscore_must_use, reason = "A failed save keeps the position marked unsaved for the next try.")]
-            let _ = reader.save(&mut self.storage, force, self.now);
+            let _ = reader.save(&mut self.storage, force, now);
         }
     }
 
@@ -1121,7 +1127,7 @@ impl<S: Storage> Ui<S> {
             library: self.library.as_ref().map(Result::as_ref),
             library_page: &self.library_page,
             details: self.details.as_ref(),
-            now: self.now,
+            now: self.now(),
             shelf: &self.shelf,
             version: self.version,
             notice: &self.notice,
@@ -1749,11 +1755,12 @@ impl<S: Storage> Ui<S> {
         let screen = self.screen();
         match screen {
             Screen::Reader => {
+                let now = self.now();
                 if let Some(reader) = &mut self.reader {
                     match reader.turn(&mut self.storage, delta > 0) {
                         Ok(true) => {
                             if let Some(stats) = &mut self.stats {
-                                let event = StatsEvent::PageTurned { book: reader.book().path.as_str(), at: self.now, forward: delta > 0 };
+                                let event = StatsEvent::PageTurned { book: reader.book().path.as_str(), at: now, forward: delta > 0 };
                                 stats.record(event, &mut self.storage);
                             }
                             // Same look: the page key tells pages apart.
@@ -1876,6 +1883,7 @@ impl<S: Storage> Ui<S> {
     pub fn render<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<Option<Refresh>, D::Error> {
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
         self.sync_style();
+        self.clock_drawn = self.bar_clock();
         let battery = self.battery();
         let overlay_only = core::mem::take(&mut self.overlay_only) && self.overlay.is_some();
         let kept = core::mem::take(&mut self.page_kept);

@@ -198,11 +198,25 @@ impl Config {
     /// Whether a shown bar holds a battery item, so a new battery reading
     /// changes what the page shows.
     pub fn shows_battery(&self) -> bool {
-        [&self.top, &self.bottom].into_iter().filter(|bar| bar.shown).any(|bar| {
-            bar.left.iter().chain(&bar.center).chain(&bar.right).any(|item| {
-                matches!(item, Item::Battery | Item::BatteryIcon | Item::BatteryPercent)
-            })
-        })
+        self.shows(|item| matches!(item, Item::Battery | Item::BatteryIcon | Item::BatteryPercent))
+    }
+
+    /// Whether a shown bar holds the clock, so the page changes each minute.
+    pub fn shows_clock(&self) -> bool {
+        self.shows(|item| matches!(item, Item::Clock))
+    }
+
+    /// Whether a shown bar holds the date, so the page changes each day.
+    pub fn shows_date(&self) -> bool {
+        self.shows(|item| matches!(item, Item::Date))
+    }
+
+    /// Whether a shown bar holds an item `wanted` picks.
+    fn shows(&self, wanted: impl Fn(&Item) -> bool) -> bool {
+        [&self.top, &self.bottom]
+            .into_iter()
+            .filter(|bar| bar.shown)
+            .any(|bar| bar.left.iter().chain(&bar.center).chain(&bar.right).any(&wanted))
     }
 }
 
@@ -423,6 +437,18 @@ mod render_tests {
         assert!(shows("top: left=battery_icon"));
         assert!(!shows("top: left=clock right=progress_bar"));
         assert!(!shows("top: shown=off left=battery"));
+    }
+
+    #[test]
+    fn shows_clock_and_date_only_for_a_shown_bar_with_that_item() {
+        let parse = |s: &str| s.parse::<Config>().expect("parses");
+        assert!(parse(DEFAULT).shows_clock());
+        assert!(!parse(DEFAULT).shows_date());
+        assert!(parse("bottom: center=date").shows_date());
+        assert!(!parse("bottom: center=date").shows_clock());
+        assert!(!parse("top: shown=off right=clock,date").shows_clock());
+        assert!(!parse("top: shown=off right=clock,date").shows_date());
+        assert!(!parse("top: left=book_title right=battery").shows_clock());
     }
 
     #[test]

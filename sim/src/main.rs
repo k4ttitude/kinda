@@ -139,6 +139,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         let now_ms = started.elapsed().as_millis() as u64;
         ui.tick(now_ms);
+        // The host clock as the RTC: the status bar's minute turns on time.
+        ui.set_time(local_time(utc_offset));
         gestures.set_holds(ui.hold_keys());
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
@@ -425,6 +427,9 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let mut ui = Ui::new(storage);
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
+    // A fixed time, so the reader's status bar shows a clock and two runs
+    // give the same shots: 2026-12-22 14:05:30.
+    ui.set_time(Some(kinda_ui::stats::Timestamp(851_263_530)));
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let mut model = Panel::new();
     let steps_len = steps.len();

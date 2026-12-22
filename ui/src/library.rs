@@ -478,7 +478,7 @@ pub fn when(at: Timestamp, now: Option<Timestamp>) -> Buf<24> {
 /// Howard Hinnant's `civil_from_days`, counted from 1600-03-01 (one 400-year
 /// era before 2000-03-01, day 60), so every step stays positive and a leap
 /// day comes last in its year.
-fn civil(days: u64) -> (u64, u8, u8) {
+pub(crate) fn civil(days: u64) -> (u64, u8, u8) {
     const ERA: u64 = 146_097;
     let z = days + ERA - 60;
     let (era, doe) = (z / ERA, z % ERA);
