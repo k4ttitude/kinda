@@ -188,7 +188,7 @@ pub struct Layout {
     pub pages: Vec<u32>,
 }
 
-/// A text line's box, for Ruled Lines (exercise 2). Screen coordinates.
+/// A text line's box, for Ruled Lines. Screen coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineBox {
     pub baseline: i32,

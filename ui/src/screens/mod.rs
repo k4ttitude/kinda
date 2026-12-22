@@ -194,6 +194,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
+        Screen::RuledLines => typography::ruled_lines(frame, ctx.engine, ctx.settings, ctx.ruled),
         Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
         Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
             (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx),
@@ -336,7 +337,6 @@ fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
-        Stub::RuledLines => (s::RULED_LINES, Icon::Ruled, s::STUB_RULED_LINES),
     }
 }
 
@@ -354,7 +354,6 @@ mod tests {
             Stub::TypographyOption,
             Stub::WiFi,
             Stub::Fonts,
-            Stub::RuledLines,
         ];
         // The empty state's body font (`Frame::empty`).
         let p = &text::REGULAR_30;

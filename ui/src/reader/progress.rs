@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Position, engine::Render};
 use crate::{
+    ruled,
     stats::Timestamp,
     storage::{Storage, StorageError},
 };
@@ -75,6 +76,9 @@ pub struct State {
     /// Anti-aliasing, text weight and hinting; the defaults when unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub render: Option<Render>,
+    /// Ruled Lines; off, in the design's style, when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub ruled: Option<ruled::Settings>,
 }
 
 /// Reads a typography field leniently: a value this firmware can't read

@@ -558,6 +558,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     }
     let n = typography_shots(dir, n + 6)?;
     let n = status_bar_shots(dir, n)?;
+    let n = ruled_shots(dir, n)?;
     clock_shots(dir, n)
 }
 
@@ -615,6 +616,32 @@ fn status_bar_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
         ("bars-left-60", &[row(2), pick(1)]),
         ("bars-top-hidden", &[back, back, Event::Key(Key::Prev), bar_row(0)]),
         ("bars-reader-changed", &[bar_row(0), back, tap(342, 600)]),
+    ])
+}
+
+/// Ruled Lines from the reader menu, on a card of their own so the other
+/// walks keep plain pages: each style and gray in the sample and on a page.
+fn ruled_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    let row = |x: i32, row: i32| tap(x, 2 + 48 + 96 + 274 + row * 96 + 48);
+    // Back to the menu, then a tap on the page closes it; and back again.
+    let page = [tap(40, 90), tap(342, 600)];
+    // The menu's Lines tool is its fourth.
+    let settings = [tap(342, 600), tap(478, 1160)];
+    let with = |tap: Event| [settings.as_slice(), &[tap]].concat();
+    book_shots(dir, n, "kinda-sim-ruled-sd", &[
+        ("ruled-reader-off", &OPEN_FIRST_BOOK),
+        ("ruled-settings-off", &settings),
+        ("ruled-settings-on", &[row(100, 0)]),
+        ("ruled-dashed", &page),
+        ("ruled-menu", &[tap(342, 600)]),
+        ("ruled-next", &[tap(342, 600), Event::Key(Key::Next)]),
+        ("ruled-settings-dotted", &with(row(600, 1))),
+        ("ruled-dotted", &page),
+        ("ruled-settings-light", &[settings.as_slice(), &[row(310, 1), row(600, 2), row(600, 3)]].concat()),
+        ("ruled-solid-light", &page),
+        ("ruled-settings-dark", &with(row(466, 3))),
+        ("ruled-solid-dark", &page),
     ])
 }
 

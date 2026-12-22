@@ -268,6 +268,22 @@ mod tests {
     }
 
     #[test]
+    fn a_ruled_lines_change_redraws() {
+        let mut ui = reading();
+        let mut spare = Pixels::new();
+        assert!(prerender(&mut ui, &mut spare));
+        ui.act(Action::SetRuled(crate::ruled::Settings { on: true, ..ui.ruled }));
+        assert_eq!(ui.screen(), Screen::Reader);
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.take_prerendered(), None);
+        rendered(&mut ui);
+        // With the rules on, the page drawn ahead holds them.
+        assert!(prerender(&mut ui, &mut spare));
+        ui.handle(Event::Key(Key::Next));
+        assert_takes(&mut ui, &spare);
+    }
+
+    #[test]
     fn a_jump_redraws() {
         let mut ui = reading();
         let mut spare = Pixels::new();

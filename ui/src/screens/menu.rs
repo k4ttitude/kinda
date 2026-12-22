@@ -16,7 +16,7 @@ use crate::{
         self, INK, Icon, IconSize, PAPER,
         text::{self, Align, Buf, Font},
     },
-    nav::{Action, GoMode, Screen, Stub, TOC_ROWS},
+    nav::{Action, GoMode, Screen, TOC_ROWS},
     reader::Reader,
     strings as s,
     view::{Frame, RADIUS, Row},
@@ -56,7 +56,7 @@ impl Tool {
             Tool::Contents => Screen::Toc { page: 0 },
             Tool::Type => Screen::Typography { page: 0 },
             Tool::GoTo => Screen::GoTo { mode: GoMode::Chapter, value: 0 },
-            Tool::Lines => Screen::Stub(Stub::RuledLines),
+            Tool::Lines => Screen::RuledLines,
             Tool::Status => Screen::StatusBar { page: 0 },
         })
     }

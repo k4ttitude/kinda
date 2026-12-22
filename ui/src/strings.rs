@@ -173,7 +173,14 @@ pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on thi
 pub const STUB_WIFI: &str = "Wi-Fi will connect Kinda to your network, to send books and get fonts.";
 pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
 pub const RULED_LINES: &str = "Ruled Lines";
-pub const STUB_RULED_LINES: &str = "Ruled Lines will draw faint guide lines under the text, like a notebook page.";
+pub const RULE_STYLE: &str = "Style";
+pub const RULE_STYLES: [&str; 3] = ["Solid", "Dashed", "Dotted"];
+pub const RULE_THICKNESS: &str = "Thickness";
+pub const RULE_THICKNESSES: [&str; 3] = ["1 px", "2 px", "3 px"];
+pub const RULE_DARKNESS: &str = "Darkness";
+pub const RULE_DARKNESSES: [&str; 3] = ["Black", "Dark", "Light"];
+/// Keep ruling below the last text line.
+pub const FILL_TO_BOTTOM: &str = "Fill to bottom";
 
 // Battery (M4).
 pub const OK: &str = "OK";

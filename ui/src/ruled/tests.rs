@@ -1,7 +1,4 @@
-//! What "done" means for exercise 2. Claude's file: these tests define the
-//! behavior. They are `#[ignore]`d so the workspace stays green; run them with
-//! `cargo test -p kinda-ui ruled -- --ignored` and remove each `#[ignore]`
-//! once its test passes.
+//! What Ruled Lines has to do: these tests define the behavior.
 //!
 //! Every test draws on a small canvas and checks pixels. A rule for a line
 //! with baseline `b` covers rows `b + GAP` to `b + GAP + thickness - 1`, and
@@ -79,7 +76,6 @@ fn draw_lines(lines: &[LineBox], s: &Settings) -> Canvas {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn solid_rules_sit_under_each_line() {
     let c = draw_lines(&[line(40), line(88)], &settings(Style::Solid, 2));
     assert_eq!(c.rows(), [45, 46, 93, 94]);
@@ -90,7 +86,6 @@ fn solid_rules_sit_under_each_line() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn thickness_is_one_to_three_rows() {
     for t in 1..=3u8 {
         let c = draw_lines(&[line(40)], &settings(Style::Solid, t));
@@ -100,7 +95,6 @@ fn thickness_is_one_to_three_rows() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn dashes_repeat_from_the_left_edge() {
     let c = draw_lines(&[line(40)], &settings(Style::Dashed, 2));
     // 10 on, 6 off, from x = 10; the last dash is cut at the right edge.
@@ -112,7 +106,6 @@ fn dashes_repeat_from_the_left_edge() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn dots_are_squares_with_twice_their_size_between() {
     let c = draw_lines(&[line(40)], &settings(Style::Dotted, 2));
     let expected: std::string::String = "##....".repeat(20);
@@ -124,7 +117,6 @@ fn dots_are_squares_with_twice_their_size_between() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn gray_rules_use_the_gray() {
     let s = Settings { darkness: Darkness::Gray(9), ..settings(Style::Solid, 1) };
     let c = draw_lines(&[line(40)], &s);
@@ -132,7 +124,6 @@ fn gray_rules_use_the_gray() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn rules_continue_to_the_bottom_when_asked() {
     let s = Settings { to_bottom: true, ..settings(Style::Solid, 2) };
     // Text lines narrower than the area, to tell their edges from the area's.
@@ -147,7 +138,6 @@ fn rules_continue_to_the_bottom_when_asked() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn a_rule_that_would_leave_the_area_is_not_drawn() {
     let s = settings(Style::Solid, 3);
     // Baseline 244: its rule would cover rows 249 to 251, past the area.
@@ -156,14 +146,12 @@ fn a_rule_that_would_leave_the_area_is_not_drawn() {
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn a_page_without_text_lines_gets_no_rules() {
     let s = Settings { to_bottom: true, ..settings(Style::Solid, 2) };
     assert!(draw_lines(&[], &s).rows().is_empty());
 }
 
 #[test]
-#[ignore = "exercise 2"]
 fn lines_keep_their_own_edges() {
     // A quote is narrower: its rule follows its line box.
     let quote = LineBox { left: 40, right: 100, ..line(40) };

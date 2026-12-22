@@ -43,19 +43,15 @@ pub fn page<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Rea
     }
 }
 
-/// The page as drawn, with no tap zones: under the menu and go to. Ruled
-/// Lines (exercise 2) go under the text, once they're written and on.
+/// The page as drawn, with no tap zones: under the menu and go to, with its
+/// Ruled Lines when they're on.
 /// Draws nothing when the page is kept from the last frame.
 pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, ctx: &Ctx<'_>) {
-    let ruled = ctx.ruled;
     match ctx.page {
         Page::Draw => {}
         Page::Kept => return,
     }
-    if ruled::IMPLEMENTED && ruled.on {
-        frame.paint(|t| ruled::draw(reader.line_boxes(), ruled, reader.area(), t));
-    }
-    frame.paint(|t| reader.draw(t));
+    frame.paint(|t| ruled::draw_with_text(reader.line_boxes(), ctx.ruled, reader.area(), t, |t| reader.draw(t)));
     status_bar(frame, reader, ctx.status_bar, ctx.now);
 }
 

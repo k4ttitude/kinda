@@ -1,7 +1,7 @@
 //! The typography panel in three pages, Text, Layout and Features
 //! (`09-typography.html`, `09-typography-2.html`, rearranged), the font list,
-//! and the stepper screen (`09-typography-size.html`) that sets each number
-//! on them. Only Focus reading still opens a stub.
+//! the stepper screen (`09-typography-size.html`) that sets each number on
+//! them, and Ruled Lines (`11-ruled-lines.html`). Only Focus reading still opens a stub.
 
 use core::fmt::Write as _;
 
@@ -21,6 +21,7 @@ use crate::{
         engine::{DARKNESS_STEP, FontEngine, Hinting, Render},
         layout::{self, Settings, Side},
     },
+    ruled::{self, Darkness, Style},
     strings as s,
     view::{self, Control, Frame, Row},
 };
@@ -37,7 +38,7 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
     frame.header(s::TYPOGRAPHY, true);
     let inner = frame.preview_of(PANEL_PREVIEW);
     // A new screen comes with a full update, so the preview may be gray.
-    preview(frame, inner, engine, settings, Preview::AsSet);
+    preview(frame, inner, engine, settings, Preview::AsSet, None);
     let other = open(Screen::Stub(Stub::TypographyOption));
     let render = engine.map_or(Render::default(), FontEngine::render);
     match page {
@@ -78,7 +79,7 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
                 let row = frame.setting(label, Control::Toggle(on), true);
                 frame.tappable(row, action);
             }
-            frame.row(&Row::link(s::RULED_LINES, open(Screen::Stub(Stub::RuledLines))), true);
+            frame.row(&Row::link(s::RULED_LINES, open(Screen::RuledLines)), true);
             let hintings = [Hinting::Off, Hinting::Light, Hinting::Full];
             let on = hintings.iter().position(|&h| h == render.hinting).unwrap_or(0);
             frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), false);
@@ -235,7 +236,7 @@ pub fn stepper<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: O
     strip(frame, false);
     frame.header(sp.title, true);
     let inner = frame.preview();
-    preview(frame, inner, engine, settings, sp.preview);
+    preview(frame, inner, engine, settings, sp.preview, None);
     let area = frame.take(48 + BUTTON);
     let y = area.top_left.y + 48;
     let total = 2 * BUTTON as i32 + FIELD as i32 + 2 * GAP;
@@ -262,10 +263,45 @@ pub fn stepper<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: O
     frame.text(note, sp.note, Point::new(32, note_area.top_left.y + 16), width, Align::Center, INK);
 }
 
+/// The Ruled Lines settings, from Typography and the reader menu: a sample
+/// with the rules, then a row for each setting. The rows stay when the rules
+/// are off, so a tap never lands on a row the panel hasn't shown yet.
+pub fn ruled_lines<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, ruled: &ruled::Settings) {
+    strip(frame, false);
+    frame.header(s::RULED_LINES, true);
+    let inner = frame.preview();
+    preview(frame, inner, engine, settings, Preview::AsSet, Some(ruled));
+    let ruled = *ruled;
+    let row = frame.setting(s::RULED_LINES, Control::Toggle(ruled.on), true);
+    frame.tappable(row, Action::SetRuled(ruled::Settings { on: !ruled.on, ..ruled }));
+
+    let styles = [Style::Solid, Style::Dashed, Style::Dotted];
+    let on = styles.iter().position(|&style| style == ruled.style).unwrap_or(0);
+    frame.choice(s::RULE_STYLE, &s::RULE_STYLES, on, &styles.map(|style| Action::SetRuled(ruled::Settings { style, ..ruled })), true);
+
+    let thicknesses = [1, 2, 3];
+    let on = thicknesses.iter().position(|&px| px == ruled.thickness).unwrap_or(0);
+    frame.choice(s::RULE_THICKNESS, &s::RULE_THICKNESSES, on, &thicknesses.map(|thickness| Action::SetRuled(ruled::Settings { thickness, ..ruled })), true);
+
+    let grays = [Darkness::Black, Darkness::Gray(ruled::DARK), Darkness::Gray(ruled::LIGHT)];
+    let on = grays.iter().position(|&darkness| darkness == ruled.darkness).unwrap_or(0);
+    frame.choice(s::RULE_DARKNESS, &s::RULE_DARKNESSES, on, &grays.map(|darkness| Action::SetRuled(ruled::Settings { darkness, ..ruled })), true);
+
+    let row = frame.setting(s::FILL_TO_BOTTOM, Control::Toggle(ruled.to_bottom), false);
+    frame.tappable(row, Action::SetRuled(ruled::Settings { to_bottom: !ruled.to_bottom, ..ruled }));
+}
+
 /// Two sample paragraphs in the reader's font, size and layout settings,
 /// so indent and paragraph spacing show, inset by the side margins scaled
-/// to the box.
-fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, engine: Option<&FontEngine>, settings: &Settings, how: Preview) {
+/// to the box. `ruled` draws Ruled Lines too, on the screen that sets them.
+fn preview<D: DrawTarget<Color = Gray4>>(
+    frame: &mut Frame<'_, D>,
+    area: Rectangle,
+    engine: Option<&FontEngine>,
+    settings: &Settings,
+    how: Preview,
+    ruled: Option<&ruled::Settings>,
+) {
     let Some(engine) = engine else { return };
     let scale = |px: u32| px * area.size.width / SCREEN_SIZE.width;
     let (left, right) = (scale(settings.margins.left), scale(settings.margins.right));
@@ -279,7 +315,11 @@ fn preview<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectang
         }
         let doc = b.finish();
         let laid = layout::layout(&doc, engine, settings, area.size);
-        let mut draw = || layout::draw_page(&doc, &laid, 0, engine, settings, area, t);
+        let text = |t: &mut D| layout::draw_page(&doc, &laid, 0, engine, settings, area, t);
+        let mut draw = || match ruled {
+            Some(ruled) => ruled::draw_with_text(laid.line_boxes(0, area), ruled, area, t, text),
+            None => text(t),
+        };
         match how {
             Preview::AsSet => draw(),
             Preview::Fast => engine.in_black_and_white(draw),
@@ -440,7 +480,7 @@ mod tests {
         let mut ink = Ink::default();
         let mut frame = Frame::draw(&mut ink);
         let area = Rectangle::new(Point::new(40, 200), Size::new(600, 240));
-        preview(&mut frame, area, Some(&engine), &Settings::default(), spec(which).preview);
+        preview(&mut frame, area, Some(&engine), &Settings::default(), spec(which).preview, None);
         ink
     }
 

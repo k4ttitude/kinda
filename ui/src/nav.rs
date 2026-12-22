@@ -74,6 +74,8 @@ pub enum Screen {
     Fonts { page: u16 },
     /// A typography value stepped with - and + (`09-typography-size`).
     Step(Stepped),
+    /// The Ruled Lines settings (`11-ruled-lines.html`).
+    RuledLines,
     /// The open book.
     Reader,
     /// The reader menu over the page (`07-reader-menu.html`).
@@ -162,7 +164,6 @@ pub enum Stub {
     TypographyOption,
     WiFi,
     Fonts,
-    RuledLines,
 }
 
 impl Screen {
@@ -172,14 +173,14 @@ impl Screen {
             Screen::StatusBar { .. } => screens::STATUS_BAR_PAGES,
             Screen::Typography { .. } => 3,
             Screen::Controls { .. } => screens::CONTROLS_PAGES,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page } | Screen::Controls { page } => page,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -188,7 +189,7 @@ impl Screen {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::Typography { page },
             Screen::Controls { .. } => Screen::Controls { page },
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -247,6 +248,8 @@ pub enum Action {
     /// Typography: smooth letter edges with grays (true), or draw text in
     /// black and white.
     SetAntiAlias(bool),
+    /// Ruled Lines: use these settings.
+    SetRuled(ruled::Settings),
     /// A tap that lands on something with no action (a bar, a dialog's
     /// background), so it doesn't reach what's under it.
     Nothing,
@@ -382,10 +385,10 @@ fn restored(state: &progress::State) -> Settings {
     s
 }
 
-/// Writes `settings` and `render` into `state`, but only what differs from
+/// Writes `settings`, `render` and `ruled` into `state`, but only what differs from
 /// the defaults: a value left at its default follows a later firmware's
 /// default instead of being pinned.
-fn save_settings(state: &mut progress::State, settings: &Settings, render: Render) {
+fn save_settings(state: &mut progress::State, settings: &Settings, render: Render, ruled: ruled::Settings) {
     let d = Settings::default();
     let differs = |a, b| (a != b).then_some(a);
     state.size = differs(settings.size, d.size);
@@ -397,6 +400,7 @@ fn save_settings(state: &mut progress::State, settings: &Settings, render: Rende
     state.paragraph_space = (settings.paragraph_space != d.paragraph_space).then_some(settings.paragraph_space);
     state.indent = (settings.indent != d.indent).then_some(settings.indent);
     state.render = (render != Render::default()).then_some(render);
+    state.ruled = (ruled != ruled::Settings::default()).then_some(ruled);
 }
 
 /// A family's files on the card in `Face` order, for the state.
@@ -449,7 +453,7 @@ pub struct Ui<S: Storage> {
     /// land on a row the panel hasn't shown yet. Any other row that a
     /// toggle makes appear on its own screen needs the same.
     darkness_row_drawn: bool,
-    /// The size or `render` changed since they were saved; saved on leaving
+    /// The size, `render` or `ruled` changed since they were saved; saved on leaving
     /// the screen that steps them.
     typography_unsaved: bool,
     reader: Option<Reader>,
@@ -468,7 +472,7 @@ pub struct Ui<S: Storage> {
     /// What `Screen::Notice` says, under this title.
     notice: String,
     notice_title: &'static str,
-    /// Ruled Lines settings (exercise 2); off until changed.
+    /// Ruled Lines settings; off until changed.
     ruled: ruled::Settings,
     /// The status bar config, `/.kinda/statusbar.conf`, parsed once here so
     /// a redraw only renders it.
@@ -723,6 +727,9 @@ impl<S: Storage> Ui<S> {
             ui.render = render.clamped();
             ui.darkness_row_drawn = ui.render.antialias;
         }
+        if let Some(ruled) = state.ruled {
+            ui.ruled = ruled.clamped();
+        }
         ui.load_stats();
         ui.recent_from(&state);
         if let Ok(device) = Device::load(&mut ui.storage) {
@@ -832,9 +839,9 @@ impl<S: Storage> Ui<S> {
 
     fn save_typography(&mut self) {
         if self.typography_unsaved {
-            let (settings, render) = (self.settings, self.render);
+            let (settings, render, ruled) = (self.settings, self.render, self.ruled);
             // A failed read or write tries again at the next save.
-            self.typography_unsaved = progress::update_state(&mut self.storage, |state| save_settings(state, &settings, render))
+            self.typography_unsaved = progress::update_state(&mut self.storage, |state| save_settings(state, &settings, render, ruled))
             .is_err();
         }
     }
@@ -878,6 +885,18 @@ impl<S: Storage> Ui<S> {
             // every glyph of the preview changes how it's drawn, and a
             // screen update counts towards the next full GC16, which clears
             // what the other mode left (taps don't count).
+            self.mark(Refresh::Screen);
+        }
+    }
+
+    /// Uses `ruled` for the reader's page, from now on and after restarts.
+    /// The text stays where it is, so the book isn't laid out again.
+    fn set_ruled(&mut self, ruled: ruled::Settings) {
+        let ruled = ruled.clamped();
+        if ruled != self.ruled {
+            self.ruled = ruled;
+            self.typography_unsaved = true;
+            // The sample's text and rules may be gray: a gray update.
             self.mark(Refresh::Screen);
         }
     }
@@ -1356,7 +1375,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1497,6 +1516,7 @@ impl<S: Storage> Ui<S> {
             Action::SetHyphenation(hyphenate) => self.toggle_setting(Settings { hyphenate, ..self.settings }),
             Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
             Action::SetAntiAlias(antialias) => self.set_render(Render { antialias, ..self.render }),
+            Action::SetRuled(ruled) => self.set_ruled(ruled),
             Action::TocEntry(i) => {
                 if let Some(reader) = &mut self.reader {
                     let result = reader.go_to_toc(&mut self.storage, usize::from(i));
@@ -1651,7 +1671,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1669,7 +1689,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         if screen == Screen::DateTime {
             self.start_clock_draft();
@@ -1679,7 +1699,7 @@ impl<S: Storage> Ui<S> {
             self.load_status_bar();
         }
         let screen = match screen {
-            Screen::Typography { .. } | Screen::Step(_) => {
+            Screen::Typography { .. } | Screen::Step(_) | Screen::RuledLines => {
                 self.engine();
                 screen
             }
@@ -1761,7 +1781,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1795,7 +1815,7 @@ impl<S: Storage> Ui<S> {
             Command::ReaderMenu => match self.screen() {
                 Screen::Reader => self.act(Action::Menu(true)),
                 Screen::ReaderMenu => self.act(Action::Menu(false)),
-                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
             },
             Command::Frontlight => self.show(Overlay::Frontlight, None),
             Command::Sleep => self.sleep_wanted = true,
@@ -1903,7 +1923,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::RuledLines | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
         if page != screen.page() {
@@ -2659,13 +2679,55 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn ruled_lines_are_set_from_their_screen_and_saved() {
+        use crate::ruled::{Darkness, LIGHT, Style};
+        let mut ui = new();
+        ui.act(Action::Open(Screen::RuledLines));
+        rendered(&mut ui);
+        // Rows of 96 px under the strip, the header and the preview.
+        let row = |row: i32| 2 + 48 + 96 + 274 + row * 96 + 48;
+        assert!(!ui.ruled.on, "off by default");
+        // The toggle's label; Dotted, 3 px and Light are the last options;
+        // then Fill to bottom, which starts on.
+        for (x, r) in [(100, 0), (600, 1), (600, 2), (600, 3), (100, 4)] {
+            tap(&mut ui, x, row(r));
+            assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "row {r}");
+        }
+        let set = ruled::Settings { on: true, style: Style::Dotted, thickness: 3, darkness: Darkness::Gray(LIGHT), to_bottom: false };
+        assert_eq!(ui.ruled, set);
+        // The option already chosen changes nothing.
+        tap(&mut ui, 600, row(1));
+        assert_eq!(rendered(&mut ui), None);
+        ui.persist();
+        let storage = core::mem::take(&mut ui.storage);
+        assert_eq!(Ui::new(storage).ruled, set, "restored at the next start");
+    }
+
+    #[test]
+    fn odd_saved_ruled_lines_are_clamped_or_unset() {
+        use crate::ruled::{DARK, Darkness};
+        let load = |ruled: &str| {
+            let json = alloc::format!(r#"{{"recent":["/a.txt"],"size":40,"ruled":{ruled}}}"#);
+            let ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", json.as_bytes())]));
+            assert_eq!(ui.settings.size, 40, "the rest of the state stays: {ruled}");
+            ui.ruled
+        };
+        let d = ruled::Settings::default();
+        assert_eq!(load(r#"{"on":true}"#), ruled::Settings { on: true, ..d }, "missing fields are the defaults");
+        assert_eq!(load(r#"{"on":true,"thickness":200,"darkness":{"Gray":3}}"#), ruled::Settings { on: true, thickness: 3, darkness: Darkness::Gray(DARK), ..d });
+        for garbage in [r#"{"on":true,"thickness":300}"#, r#"{"on":true,"style":"Wavy"}"#, r#"{"on":true,"darkness":{"Gray":-1}}"#, "[]", "7", "null"] {
+            assert_eq!(load(garbage), d, "{garbage}");
+        }
+    }
+
+    #[test]
     fn defaults_are_not_pinned_and_odd_values_snap() {
         let mut state = progress::State::default();
-        save_settings(&mut state, &Settings::default(), Render::default());
+        save_settings(&mut state, &Settings::default(), Render::default(), ruled::Settings::default());
         assert_eq!(state, progress::State::default(), "nothing at its default is written");
         let mut wider = Settings::default();
         wider.margins.left = 60;
-        save_settings(&mut state, &wider, Render::default());
+        save_settings(&mut state, &wider, Render::default(), ruled::Settings::default());
         assert_eq!((state.margins, state.size), (Some([52, 56, 60, 40]), None));
         // A hand edit off the steppers' grid snaps back onto it.
         let odd = progress::State { line_height: Some(155), indent: Some(23), ..Default::default() };
@@ -3071,6 +3133,7 @@ pub(super) mod tests {
             Screen::Step(Stepped::Indent),
             Screen::Step(Stepped::Darkness),
             Screen::Step(Stepped::Weight),
+            Screen::RuledLines,
         ];
         for screen in screens {
             let mut ui = new();
@@ -3102,6 +3165,7 @@ pub(super) mod tests {
             Screen::Step(Stepped::Indent),
             Screen::Step(Stepped::Darkness),
             Screen::Step(Stepped::Weight),
+            Screen::RuledLines,
         ];
         for screen in with_header {
             let mut ui = new();
