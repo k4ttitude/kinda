@@ -2,10 +2,14 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
-## Unreleased
+## v0.4.0
 
+- Page turns draw darker black text.
+- The new Page turns setting offers Standard and Redrive black.
+- Buttons, tap zones and press and hold can be set under Controls.
 - The status bar has its own settings for each bar, with several items in each corner.
 - The clock works, with the date and time set under Settings, Display.
+- Menu text and icons have smooth edges.
 
 ## v0.3.0
 
