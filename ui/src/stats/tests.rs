@@ -1,7 +1,4 @@
-//! What "done" means for exercise 3. Claude's file: these tests define the
-//! behavior. They are `#[ignore]`d so the workspace stays green; run them with
-//! `cargo test -p kinda-ui stats -- --ignored` and remove each `#[ignore]`
-//! once its test passes.
+//! What Reading Stats has to do: these tests define the behavior.
 //!
 //! Rules the tests check:
 //! - Reading time runs from `Opened` to `Closed` or `Sleeping`, counted in
@@ -57,7 +54,6 @@ fn session(t: &mut Tracker, s: &mut MemStorage, book: &str, start: Timestamp, mi
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn a_session_counts_minutes_and_pages() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -68,7 +64,6 @@ fn a_session_counts_minutes_and_pages() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn turning_back_is_not_a_page_read() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -80,7 +75,6 @@ fn turning_back_is_not_a_page_read() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn sessions_add_up_per_day_and_per_book() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -96,7 +90,6 @@ fn sessions_add_up_per_day_and_per_book() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn the_week_is_seven_days_ending_today() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -108,7 +101,6 @@ fn the_week_is_seven_days_ending_today() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn the_streak_counts_days_in_a_row() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -125,7 +117,6 @@ fn the_streak_counts_days_in_a_row() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn without_a_clock_pages_count_but_minutes_dont() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -139,7 +130,6 @@ fn without_a_clock_pages_count_but_minutes_dont() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn sleeping_ends_the_session() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -154,7 +144,6 @@ fn sleeping_ends_the_session() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn history_survives_a_restart() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");
@@ -169,7 +158,6 @@ fn history_survives_a_restart() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn a_power_cut_loses_at_most_five_minutes() {
     let mut s = MemStorage::default();
     {
@@ -187,7 +175,6 @@ fn a_power_cut_loses_at_most_five_minutes() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn load_fails_without_a_card_and_starts_empty_on_a_new_one() {
     assert!(Tracker::load(&mut NoCard).is_err(), "no card is not an empty history");
     let mut s = MemStorage::default();
@@ -197,7 +184,6 @@ fn load_fails_without_a_card_and_starts_empty_on_a_new_one() {
 }
 
 #[test]
-#[ignore = "exercise 3"]
 fn opening_another_book_ends_the_first_session() {
     let mut s = MemStorage::default();
     let mut t = Tracker::load(&mut s).expect("an empty card loads");

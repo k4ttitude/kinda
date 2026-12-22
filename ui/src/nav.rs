@@ -33,7 +33,7 @@ use crate::{
     device::{Display, LockSource, Power, TurnTable},
     power::{self, Battery, Notice},
     ruled, statusbar,
-    stats::{self, Event as StatsEvent, Timestamp, Tracker},
+    stats::{Event as StatsEvent, Timestamp, Tracker},
     library::{Library, Sort, View},
     screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent, RowState, Shelf},
     storage::{self, Storage, StorageError},
@@ -1140,7 +1140,7 @@ impl<S: Storage> Ui<S> {
     /// Loads Reading Stats once the card can be read; until then events are
     /// dropped rather than saved over the history on the card.
     fn load_stats(&mut self) {
-        if stats::IMPLEMENTED && self.stats.is_none() {
+        if self.stats.is_none() {
             self.stats = Tracker::load(&mut self.storage).ok();
         }
     }

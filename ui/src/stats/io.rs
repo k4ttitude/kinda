@@ -1,9 +1,10 @@
-//! What Reading Stats gets and gives. Claude's file: the UI sends `Event`s
-//! and the stats screen reads `Day` and `BookTotals`.
+//! What Reading Stats gets and gives: the UI sends `Event`s, the stats
+//! screen reads `Day` and `BookTotals`, and the status bar's time left comes
+//! from a `Pace`.
 
 /// A time of day as the RTC gives it: seconds since 2000-01-01 00:00, local
 /// time. `None` wherever a time is optional means the clock isn't set yet
-/// (before the first NTP sync).
+/// (until it's set by hand under Settings, Display).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp(pub u64);
 
@@ -51,4 +52,28 @@ pub struct BookTotals {
     pub minutes: u32,
     pub sessions: u32,
     pub pages: u32,
+}
+
+/// How fast a book is read: `pages` page turns took `minutes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub(super) minutes: u32,
+    pub(super) pages: u32,
+}
+
+impl Pace {
+    #[must_use]
+    pub fn pages_per_hour(self) -> u32 {
+        // Never 0 minutes, but a division mustn't panic on it.
+        let per_hour = u64::from(self.pages).saturating_mul(60) / u64::from(self.minutes.max(1));
+        u32::try_from(per_hour).unwrap_or(u32::MAX)
+    }
+
+    /// The minutes `pages` more pages take, rounded up, so the last pages
+    /// never say 0.
+    #[must_use]
+    pub fn minutes_for(self, pages: u32) -> u32 {
+        let minutes = u64::from(pages).saturating_mul(u64::from(self.minutes)).div_ceil(u64::from(self.pages.max(1)));
+        u32::try_from(minutes).unwrap_or(u32::MAX)
+    }
 }
