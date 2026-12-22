@@ -1,5 +1,6 @@
 //! Display settings (`13-settings-display.html`): how often a full refresh
-//! comes, and the ways to the frontlight pull-down and the clock.
+//! comes, how page turns are drawn, and the ways to the frontlight pull-down
+//! and the clock.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
@@ -36,17 +37,16 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
         level.write_cut(format_args!("{}", s::OFF));
     }
     let table = match display.turn_table {
-        TurnTable::Aligned => s::TURN_ALIGNED,
-        TurnTable::StrongBlack => s::TURN_STRONG_BLACK,
+        TurnTable::Standard => s::TURN_STANDARD,
         TurnTable::RedriveBlack => s::TURN_REDRIVE_BLACK,
     };
     let time = now.map(time_text);
     frame.rows(&[
         Row::link(s::FULL_REFRESH, open(Screen::RefreshEvery)).value(refresh.as_str()),
+        // Two choices: a tap switches between them in place.
+        Row::act(s::PAGE_TURNS, Action::SetTurnTable(display.turn_table.other())).value(table),
         Row::link(s::FRONTLIGHT, Action::PullDown).value(level.as_str()),
         Row::link(s::DATE_AND_TIME, open(Screen::DateTime)).value(time.as_ref().map_or(s::NOT_SET, Buf::as_str)),
-        // Test only: a tap goes to the next page turn table.
-        Row::act(s::TURN_TABLE, Action::SetTurnTable(display.turn_table.next())).value(table),
     ]);
     foot_note(frame, s::REFRESH_NOTE);
 }

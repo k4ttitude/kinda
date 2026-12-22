@@ -17,8 +17,8 @@
 //! Times are the fastest of 20 warm runs: good for comparing commits and
 //! pages, not as device times, where the first frame reads cold PSRAM.
 //! Last, the phases and table builds a turn takes through the trimmed GC16,
-//! through `ALIGNED`, the reader's page turn, and through `STRONG_BLACK` and
-//! `REDRIVE_BLACK`, its test tables, then the net push black pixels hold after each turn. `--dump` writes each
+//! through `ALIGNED`, which new screens use, and through `STRONG_BLACK` and
+//! `REDRIVE_BLACK`, the reader's page turns, then the net push black pixels hold after each turn. `--dump` writes each
 //! page's `Gray` bytes, so another commit's frame code can time the same
 //! pages.
 
@@ -197,9 +197,9 @@ fn device_periods(active: &Active) -> (u32, u32) {
     (one, two)
 }
 
-/// For the trimmed GC16 (`GC16_FAST`, the lock screen), `ALIGNED` (page
-/// turns, new screens, and taps from their first phase), `STRONG_BLACK`
-/// and `REDRIVE_BLACK` (page turns, if set), on every phase at once: the phases each turn drives
+/// For the trimmed GC16 (`GC16_FAST`, the lock screen), `ALIGNED` (new
+/// screens, and taps from their first phase), `STRONG_BLACK` and
+/// `REDRIVE_BLACK` (page turns), on every phase at once: the phases each turn drives
 /// (`driven_phases` with the firmware's lead phases) and the tables it
 /// builds (one per phase that differs from the one before), as means over
 /// the turns.

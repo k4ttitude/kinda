@@ -60,36 +60,37 @@ const MAX_FILE_BYTES: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Display {
-    /// A full GC16 replaces the fast drive (`ALIGNED`, or `turn_table`'s) on every this many
-    /// screen changes (page turns and new screens; taps and overlays don't count).
+    /// A full GC16 replaces the fast drive (`ALIGNED` for new screens,
+    /// `turn_table`'s for page turns) on every this many screen changes (page
+    /// turns and new screens; taps and overlays don't count).
     pub refresh_every: u8,
-    /// Test only: which table page turns drive with.
+    /// Which table page turns drive with.
     pub turn_table: TurnTable,
 }
 
-/// Test only: the panel tables page turns can drive with, to compare them on
-/// the device in one sitting. The firmware and the simulator map it to
-/// `kinda_panel::drive::TurnTable`. It goes, with its row in the Display
-/// settings, once one table is picked: a saved value is then skipped.
+/// "Page turns" in the Display settings: the panel table a page turn drives
+/// with. The firmware and the simulator map it to
+/// `kinda_panel::drive::TurnTable`. Test builds saved "Aligned" and
+/// "`StrongBlack`" too: like any value that isn't one of these, they load as
+/// `Standard` (see `lenient`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnTable {
-    /// `ALIGNED`, the shipped table.
+    /// `STRONG_BLACK`: no flicker, but specks build up in black strokes until
+    /// the next full refresh.
     #[default]
-    Aligned,
-    /// `STRONG_BLACK`: more darkening from white.
-    StrongBlack,
-    /// `REDRIVE_BLACK`: `STRONG_BLACK`, and black drawn again.
+    Standard,
+    /// `REDRIVE_BLACK`: black is drawn again on every turn. No specks seen,
+    /// but the letters flicker.
     RedriveBlack,
 }
 
 impl TurnTable {
-    /// The one a tap on the test row switches to: each in turn.
+    /// The one a tap on the "Page turns" row switches to.
     #[must_use]
-    pub const fn next(self) -> Self {
+    pub const fn other(self) -> Self {
         match self {
-            TurnTable::Aligned => TurnTable::StrongBlack,
-            TurnTable::StrongBlack => TurnTable::RedriveBlack,
-            TurnTable::RedriveBlack => TurnTable::Aligned,
+            TurnTable::Standard => TurnTable::RedriveBlack,
+            TurnTable::RedriveBlack => TurnTable::Standard,
         }
     }
 }
@@ -314,21 +315,21 @@ mod tests {
         assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
-    /// The test table loads, and a bad or later value gives `ALIGNED`
-    /// without losing the refresh interval.
+    /// A saved page turn table loads. A missing, unknown or bad value, or one
+    /// only test builds had, gives `Standard` and keeps the refresh interval.
     #[test]
-    fn the_test_turn_table_loads_and_defaults_to_aligned() {
+    fn the_turn_table_loads_and_defaults_to_standard() {
         let load = |display: &str| Device::load(&mut MemStorage::with(&[(PATH, alloc::format!(r#"{{"display":{display}}}"#).as_bytes())])).unwrap().display;
-        assert_eq!(load(r#"{"refresh_every":3}"#), Display { refresh_every: 3, turn_table: TurnTable::Aligned });
-        assert_eq!(load(r#"{"refresh_every":3,"turn_table":"StrongBlack"}"#), Display { refresh_every: 3, turn_table: TurnTable::StrongBlack });
+        assert_eq!(Display::default().turn_table, TurnTable::Standard);
+        assert_eq!(load(r#"{"refresh_every":3}"#), Display { refresh_every: 3, turn_table: TurnTable::Standard });
         assert_eq!(load(r#"{"refresh_every":3,"turn_table":"RedriveBlack"}"#), Display { refresh_every: 3, turn_table: TurnTable::RedriveBlack });
-        for bad in [r#""Later""#, "7", "null", "[]"] {
-            assert_eq!(load(&alloc::format!(r#"{{"refresh_every":3,"turn_table":{bad}}}"#)), Display { refresh_every: 3, turn_table: TurnTable::Aligned }, "{bad}");
+        for other in [r#""Standard""#, r#""Aligned""#, r#""StrongBlack""#, r#""Later""#, "7", "null", "[]"] {
+            assert_eq!(load(&alloc::format!(r#"{{"refresh_every":3,"turn_table":{other}}}"#)), Display { refresh_every: 3, turn_table: TurnTable::Standard }, "{other}");
         }
         // The other way round: a bad interval keeps the table.
         for bad in ["7", r#""x""#] {
-            let display = load(&alloc::format!(r#"{{"refresh_every":{bad},"turn_table":"StrongBlack"}}"#));
-            assert_eq!(display, Display { turn_table: TurnTable::StrongBlack, ..Display::default() }, "{bad}");
+            let display = load(&alloc::format!(r#"{{"refresh_every":{bad},"turn_table":"RedriveBlack"}}"#));
+            assert_eq!(display, Display { turn_table: TurnTable::RedriveBlack, ..Display::default() }, "{bad}");
         }
     }
 

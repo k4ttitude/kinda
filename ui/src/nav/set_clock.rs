@@ -117,7 +117,7 @@ mod tests {
         let mut ui = new();
         ui.set_time(now);
         ui.act(Action::Open(Screen::Display));
-        tap(&mut ui, 300, 146 + 2 * 96 + 48);
+        tap(&mut ui, 300, 146 + 3 * 96 + 48);
         assert_eq!(ui.screen(), Screen::DateTime);
         rendered(&mut ui);
         ui

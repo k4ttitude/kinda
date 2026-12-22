@@ -258,7 +258,7 @@ pub enum Action {
     SetSleepAfter(u16),
     /// A full refresh every this many screen changes, then back.
     SetRefreshEvery(u8),
-    /// Test only: the table page turns drive with.
+    /// Display settings: the table page turns drive with.
     SetTurnTable(TurnTable),
     /// Status bar settings: change the config. Adding or removing an item
     /// also goes back to its slot.
@@ -324,9 +324,9 @@ pub enum Refresh {
     /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
     /// screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn. The panel drives it as `Screen` by default, or
-    /// with a stronger black (`kinda_panel::drive::TurnTable`). It is its own
-    /// variant for that, and because `max` merges it with a partial change into a turn,
+    /// A reader page turn, driven on every pixel with a stronger black than
+    /// `Screen` (`kinda_panel::drive::TurnTable`), and every few turns with
+    /// the full GC16. `max` merges it with a partial change into a turn,
     /// where a screen change takes over whatever it merges with.
     Turn,
 }
@@ -3543,27 +3543,27 @@ pub(super) mod tests {
         assert_eq!(ui.display().refresh_every, 15);
     }
 
-    /// The test row goes through the tables in place, and keeps the
-    /// refresh interval, as picking an interval keeps the table.
+    /// "Page turns" switches in place, both ways, and keeps the refresh
+    /// interval, as picking an interval keeps the table.
     #[test]
-    fn the_test_row_goes_through_the_turn_tables() {
+    fn the_page_turns_row_switches_the_table_and_back() {
         let mut ui = new();
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        // The fourth row, under Full refresh, Frontlight and Date and time.
-        let row = 144 + 3 * 96 + 48;
+        // The second row, under Full refresh.
+        let row = 144 + 96 + 48;
         tap(&mut ui, 342, row);
-        assert_eq!((ui.screen(), ui.display().turn_table), (Screen::Display, TurnTable::StrongBlack));
+        assert_eq!((ui.screen(), ui.display().turn_table), (Screen::Display, TurnTable::RedriveBlack));
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
         ui.act(Action::Open(Screen::RefreshEvery));
         ui.act(Action::SetRefreshEvery(15));
         // Saved: a restart keeps both.
         let mut ui = Ui::new(ui.storage);
-        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::StrongBlack });
+        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::RedriveBlack });
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        for turn_table in [TurnTable::RedriveBlack, TurnTable::Aligned, TurnTable::StrongBlack] {
+        for turn_table in [TurnTable::Standard, TurnTable::RedriveBlack] {
             tap(&mut ui, 342, row);
             assert_eq!(ui.display(), Display { refresh_every: 15, turn_table });
             assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
@@ -3598,8 +3598,8 @@ pub(super) mod tests {
         tap(&mut ui, 342, 144 + 60);
         assert_eq!(ui.screen(), Screen::Display);
         rendered(&mut ui);
-        // Its second row, Frontlight.
-        tap(&mut ui, 342, 144 + 96 + 48);
+        // Its third row, Frontlight.
+        tap(&mut ui, 342, 144 + 2 * 96 + 48);
         assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
         ui.act(Action::LightToggle);
         ui.handle(Event::Swipe(Swipe::Up));
@@ -3671,7 +3671,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_late_settings_read_keeps_the_display_field_not_touched_since() {
-        let card = Display { refresh_every: 15, turn_table: TurnTable::StrongBlack };
+        let card = Display { refresh_every: 15, turn_table: TurnTable::RedriveBlack };
         let after = |card: Display, action: Action| {
             // device.json can't be read at start; one field is set, then it can.
             let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
@@ -3680,7 +3680,7 @@ pub(super) mod tests {
             ui.act(action);
             Device::load(&mut ui.storage).unwrap().display
         };
-        assert_eq!(after(Display { turn_table: TurnTable::Aligned, ..card }, Action::SetTurnTable(TurnTable::StrongBlack)), card);
+        assert_eq!(after(Display { turn_table: TurnTable::Standard, ..card }, Action::SetTurnTable(TurnTable::RedriveBlack)), card);
         assert_eq!(after(card, Action::SetRefreshEvery(3)), Display { refresh_every: 3, ..card });
     }
 

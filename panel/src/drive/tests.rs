@@ -35,8 +35,7 @@ fn after_boot() -> Drives {
     drives
 }
 
-const TURN: Change = Change::Turn(TurnTable::Aligned);
-const STRONG_TURN: Change = Change::Turn(TurnTable::StrongBlack);
+const TURN: Change = Change::Turn(TurnTable::Standard);
 const REDRIVE_TURN: Change = Change::Turn(TurnTable::RedriveBlack);
 
 const NEVER: fn(u32) -> bool = |_| false;
@@ -44,7 +43,7 @@ const NEVER: fn(u32) -> bool = |_| false;
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Screen, TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -59,7 +58,7 @@ fn the_first_update_clears_the_whole_panel_with_gc16() {
 #[test]
 fn nothing_changed_means_no_update() {
     let image = with_rect(100, 100, 40, 30, 0);
-    for change in [Change::Partial, Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Screen, TURN, REDRIVE_TURN] {
         assert_eq!(after_boot().plan(&image, &image, change, |_| true), None, "{change:?}");
     }
 }
@@ -95,12 +94,12 @@ fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
     let drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let turn = drives.plan(&black, &white, TURN, NEVER).expect("changed");
-    assert_eq!(turn, Update::whole(Drive::Aligned));
-    assert!(core::ptr::eq(turn.drive().waveform().0, &waveform::ALIGNED[..]));
+    assert_eq!(turn, Update::whole(Drive::StrongBlack));
+    assert!(core::ptr::eq(turn.drive().waveform().0, &waveform::STRONG_BLACK[..]));
     // Black to white starts at 16; one no-op phase before it.
     let phases = turn.phases(&black, &white);
     assert_eq!(phases.start, 16 - PAGE_LEAD_PHASES);
-    assert!(phases.end <= waveform::ALIGNED.len());
+    assert!(phases.end <= waveform::STRONG_BLACK.len());
     // The lock screen runs the trimmed GC16, from the same phase.
     let lock = Update::whole(Drive::Fast);
     assert!(core::ptr::eq(lock.drive().waveform().0, &waveform::GC16_FAST[..]));
@@ -132,23 +131,24 @@ fn a_screen_change_drives_aligned_from_its_first_phase() {
 }
 
 #[test]
-fn a_turn_drives_the_table_it_asks_for() {
+fn turns_drive_their_table_and_screens_and_taps_keep_aligned() {
     let drives = after_boot();
-    // Anti-aliased text, and black alone: the same phases as `Aligned`.
+    // Anti-aliased text, and black alone: the same phases as a new screen.
     let (row, inverted) = (edge_row(false), edge_row(true));
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    let turn = |change, old: &Gray, new: &Gray| drives.plan(old, new, change, NEVER).expect("changed");
-    let cases = [(STRONG_TURN, Drive::StrongBlack, &waveform::STRONG_BLACK), (REDRIVE_TURN, Drive::RedriveBlack, &waveform::REDRIVE_BLACK)];
+    let plan = |change, old: &Gray, new: &Gray| drives.plan(old, new, change, NEVER).expect("changed");
+    let cases = [(TURN, Drive::StrongBlack, &waveform::STRONG_BLACK), (REDRIVE_TURN, Drive::RedriveBlack, &waveform::REDRIVE_BLACK)];
     for (change, drive, table) in cases {
         for (old, new) in [(&row, &inverted), (&black, &white)] {
-            let (strong, aligned) = (turn(change, old, new), turn(TURN, old, new));
-            assert_eq!((&strong, &aligned), (&Update::whole(drive), &Update::whole(Drive::Aligned)));
-            assert_eq!(strong.phases(old, new), aligned.phases(old, new), "{drive:?}");
+            let (turn, screen) = (plan(change, old, new), plan(Change::Screen, old, new));
+            assert_eq!((&turn, &screen), (&Update::whole(drive), &Update::whole(Drive::Aligned)));
+            assert_eq!(turn.phases(old, new), screen.phases(old, new), "{drive:?}");
+            assert_eq!(plan(Change::Partial, old, new).drive(), Drive::Tap);
         }
         let (runs, skip) = drive.waveform();
         assert!(core::ptr::eq(runs, &table[..]), "{drive:?}");
         assert_eq!(skip, Skip::Nothing);
-        // It counts toward the next full refresh, as `Aligned` does.
+        // It counts toward the next full refresh, as a new screen does.
         assert_eq!(drive.since_full(1), 2);
     }
 }
@@ -157,7 +157,7 @@ fn a_turn_drives_the_table_it_asks_for() {
 fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
     let drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Screen, TURN, STRONG_TURN, REDRIVE_TURN] {
+    for change in [Change::Screen, TURN, REDRIVE_TURN] {
         assert_eq!(drives.plan(&white, &black, change, |_| true), Some(Update::whole(Drive::Gc16)), "{change:?}");
     }
     assert_eq!(drives.plan(&white, &black, Change::Partial, |_| true).map(|u| u.drive()), Some(Drive::Tap));
@@ -179,11 +179,17 @@ fn screen_changes_count_toward_the_next_full_refresh() {
     assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Full, 0));
     assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
     assert_eq!(step(&mut drives, Change::Partial, true), (Drive::Tap, 1));
-    assert_eq!(step(&mut drives, TURN, false), (Drive::Aligned, 2));
+    assert_eq!(step(&mut drives, TURN, false), (Drive::StrongBlack, 2));
     assert_eq!(step(&mut drives, TURN, true), (Drive::Gc16, 0));
     assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
     assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Aligned, 2));
     assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Gc16, 0));
+    // Turns alone, with either table.
+    for (change, drive) in [(TURN, Drive::StrongBlack), (REDRIVE_TURN, Drive::RedriveBlack)] {
+        for (next_black, shown) in [(true, (drive, 1)), (false, (drive, 2)), (true, (Drive::Gc16, 0))] {
+            assert_eq!(step(&mut drives, change, next_black), shown);
+        }
+    }
     // The lock screen counts too.
     assert_eq!(Drive::Fast.since_full(1), 2);
 }

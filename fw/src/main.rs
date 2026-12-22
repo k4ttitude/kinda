@@ -913,9 +913,7 @@ async fn ui_loop<S: Storage>(
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
                 Refresh::Turn => Change::Turn(match ui.display().turn_table {
-                    // Test only: the row in the Display settings.
-                    device::TurnTable::Aligned => TurnTable::Aligned,
-                    device::TurnTable::StrongBlack => TurnTable::StrongBlack,
+                    device::TurnTable::Standard => TurnTable::Standard,
                     device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
                 }),
             };
@@ -1062,7 +1060,7 @@ async fn power_off<S: Storage>(
     let Links { light: wanted_light, updating, .. } = links;
     // Save the place first: the lock screen may decode a cover.
     // Then the lock screen, with the trimmed GC16 rather than the
-    // `ALIGNED` that screens and, by default, page turns use. The lock screen is a
+    // `ALIGNED` that new screens use. The lock screen is a
     // big change that then stays up for hours, and `ALIGNED` cuts the
     // erase drive and worsens DC balance (see `waveform::ALIGNED`);
     // nobody has tried it on a lock screen yet. The full GC16 took

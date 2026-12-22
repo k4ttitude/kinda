@@ -14,11 +14,13 @@ use crate::{
 /// How an update drives the panel. Every update drives every pixel of its
 /// region, as `CrossPoint` does on this panel: driving only the changed ones
 /// leaves traces of earlier pages (DU and the trimmed `GC16` on changed
-/// pixels left ghosts, a gradient of blacks and halos). New screens, taps
-/// and by default page turns use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
+/// pixels left ghosts, a gradient of blacks and halos). New screens and
+/// taps use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
 /// anti-aliased text, the trimmed `GC16` starts at phase 0 or 1 on gray edge
-/// pixels and takes 35 phases, `ALIGNED` starts at 12. The periodic
-/// full `GC16` clears what its weaker erase leaves.
+/// pixels and takes 35 phases, `ALIGNED` starts at 12. Page turns use
+/// `STRONG_BLACK` or `REDRIVE_BLACK` (see `TurnTable`), built on `ALIGNED`
+/// and as long on a page. The periodic full `GC16` clears what their weaker
+/// erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
     /// Clear to white, then GC16 from white: the first update after boot.
@@ -36,21 +38,21 @@ pub enum Drive {
     /// appears or goes (the trimmed GC16 needed phase 1 or 8 there).
     Tap,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
-    /// needs to the last: a new screen or a reader page turn.
+    /// needs to the last: a new screen.
     Aligned,
-    /// `waveform::STRONG_BLACK` on every pixel: a reader page turn that asks
-    /// for `TurnTable::StrongBlack`. A page of anti-aliased text scans the
+    /// `waveform::STRONG_BLACK` on every pixel: a reader page turn with
+    /// `TurnTable::Standard`. A page of anti-aliased text scans the
     /// same phases as with `Aligned`.
     StrongBlack,
     /// `waveform::REDRIVE_BLACK` on every pixel, over the phases of
-    /// `StrongBlack`: a reader page turn that asks for
+    /// `StrongBlack`: a reader page turn with
     /// `TurnTable::RedriveBlack`.
     RedriveBlack,
 }
 
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
-    /// `before`. New screens and page turns (`Aligned`, `StrongBlack`,
+    /// `before`. New screens (`Aligned`), page turns (`StrongBlack`,
     /// `RedriveBlack`) and the lock screen (`Fast`) count; taps don't.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
@@ -77,16 +79,15 @@ impl Drive {
     }
 }
 
-/// The table a page turn drives with. New screens and taps always use
-/// `ALIGNED`.
+/// The table a page turn drives with, the user's choice (Settings > Display
+/// > Page turns). New screens and taps always use `ALIGNED`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TurnTable {
-    /// `waveform::ALIGNED`.
-    Aligned,
-    /// `waveform::STRONG_BLACK`: fewer specks than `ALIGNED` on the panel,
-    /// not none (2026-12-22, by eye).
-    StrongBlack,
-    /// `waveform::REDRIVE_BLACK`, not tested on the panel.
+    /// `waveform::STRONG_BLACK`: no flicker, but specks build up in black
+    /// strokes until the next full GC16 (on the panel, by eye).
+    Standard,
+    /// `waveform::REDRIVE_BLACK`: no specks seen, but the letters flicker as
+    /// the page turns (on the panel, by eye).
     RedriveBlack,
 }
 
@@ -222,9 +223,9 @@ impl Drives {
             _ if self.first => Some(Update::whole(Drive::Full)),
             (_, None) => None,
             (Change::Screen | Change::Turn(_), Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
-            (Change::Turn(TurnTable::StrongBlack), Some(_)) => Some(Update::whole(Drive::StrongBlack)),
+            (Change::Turn(TurnTable::Standard), Some(_)) => Some(Update::whole(Drive::StrongBlack)),
             (Change::Turn(TurnTable::RedriveBlack), Some(_)) => Some(Update::whole(Drive::RedriveBlack)),
-            (Change::Screen | Change::Turn(TurnTable::Aligned), Some(_)) => Some(Update::whole(Drive::Aligned)),
+            (Change::Screen, Some(_)) => Some(Update::whole(Drive::Aligned)),
             (Change::Partial, Some(rows)) => {
                 // Only taps look for the changed chunks: a page turn would read the whole page again.
                 let chunks = shown.changed_chunks(next, rows.clone());
