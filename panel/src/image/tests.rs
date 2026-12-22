@@ -161,7 +161,7 @@ fn the_tables_have_the_shapes_the_driver_expects() {
         }
     }
     // No table uses the undefined code 11.
-    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED) {
+    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED).chain(&waveform::STRONG_BLACK) {
         for to in 0..16 {
             for from in 0..16 {
                 assert_ne!(code(phase, from, to), 3);
@@ -431,6 +431,16 @@ fn aligned_starts_a_gray_page_at_its_cut() {
     let (old, new) = black_text_pages();
     let ((rows, chunks), (rows2, chunks2)) = (all(), all());
     assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows, chunks, 1), driven_phases(&waveform::GC16_FAST, &old, &new, rows2, chunks2, 1));
+}
+
+/// `STRONG_BLACK` scans the phases `ALIGNED` does on a page with every gray
+/// and on a black and white one: its longer runs start inside the scan.
+#[test]
+fn strong_black_adds_no_phases_to_a_page() {
+    let range = |table: &[waveform::Phase], (old, new): &(Gray, Gray)| driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, 1);
+    let (gray, black) = (text_pages(), black_text_pages());
+    assert_eq!((range(&waveform::STRONG_BLACK, &gray), range(&waveform::ALIGNED, &gray)), (11..35, 11..35));
+    assert_eq!((range(&waveform::STRONG_BLACK, &black), range(&waveform::ALIGNED, &black)), (15..35, 15..35));
 }
 
 /// The phase a tap of `old` to `new` starts on with `table`, over the

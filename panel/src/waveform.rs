@@ -19,8 +19,14 @@
 /// One phase: `[to][from / 4]`.
 pub type Phase = [[u8; 4]; 16];
 
+/// Black, the gray `STRONG_BLACK` drives white to for longer.
+const BLACK: usize = 0;
+
 /// White, the gray `ALIGNED` gives no erase.
 const WHITE: usize = 15;
+
+/// The code that darkens a pixel.
+const DARKEN: u8 = 0b01;
 
 /// DU: black and white only, fast, no flash. A gray target is drawn as the
 /// nearer of black and white. The firmware doesn't use it: on this panel it
@@ -190,6 +196,44 @@ pub static GC16_FAST: [Phase; 36] = [
 /// refresh can't clear.
 pub static ALIGNED: [Phase; GC16_FAST.len()] = aligned(ALIGNED_ERASE_FROM);
 
+/// `ALIGNED` with more darkening from white, for page turns.
+///
+/// Why: `ALIGNED` and `GC16_FAST` darken white to black for 11 phases and
+/// lighten it back for 18, so each white, black, white round trip nets -7,
+/// counted in darken minus lighten frames. Full GC16 gives 16 and 18, -2.
+/// The guess is that black strokes lose push on every turn between two full
+/// refreshes, which shows as gray specks inside them.
+///
+/// What changes, only for pixels that start white:
+/// - To black: 16 darken phases, 17 to 32, as many as full GC16. The round
+///   trip nets -2.
+/// - To a gray: the first darken run starts earlier, by the phases full GC16
+///   has more of for that gray (5 for each), but not before
+///   `STRONG_BLACK_FROM` (phase 12). Levels 1 to 8 get all or most of them,
+///   9, 10 and 12 get 2 or 3, and 11, 13 and 14 already start at 12 or
+///   before and stay. What follows the added phases, the tail that sets
+///   the gray, stays as in `ALIGNED`. A white, gray, white round trip nets
+///   as many frames more as the run gained.
+///
+/// Everything else is `ALIGNED`: from black, from a gray, and pixels that
+/// keep their level. Those from black could only gain darkening that a
+/// black pixel doesn't need, which adds charge.
+///
+/// An anti-aliased page already starts at phase 12 (see `ALIGNED`), and a
+/// black and white one at 16, so neither scans more phases. An update can
+/// start up to 5 phases earlier only when nothing in it already starts at
+/// 12, for example white to black alone (17 against 21), or paper that gets
+/// level 5 and no faint edge (12 against 16).
+///
+/// The risk is too much darkening. A pixel that goes white, black, gray and
+/// back to white nets 5 more than in `ALIGNED`: +9 against +4 through level
+/// 11, where full GC16 gives -2.
+///
+/// Not tested on the panel: whether it leaves fewer specks is unknown, and
+/// so is whether the grays land darker than with `ALIGNED`, since they get
+/// more darkening before the same tail.
+pub static STRONG_BLACK: [Phase; ALIGNED.len()] = strong_black();
+
 /// The table taps and overlays drive their region with (`Refresh::Partial`
 /// in the UI). `ALIGNED`, because UI text has anti-aliased edges: the
 /// chosen option of a button group (white text on black) starts at phase 12
@@ -226,8 +270,68 @@ const fn aligned(erase_from: usize) -> [Phase; GC16_FAST.len()] {
     table
 }
 
-/// The code `table` gives `from` to `to` in phase `p`.
-const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
+/// The first phase `STRONG_BLACK` may add darkening on: where an
+/// anti-aliased page's scan starts anyway (`ALIGNED_ERASE_FROM`).
+const STRONG_BLACK_FROM: usize = ALIGNED_ERASE_FROM;
+
+/// The phases `STRONG_BLACK` darkens white to black on: 17 to 32, 16 as in
+/// full GC16. 32 is also the last phase of the grays' tails.
+const STRONG_BLACK_RUN: core::ops::Range<usize> = 17..33;
+
+/// `ALIGNED` with longer darkening from white (see `STRONG_BLACK`).
+const fn strong_black() -> [Phase; ALIGNED.len()] {
+    let mut table = ALIGNED;
+    let mut p = STRONG_BLACK_RUN.start;
+    while p < STRONG_BLACK_RUN.end {
+        darken_white(&mut table, BLACK, p);
+        p += 1;
+    }
+    let mut to = BLACK + 1;
+    while to < WHITE {
+        let mut start = first_drive(&ALIGNED, WHITE, to);
+        let mut missing = darken_count(&GC16, WHITE, to).saturating_sub(darken_count(&ALIGNED, WHITE, to));
+        while missing > 0 && start > STRONG_BLACK_FROM {
+            start -= 1;
+            missing -= 1;
+            darken_white(&mut table, to, start);
+        }
+        to += 1;
+    }
+    table
+}
+
+/// Makes `table` darken white to `to` in phase `p`.
+const fn darken_white(table: &mut [Phase], to: usize, p: usize) {
+    let shift = 6 - 2 * (WHITE % 4);
+    let byte = &mut table[p][to][WHITE / 4];
+    *byte = (*byte & !(0b11 << shift)) | DARKEN << shift;
+}
+
+/// The first phase `table` drives `from` to `to`, or its length if none does.
+const fn first_drive(table: &[Phase], from: usize, to: usize) -> usize {
+    let mut p = 0;
+    while p < table.len() && code_of(table, from, to, p) == 0 {
+        p += 1;
+    }
+    p
+}
+
+/// How many phases of `table` darken `from` to `to`.
+const fn darken_count(table: &[Phase], from: usize, to: usize) -> usize {
+    let (mut p, mut n) = (0, 0);
+    while p < table.len() {
+        if code_of(table, from, to, p) == DARKEN {
+            n += 1;
+        }
+        p += 1;
+    }
+    n
+}
+
+/// The code `table` gives `from` to `to` in phase `p`. Panics if `p` is past
+/// the table or a level is over 15.
+#[must_use]
+pub const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
     (table[p][to][from / 4] >> (6 - 2 * (from % 4))) & 0b11
 }
 
@@ -236,10 +340,7 @@ const fn code_of(table: &[Phase], from: usize, to: usize, p: usize) -> u8 {
 /// `GC16_FAST.len()` if no phase drives it.
 const fn gc16_fast_tail(from: usize, to: usize) -> usize {
     let len = GC16_FAST.len();
-    let mut p = 0;
-    while p < len && code_of(&GC16_FAST, from, to, p) == 0 {
-        p += 1;
-    }
+    let mut p = first_drive(&GC16_FAST, from, to);
     if p == len || from == WHITE {
         return p;
     }
@@ -263,11 +364,12 @@ mod tests {
 
     use super::*;
 
-    const DARK: u8 = 0b01;
+    const DARK: u8 = DARKEN;
+    const LIGHT: u8 = 0b10;
 
     /// The codes `table` drives `from` to `to` with, phase by phase.
     fn codes(table: &[Phase], from: usize, to: usize) -> Vec<u8> {
-        table.iter().map(|p| (p[to][from / 4] >> (6 - 2 * (from % 4))) & 0b11).collect()
+        (0..table.len()).map(|p| code_of(table, from, to, p)).collect()
     }
 
     fn count(codes: &[u8], code: u8) -> usize {
@@ -277,6 +379,17 @@ mod tests {
     /// The first phase `table` drives `from` to `to`, if any.
     fn first_drive(table: &[Phase], from: usize, to: usize) -> Option<usize> {
         codes(table, from, to).iter().position(|&c| c != 0)
+    }
+
+    /// Darken minus lighten frames of `from` to `to`.
+    fn net(table: &[Phase], from: usize, to: usize) -> isize {
+        let c = codes(table, from, to);
+        count(&c, DARK).cast_signed() - count(&c, LIGHT).cast_signed()
+    }
+
+    /// `net` of `from` to `to` and back.
+    fn round_trip(table: &[Phase], from: usize, to: usize) -> isize {
+        net(table, from, to) + net(table, to, from)
     }
 
     /// FNV-1a over a table's bytes.
@@ -363,5 +476,63 @@ mod tests {
         assert_eq!((first_among(&ALIGNED, &no_faint_edge), first_among(&at_16, &no_faint_edge)), (Some(12), Some(14)));
         assert_eq!((first_among(&ALIGNED, &[13, 0, 15]), first_among(&at_16, &[13, 0, 15])), (Some(12), Some(12)));
         assert_eq!((first_among(&ALIGNED, &[0, 15]), first_among(&at_16, &[0, 15])), (Some(16), Some(16)));
+    }
+
+    #[test]
+    fn strong_black_drives_white_to_black_16_phases() {
+        let mut expected = std::vec![0; STRONG_BLACK.len()];
+        expected[17..=32].fill(DARK);
+        assert_eq!(codes(&STRONG_BLACK, 15, 0), expected);
+        // As many as full GC16, against 11 in `ALIGNED`.
+        assert_eq!(count(&codes(&GC16, 15, 0), DARK), 16);
+        assert_eq!(count(&codes(&ALIGNED, 15, 0), DARK), 11);
+    }
+
+    #[test]
+    fn strong_black_only_lengthens_the_first_darken_run_from_white() {
+        for from in 0..15 {
+            for to in 0..16 {
+                assert_eq!(codes(&STRONG_BLACK, from, to), codes(&ALIGNED, from, to), "{from} to {to}");
+            }
+        }
+        assert_eq!(codes(&STRONG_BLACK, 15, 15), codes(&ALIGNED, 15, 15), "white stays");
+        // Phases added to each gray, 1 to 14: full GC16 has 5 more.
+        let added = [5, 5, 5, 5, 4, 4, 5, 4, 3, 2, 0, 2, 0, 0];
+        for (to, added) in (1..15).zip(added) {
+            let (strong, aligned) = (codes(&STRONG_BLACK, 15, to), codes(&ALIGNED, 15, to));
+            let start = first_drive(&ALIGNED, 15, to).unwrap();
+            assert_eq!(first_drive(&STRONG_BLACK, 15, to), Some(start - added), "white to {to}");
+            assert!(strong[start - added..start].iter().all(|&c| c == DARK), "white to {to}");
+            assert_eq!(strong[start..], aligned[start..], "white to {to}: the tail");
+            assert!(count(&strong, DARK) <= count(&codes(&GC16, 15, to), DARK), "white to {to}");
+            // No run is extended to before phase 12.
+            assert!(added == 0 || start - added >= 12, "white to {to}");
+        }
+    }
+
+    #[test]
+    fn strong_black_nets_a_round_trip_from_white_as_full_gc16_does() {
+        let black = |table: &[Phase]| round_trip(table, 15, 0);
+        assert_eq!((black(&ALIGNED), black(&GC16_FAST), black(&STRONG_BLACK), black(&GC16)), (-7, -7, -2, -2));
+        // The faintest edge keeps its start, so its net stays too.
+        assert_eq!((round_trip(&ALIGNED, 15, 13), round_trip(&STRONG_BLACK, 15, 13)), (-9, -9));
+        // Through black and a gray it darkens more than either.
+        let cycle = |table: &[Phase]| net(table, 15, 0) + net(table, 0, 11) + net(table, 11, 15);
+        assert_eq!((cycle(&ALIGNED), cycle(&STRONG_BLACK), cycle(&GC16)), (4, 9, -2));
+        // Every gray gains what its run gained, and nothing gets lighter.
+        for to in 1..15 {
+            let gained = count(&codes(&STRONG_BLACK, 15, to), DARK) - count(&codes(&ALIGNED, 15, to), DARK);
+            assert_eq!(round_trip(&STRONG_BLACK, 15, to) - round_trip(&ALIGNED, 15, to), gained.cast_signed(), "level {to}");
+        }
+    }
+
+    #[test]
+    fn strong_black_starts_pages_where_aligned_does() {
+        let ui: Vec<usize> = crate::image::LEVEL.iter().map(|&l| usize::from(l)).collect();
+        assert_eq!((first_among(&STRONG_BLACK, &ui), first_among(&ALIGNED, &ui)), (Some(12), Some(12)));
+        assert_eq!((first_among(&STRONG_BLACK, &[0, 15]), first_among(&ALIGNED, &[0, 15])), (Some(16), Some(16)));
+        // Without a faint edge an update from white can start earlier.
+        assert_eq!((first_drive(&STRONG_BLACK, 15, 0), first_drive(&ALIGNED, 15, 0)), (Some(17), Some(21)));
+        assert_eq!((first_drive(&STRONG_BLACK, 15, 5), first_drive(&ALIGNED, 15, 5)), (Some(12), Some(16)));
     }
 }
