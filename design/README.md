@@ -128,7 +128,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `08-toc` | Contents, current chapter marked with a bar and "Reading" |
 | `09-typography`, `09-typography-2`, `09-typography-size` | Typography panel, two pages, with a preview. Settings, Reader defaults opens the same panel |
 | `10-statusbar`, `10-statusbar-2` | Status bar settings with a live preview, a page for the top bar and one for the bottom |
-| `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item` | A slot's items in order; the items it can still take; one item, to move, remove or restyle |
+| `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item`, `10-statusbar-width` | A slot's items in order; the items it can still take; one item, to move, remove or restyle; the most a progress bar takes of its slot |
 | `11-ruled-lines` | Ruled Lines settings with a preview |
 | `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
 | `13-settings*` | Settings home, display, controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |

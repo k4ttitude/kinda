@@ -91,7 +91,7 @@ fn the_fullest_config_saves_and_loads() {
             assert!(c.apply(Edit::Add(slot, item)));
         }
         if slot.place != Place::Center {
-            assert!(c.apply(Edit::Style(slot, 0, ProgressBarStyle::default().with_track(true))));
+            assert!(c.apply(Edit::Style(slot, 0, ProgressBarStyle::default().with_track(true).with_max_width(MaxWidth::Percent60))));
         }
     }
     for edge in Edge::ALL {
