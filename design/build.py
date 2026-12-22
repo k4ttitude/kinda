@@ -599,8 +599,15 @@ def statusbar_add():
 def statusbar_item():
     return screen(strip(), header("Progress bar"), sb_preview(SB_PROGRESS),
                   rows(setting("Thickness", seg(["Thin", "Normal", "Thick"], "Normal")), setting("Track", toggle(True)),
+                       row("Max width", value="100%"),
                        row("Move left", value="Already first", chev=False), row("Move right", chev=False), row("Remove", chev=False)),
                   note("The track shows the unread part of the bar in gray.", foot=True))
+
+
+@page("10-statusbar-width.html", "Status bar, a progress bar's max width")
+def statusbar_width():
+    return screen(strip(), header("Max width"), rows(pick_rows(["50%", "60%", "70%", "80%", "90%", "100%"], "100%")),
+                  note("The widest the bar gets, as a share of its slot.", foot=True))
 
 
 @page("11-ruled-lines.html", "Ruled Lines settings")

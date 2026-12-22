@@ -1,4 +1,5 @@
-//! The battery icon in a drawn slot: its charge level and its height.
+//! The battery icon in a drawn slot: its charge level, and its height and
+//! the progress bar's against the digits.
 
 use alloc::{string::ToString, vec, vec::Vec};
 
@@ -58,5 +59,17 @@ fn the_battery_is_level_with_the_digits() {
         let digits = twice_middle(&drawn(font, Piece::Text("82".to_string())));
         let icon = twice_middle(&drawn(font, battery(80, false)));
         assert!((digits - icon).abs() <= 2, "{size:?}: digits at {digits}/2, icon at {icon}/2");
+    }
+}
+
+#[test]
+fn the_progress_bar_is_level_with_the_battery() {
+    for size in [TextSize::Small, TextSize::Medium, TextSize::Large] {
+        let font = bar_font(size);
+        let icon = twice_middle(&drawn(font, battery(80, false)));
+        for thickness in [Thickness::Thin, Thickness::Normal, Thickness::Thick] {
+            let bar = twice_middle(&drawn(font, Piece::Progress { fraction: 1.0, thickness, track: false }));
+            assert_eq!(bar, icon, "{size:?}, {thickness:?}");
+        }
     }
 }

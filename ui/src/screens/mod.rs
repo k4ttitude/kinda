@@ -186,6 +186,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::StatusBar { page } => statusbar::bar(frame, ctx.status_bar, page),
         Screen::StatusSlot(slot) => statusbar::slot(frame, ctx.status_bar, slot),
         Screen::StatusItem { slot, index } => statusbar::item(frame, ctx.status_bar, slot, index),
+        Screen::StatusWidth { slot, index } => statusbar::width(frame, ctx.status_bar, slot, index),
         Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),

@@ -6,7 +6,7 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt::Write as _;
 
-use super::{BarConfig, Config, DEFAULT, Item, ProgressBarStyle, TextSize, Thickness};
+use super::{BarConfig, Config, DEFAULT, Item, MaxWidth, ProgressBarStyle, TextSize, Thickness};
 use crate::storage::{Storage, StorageError};
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ const FILE_HEADER: &str = "# Kinda status bar";
 const BAD_PATH: &str = "/.kinda/statusbar.conf.bad";
 /// The most of such a file that is kept. No one wrote more by hand.
 const MAX_BAD_BYTES: usize = 64 * 1024;
-/// Six full slots of the longest item print to under 1300 bytes. Anything
+/// Six full slots of the longest item print to under 1500 bytes. Anything
 /// far bigger isn't ours, and isn't read.
 const MAX_FILE_BYTES: u64 = 4096;
 
@@ -47,7 +47,7 @@ const ITEMS: [Item; 14] = [
     Item::ChapterPercent,
     Item::ChapterTimeLeft,
     Item::BookTimeLeft,
-    Item::ProgressBar(ProgressBarStyle { thickness: Thickness::Normal, track: false }),
+    Item::ProgressBar(ProgressBarStyle { thickness: Thickness::Normal, track: false, max_width: MaxWidth::Full }),
 ];
 
 /// One of the two bars.
@@ -172,6 +172,17 @@ impl ProgressBarStyle {
     #[must_use]
     pub const fn track(self) -> bool {
         self.track
+    }
+
+    /// The widest the bar gets.
+    #[must_use]
+    pub const fn max_width(self) -> MaxWidth {
+        self.max_width
+    }
+
+    #[must_use]
+    pub const fn with_max_width(self, max_width: MaxWidth) -> Self {
+        Self { max_width, ..self }
     }
 
     #[must_use]
