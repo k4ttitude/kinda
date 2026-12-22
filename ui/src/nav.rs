@@ -3543,10 +3543,10 @@ pub(super) mod tests {
         assert_eq!(ui.display().refresh_every, 15);
     }
 
-    /// The test row switches the table in place, both ways, and keeps the
+    /// The test row goes through the tables in place, and keeps the
     /// refresh interval, as picking an interval keeps the table.
     #[test]
-    fn the_test_row_switches_the_turn_table_and_back() {
+    fn the_test_row_goes_through_the_turn_tables() {
         let mut ui = new();
         ui.act(Action::Open(Screen::Settings));
         ui.act(Action::Open(Screen::Display));
@@ -3563,8 +3563,12 @@ pub(super) mod tests {
         assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::StrongBlack });
         ui.act(Action::Open(Screen::Display));
         rendered(&mut ui);
-        tap(&mut ui, 342, row);
-        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::Aligned });
+        for turn_table in [TurnTable::RedriveBlack, TurnTable::Aligned, TurnTable::StrongBlack] {
+            tap(&mut ui, 342, row);
+            assert_eq!(ui.display(), Display { refresh_every: 15, turn_table });
+            assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+            assert_eq!(Device::load(&mut ui.storage).unwrap().display, ui.display(), "saved");
+        }
     }
 
     #[test]

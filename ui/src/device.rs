@@ -78,15 +78,18 @@ pub enum TurnTable {
     Aligned,
     /// `STRONG_BLACK`: more darkening from white.
     StrongBlack,
+    /// `REDRIVE_BLACK`: `STRONG_BLACK`, and black drawn again.
+    RedriveBlack,
 }
 
 impl TurnTable {
-    /// The one a tap on the test row switches to.
+    /// The one a tap on the test row switches to: each in turn.
     #[must_use]
-    pub const fn other(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
             TurnTable::Aligned => TurnTable::StrongBlack,
-            TurnTable::StrongBlack => TurnTable::Aligned,
+            TurnTable::StrongBlack => TurnTable::RedriveBlack,
+            TurnTable::RedriveBlack => TurnTable::Aligned,
         }
     }
 }
@@ -318,6 +321,7 @@ mod tests {
         let load = |display: &str| Device::load(&mut MemStorage::with(&[(PATH, alloc::format!(r#"{{"display":{display}}}"#).as_bytes())])).unwrap().display;
         assert_eq!(load(r#"{"refresh_every":3}"#), Display { refresh_every: 3, turn_table: TurnTable::Aligned });
         assert_eq!(load(r#"{"refresh_every":3,"turn_table":"StrongBlack"}"#), Display { refresh_every: 3, turn_table: TurnTable::StrongBlack });
+        assert_eq!(load(r#"{"refresh_every":3,"turn_table":"RedriveBlack"}"#), Display { refresh_every: 3, turn_table: TurnTable::RedriveBlack });
         for bad in [r#""Later""#, "7", "null", "[]"] {
             assert_eq!(load(&alloc::format!(r#"{{"refresh_every":3,"turn_table":{bad}}}"#)), Display { refresh_every: 3, turn_table: TurnTable::Aligned }, "{bad}");
         }

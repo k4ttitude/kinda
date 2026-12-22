@@ -916,6 +916,7 @@ async fn ui_loop<S: Storage>(
                     // Test only: the row in the Display settings.
                     device::TurnTable::Aligned => TurnTable::Aligned,
                     device::TurnTable::StrongBlack => TurnTable::StrongBlack,
+                    device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
                 }),
             };
             let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));

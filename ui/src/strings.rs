@@ -209,6 +209,7 @@ pub const OFF: &str = "Off";
 pub const TURN_TABLE: &str = "Test: turns";
 pub const TURN_ALIGNED: &str = "Standard";
 pub const TURN_STRONG_BLACK: &str = "Strong black";
+pub const TURN_REDRIVE_BLACK: &str = "Redrive black";
 pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
 // Date and time (`13-settings-datetime.html`).

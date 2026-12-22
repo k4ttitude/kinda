@@ -93,6 +93,7 @@ pub const fn turns(display: device::Display) -> TurnTable {
     match display.turn_table {
         device::TurnTable::Aligned => TurnTable::Aligned,
         device::TurnTable::StrongBlack => TurnTable::StrongBlack,
+        device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
     }
 }
 
@@ -160,6 +161,7 @@ mod tests {
         let display = device::Display::default();
         assert_eq!(turns(display), TurnTable::Aligned);
         assert_eq!(turns(device::Display { turn_table: device::TurnTable::StrongBlack, ..display }), TurnTable::StrongBlack);
+        assert_eq!(turns(device::Display { turn_table: device::TurnTable::RedriveBlack, ..display }), TurnTable::RedriveBlack);
     }
 
     #[test]
