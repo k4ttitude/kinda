@@ -1684,10 +1684,11 @@ impl<S: Storage> Ui<S> {
         let same = self.reader.as_ref().is_some_and(|r| r.book().path == path);
         if !same {
             // Another book: close the old one's session first.
+            let now = self.now();
             if self.session
-                && let Ui { stats: Some(stats), reader: Some(reader), storage, now, .. } = self
+                && let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
             {
-                stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: *now }, storage);
+                stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: now }, storage);
                 self.session = false;
             }
             self.flush();

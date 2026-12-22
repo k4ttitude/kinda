@@ -26,7 +26,8 @@ pub(super) enum Request {
 
 /// How far an RTC reading may be from the UI's own time before the UI takes
 /// it over. Both cut to whole seconds, so they differ by up to one with no
-/// drift at all; taking that would now and then turn the minute back.
+/// drift at all; taking that would now and then turn the minute back. A real
+/// correction still may: at an hour between readings that's rare.
 const SYNC_SLACK_S: u64 = 1;
 
 impl<S: Storage> Ui<S> {

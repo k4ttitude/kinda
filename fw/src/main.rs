@@ -86,7 +86,9 @@ const GAUGE_POLL: Duration = Duration::from_secs(30);
 /// counts on from the main crystal: even 50 ppm off, that's 0.2 s an hour,
 /// so an hour keeps the shown minute right at one 0.3 ms read.
 const RTC_SYNC: Duration = Duration::from_secs(60 * 60);
-/// The same after a read that failed.
+/// How soon a failed read is tried again. Unlike `RTC_SYNC`, which waits for
+/// the loop to wake for something else, this wakes it: the clock may be blank
+/// till then.
 const RTC_RETRY: Duration = Duration::from_secs(60);
 
 #[esp_hal::main]
@@ -834,6 +836,11 @@ impl Clock {
         Self { due: Instant::now(), failed: false }
     }
 
+    /// When to wake the loop for another try, while reads fail.
+    fn retry_at(&self) -> Option<Instant> {
+        self.failed.then_some(self.due)
+    }
+
     /// Writes the time the user just set, if any, and reads the RTC when
     /// it's due. Two short blocking transfers at most, 1 ms.
     async fn run<S: Storage>(&mut self, ui: &mut Ui<S>, board: &Shared<Board>) {
@@ -924,8 +931,8 @@ async fn ui_loop<S: Storage>(
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = (ui.screen(), ui.overlay(), ui.modal());
         let deadline = async {
-            match ui.deadline() {
-                Some(ms) => Timer::at(Instant::from_millis(ms)).await,
+            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).min() {
+                Some(at) => Timer::at(at).await,
                 None => core::future::pending().await,
             }
         };

@@ -230,10 +230,11 @@ impl<S: Storage> Ui<S> {
         if self.reader.as_ref().is_none_or(|r| r.book().path != path) {
             return;
         }
+        let now = self.now();
         if self.session
-            && let Ui { stats: Some(stats), reader: Some(reader), storage, now, .. } = self
+            && let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
         {
-            stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: *now }, storage);
+            stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: now }, storage);
             self.session = false;
         }
         self.reader = None;

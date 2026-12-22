@@ -89,3 +89,97 @@ fn garbage_is_unset_never_a_panic() {
         assert_eq!(decode(&registers), None);
     }
 }
+
+/// A chip whose bus takes `budget` more bytes, then fails, and whose clock
+/// moves on by `passes` seconds before each read.
+struct Fake {
+    registers: [u8; READ_BYTES],
+    budget: usize,
+    failed_reads: usize,
+    passes: u64,
+}
+
+impl Fake {
+    fn new(registers: [u8; READ_BYTES], budget: usize) -> Self {
+        Self { registers, budget, failed_reads: 0, passes: 0 }
+    }
+}
+
+impl Chip for Fake {
+    type Error = ();
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        let (&address, data) = bytes.split_first().ok_or(())?;
+        self.budget = self.budget.checked_sub(1).ok_or(())?;
+        for (register, &byte) in self.registers.iter_mut().skip(address.into()).zip(data) {
+            // Each byte lands as it's sent: a cut write leaves the first ones.
+            self.budget = self.budget.checked_sub(1).ok_or(())?;
+            *register = byte;
+        }
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<[u8; READ_BYTES], ()> {
+        if self.failed_reads > 0 {
+            self.failed_reads -= 1;
+            return Err(());
+        }
+        match decode(&self.registers) {
+            Some(time) => Ok(stored(encode(Timestamp(time.0 + self.passes)).ok_or(())?)),
+            None => Ok(self.registers),
+        }
+    }
+}
+
+/// The bytes of a whole `set`: stop, the time, run.
+const SET_BYTES: usize = 2 + 8 + 2;
+
+#[test]
+fn a_set_cut_short_at_any_byte_never_leaves_a_wrong_time() {
+    let new = at(2031, 7, 9, 6, 41, 0);
+    let mut unset = TUESDAY;
+    unset[2] |= VL;
+    for old in [TUESDAY, unset] {
+        for budget in 0..SET_BYTES {
+            let mut chip = Fake::new(old, budget);
+            assert_eq!(set(&mut chip, new), Err(SetError::Bus(())), "{budget} bytes");
+            let left = decode(&chip.registers);
+            assert!(left.is_none() || left == decode(&old), "{budget} bytes left {left:?}");
+        }
+        let mut chip = Fake::new(old, SET_BYTES);
+        assert_eq!(set(&mut chip, new), Ok(()));
+        assert_eq!(decode(&chip.registers), Some(new));
+    }
+}
+
+#[test]
+fn a_set_starts_a_stopped_clock() {
+    let mut chip = Fake::new([0xFF; READ_BYTES], SET_BYTES);
+    assert_eq!(set(&mut chip, at(2026, 12, 22, 12, 0, 0)), Ok(()));
+    assert_eq!(chip.registers[0], 0);
+}
+
+#[test]
+fn a_set_counts_only_if_the_chip_kept_it() {
+    let time = at(2026, 12, 31, 23, 59, 59);
+    let with = |passes, failed_reads| set(&mut Fake { passes, failed_reads, ..Fake::new(TUESDAY, SET_BYTES) }, time);
+    assert_eq!(with(0, 0), Ok(()));
+    assert_eq!(with(1, 0), Ok(()), "the second turned before the read");
+    assert_eq!(with(2, 0), Err(SetError::NotKept(Some(Timestamp(time.0 + 2)))));
+    assert_eq!(with(0, 1), Ok(()), "one bad read is tried again");
+    assert_eq!(with(0, 2), Err(SetError::Bus(())));
+    assert_eq!(set(&mut Fake::new(TUESDAY, SET_BYTES), Timestamp(u64::MAX / 2)), Err(SetError::OutOfRange));
+
+    /// Takes every write and keeps none.
+    struct Deaf;
+    impl Chip for Deaf {
+        type Error = ();
+        fn write(&mut self, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        fn read(&mut self) -> Result<[u8; READ_BYTES], ()> {
+            Ok(TUESDAY)
+        }
+    }
+    assert_eq!(set(&mut Deaf, time), Err(SetError::NotKept(decode(&TUESDAY))));
+}
