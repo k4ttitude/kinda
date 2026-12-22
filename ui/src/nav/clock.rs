@@ -20,8 +20,15 @@ impl<S: Storage> Ui<S> {
     /// Stats stamps events with it, and the status bar shows it. Call it
     /// after `tick`: the time counts on from that tick.
     pub fn set_time(&mut self, now: Option<Timestamp>) {
+        let was_set = self.now.is_some();
         self.now = now;
         self.now_set_ms = self.clock_ms;
+        // Stats and home's heatmap look different without a clock, and on
+        // the stats screen a tap hits other things: they must be drawn again
+        // before the next input.
+        if was_set != now.is_some() && matches!(self.screen(), Screen::Home | Screen::Stats { .. }) {
+            self.mark(super::Refresh::Screen);
+        }
         self.mark_if_bar_clock_changed();
     }
 

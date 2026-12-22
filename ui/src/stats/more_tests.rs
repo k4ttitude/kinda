@@ -200,7 +200,7 @@ fn an_oversized_history_is_not_read() {
 #[test]
 fn numbers_at_their_limits_dont_overflow() {
     let history = format!(r#"{{"last_session":1,"minutes":{0},"days":[[9000,{1},{1}]],"books":[{{"path":"/a.epub","minutes":{1},"sessions":{1},"pages":{1},"timed_pages":{1},"last_session":1}}]}}"#, u64::MAX, u32::MAX);
-    let session = format!(r#"{{"id":{1},"book":"/a.epub","day":9000,"seconds":{0},"pages":{1}}}"#, u64::MAX, u32::MAX);
+    let session = format!(r#"{{"id":2,"book":"/a.epub","day":9000,"seconds":{0},"pages":{1}}}"#, u64::MAX, u32::MAX);
     let mut s = MemStorage::with(&[(HISTORY, history.as_bytes()), (SESSION, session.as_bytes())]);
     let mut t = tracker(&mut s);
     assert_eq!(t.today(START), Day { minutes: u32::MAX, pages: u32::MAX });
@@ -281,6 +281,39 @@ fn finished_books_and_the_goal_are_saved() {
     assert_eq!((t.finished(), t.books().len(), t.goal_min()), (2, 1, 30));
     t.set_finished(BOOK, false, &mut s);
     assert_eq!(tracker(&mut s).finished(), 1);
+}
+
+#[test]
+fn a_book_marked_unread_has_no_time_left() {
+    let mut s = MemStorage::default();
+    let mut t = tracker(&mut s);
+    t.record(Event::Opened { book: BOOK, at: Some(START) }, &mut s);
+    for minute in 1..=20 {
+        t.record(Event::PageTurned { book: BOOK, at: Some(START.plus_minutes(minute)), forward: true }, &mut s);
+    }
+    t.set_pages_left(Some(90));
+    t.record(Event::Closed { book: BOOK, at: Some(START.plus_minutes(20)) }, &mut s);
+    assert_eq!(t.books()[0].minutes_left(), Some(90));
+    // It was never finished: only its place goes.
+    t.set_finished(BOOK, false, &mut s);
+    let t = tracker(&mut s);
+    assert_eq!((t.books()[0].minutes_left(), t.books()[0].minutes), (None, 20));
+}
+
+#[test]
+fn session_numbers_that_ran_out_start_again() {
+    let book = |path: &str, last: u32| format!(r#"{{"path":"{path}","minutes":10,"sessions":1,"pages":1,"timed_pages":1,"last_session":{last}}}"#);
+    let history = format!(r#"{{"last_session":{0},"minutes":20,"books":[{1},{2}]}}"#, u32::MAX, book("/new.txt", u32::MAX), book("/old.txt", 7));
+    let mut s = MemStorage::with(&[(HISTORY, history.as_bytes())]);
+    let mut t = tracker(&mut s);
+    assert_eq!(t.books().iter().map(|b| b.path.as_str()).collect::<Vec<_>>(), ["/new.txt", "/old.txt"]);
+    // A session cut by the power counts again, once.
+    t.record(Event::Opened { book: BOOK, at: Some(START) }, &mut s);
+    t.record(Event::PageTurned { book: BOOK, at: Some(START.plus_minutes(10)), forward: true }, &mut s);
+    assert_eq!(tracker(&mut s).total_minutes(), 30);
+    let mut t = tracker(&mut s);
+    t.record(Event::Sleeping { at: None }, &mut s);
+    assert_eq!(tracker(&mut s).total_minutes(), 30);
 }
 
 #[test]

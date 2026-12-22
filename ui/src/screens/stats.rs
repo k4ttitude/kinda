@@ -15,6 +15,7 @@ use crate::{
     },
     nav::{Action, Screen},
     stats::{BookRead, Timestamp, Tracker},
+    storage::StorageError,
     strings as s,
     view::{CONTENT_WIDTH, Frame, LEFT, RADIUS, Row},
 };
@@ -27,6 +28,8 @@ pub const STATS_ROWS: usize = 6;
 pub struct StatsBook {
     pub title: String,
     pub book: BookRead,
+    /// Marked finished, here or in its progress file.
+    pub finished: bool,
     /// How far it's read, 0.0 to 1.0, if a place is saved.
     pub progress: Option<f32>,
 }
@@ -63,11 +66,12 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<
     strip(frame, false);
     frame.header(s::READING_STATS, true);
     let Some(stats) = ctx.stats else {
-        frame.empty(Icon::Alert, s::SD_CARD, s::CARD_ERROR);
+        let why = if ctx.stats_error == Some(StorageError::TooBig) { s::STATS_TOO_BIG } else { s::CARD_ERROR };
+        frame.empty(Icon::Alert, s::SD_CARD, why);
         return;
     };
     // Fits: the tracker keeps a few hundred books.
-    let pages = 1 + stats.books().len().div_ceil(STATS_ROWS) as u16;
+    let pages = 1 + stats.book_count().div_ceil(STATS_ROWS) as u16;
     if pages > 1 {
         frame.pager(page, pages);
     }
@@ -227,7 +231,7 @@ fn book_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, shown: &Stat
         Some(pace) => rest.write_cut(format_args!("{} {}", pace.pages_per_hour(), s::PAGES_PER_HOUR)),
         None => rest.write_cut(format_args!("{}", count(book.pages, s::PAGE_COUNT).as_str())),
     }
-    if book.finished {
+    if shown.finished {
         rest.write_cut(format_args!(" · {}", s::FINISHED));
     } else if let Some(left) = book.minutes_left() {
         rest.write_cut(format_args!(" · {} {}", duration(u64::from(left)).as_str(), s::LEFT_OF_BOOK));

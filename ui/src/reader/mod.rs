@@ -187,14 +187,7 @@ impl Book {
     /// `pages`: by their file sizes. `None` for a chapter too short to
     /// tell, such as a cover.
     pub fn pages_after(&self, chapter: usize, pages: usize) -> Option<u32> {
-        const MIN_PAGES: usize = 3;
-        let total = *self.weights.last()?;
-        let (start, end) = (*self.weights.get(chapter)?, *self.weights.get(chapter.checked_add(1)?)?);
-        let (size, rest) = (end.checked_sub(start)?, total.checked_sub(end)?);
-        if pages < MIN_PAGES || size == 0 {
-            return None;
-        }
-        u32::try_from(rest.saturating_mul(u64::try_from(pages).ok()?) / size).ok()
+        pages_after(&self.weights, chapter, pages)
     }
 
     /// A page number that stays the same at any font size: one page per
@@ -207,6 +200,22 @@ impl Book {
         let before = self.weights.get(at.chapter as usize).copied().unwrap_or(0);
         ((before + u64::from(at.offset)) / STABLE_PAGE) as u32 + 1
     }
+}
+
+/// `Book::pages_after`, from the running total of chapter sizes.
+fn pages_after(weights: &[u64], chapter: usize, pages: usize) -> Option<u32> {
+    const MIN_PAGES: usize = 3;
+    let total = *weights.last()?;
+    let (start, end) = (*weights.get(chapter)?, *weights.get(chapter.checked_add(1)?)?);
+    let (size, rest) = (end.checked_sub(start)?, total.checked_sub(end)?);
+    // The last chapter, or only empty ones after this one.
+    if rest == 0 {
+        return Some(0);
+    }
+    if pages < MIN_PAGES || size == 0 {
+        return None;
+    }
+    u32::try_from(rest.saturating_mul(u64::try_from(pages).ok()?) / size).ok()
 }
 
 fn prefix_sums(sizes: impl Iterator<Item = u32>) -> Vec<u64> {
@@ -581,6 +590,11 @@ impl Reader {
         Ok(())
     }
 
+    /// Whether the book is marked finished.
+    pub fn finished(&self) -> bool {
+        self.finished
+    }
+
     /// Book details marked the open book finished (or not) and saved it.
     pub fn set_finished(&mut self, finished: bool) {
         self.finished = finished;
@@ -748,6 +762,24 @@ mod tests {
         let (page, _) = r.page_in_chapter();
         let next = r.layout.page_start(page + 1);
         assert!(start <= at && at < next, "{start} <= {at} < {next}");
+    }
+
+    #[test]
+    fn pages_after_a_chapter_follow_the_chapter_sizes() {
+        // A cover, two chapters, a short one, an empty one, the last.
+        let weights = prefix_sums([10, 1000, 3000, 20, 0, 500].into_iter());
+        let after = |chapter, pages| pages_after(&weights, chapter, pages);
+        // 10 pages for 1000 bytes, and 3520 bytes to come.
+        assert_eq!(after(1, 10), Some(35));
+        assert_eq!(after(2, 30), Some(5));
+        // Too short to tell, or empty.
+        assert_eq!((after(0, 1), after(3, 2), after(4, 5)), (None, None, None));
+        // Nothing comes after the last one, however short.
+        assert_eq!((after(5, 1), after(5, 20)), (Some(0), Some(0)));
+        // Off the end, and no chapters.
+        assert_eq!((after(6, 10), after(usize::MAX, 10), pages_after(&[], 0, 10)), (None, None, None));
+        // Sizes that would overflow.
+        assert_eq!(pages_after(&[0, 1, u64::MAX], 0, 1000), None);
     }
 
     #[test]

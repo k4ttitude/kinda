@@ -505,6 +505,9 @@ pub struct Ui<S: Storage> {
     clock_request: set_clock::Request,
     /// `bar_clock()` as the last render drew it.
     clock_drawn: Option<u64>,
+    /// Why the last try to load `stats` failed. It isn't tried again on
+    /// every input, only where `retry_stats` is called.
+    stats_error: Option<StorageError>,
     /// Page turns `stats` hasn't been told of: (when, forward). See
     /// `nav/stats.rs`.
     turns: Vec<(Option<Timestamp>, bool)>,
@@ -716,6 +719,7 @@ impl<S: Storage> Ui<S> {
             status_bar_loaded: false,
             status_bar_bad_file: false,
             stats: None,
+            stats_error: None,
             turns: Vec::new(),
             pace: None,
             stats_books: Vec::new(),
@@ -1219,6 +1223,7 @@ impl<S: Storage> Ui<S> {
             notice_title: self.notice_title,
             ruled: &self.ruled,
             stats: self.stats.as_ref(),
+            stats_error: self.stats_error,
             stats_books: &self.stats_books,
             pace: self.pace,
             status_bar: &self.status_bar,
@@ -1719,6 +1724,7 @@ impl<S: Storage> Ui<S> {
             self.fill_library_page(page);
         }
         if let Screen::Stats { page } = screen {
+            self.retry_stats();
             self.fill_stats_page(page);
         }
         self.mark(Refresh::Screen);
@@ -1730,6 +1736,7 @@ impl<S: Storage> Ui<S> {
         if !same {
             // Another book: close the old one's session first.
             self.close_session();
+            self.retry_stats();
             self.flush();
             let engine = self.engine();
             match Reader::open(&mut self.storage, path, self.settings, engine) {

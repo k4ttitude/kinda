@@ -20,12 +20,24 @@ use crate::{
 const MAX_TURNS: usize = 16;
 
 impl<S: Storage> Ui<S> {
-    /// Loads Reading Stats once the card can be read; until then events are
-    /// dropped rather than saved over the history on the card.
+    /// Loads Reading Stats, unless that failed since the last
+    /// `retry_stats`: this runs on inputs, and a history that can't load
+    /// may take long to say so. Until it loads, events are dropped rather
+    /// than saved over the history on the card.
     pub(super) fn load_stats(&mut self) {
-        if self.stats.is_none() {
-            self.stats = Tracker::load(&mut self.storage).ok();
+        if self.stats.is_none() && self.stats_error.is_none() {
+            match Tracker::load(&mut self.storage) {
+                Ok(stats) => self.stats = Some(stats),
+                Err(e) => self.stats_error = Some(e),
+            }
         }
+    }
+
+    /// `load_stats`, also after a failure: when a book or the stats open,
+    /// or a book is marked finished.
+    pub(super) fn retry_stats(&mut self) {
+        self.stats_error = None;
+        self.load_stats();
     }
 
     /// Opens or closes the stats session as the reader appears or goes.
@@ -50,14 +62,20 @@ impl<S: Storage> Ui<S> {
 
     /// Ends the open book's session, if one is open.
     pub(super) fn close_session(&mut self) {
+        // Without a session this only drops them: they're no other book's.
+        self.record_turns();
         if !self.session {
             return;
         }
-        self.record_turns();
         self.note_pages_left();
         let now = self.now();
         if let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self {
-            stats.record(Event::Closed { book: reader.book().path.as_str(), at: now }, storage);
+            let book = reader.book().path.as_str();
+            stats.record(Event::Closed { book, at: now }, storage);
+            // Marked before Kinda kept stats, or while they couldn't load.
+            if reader.finished() {
+                stats.set_finished(book, true, storage);
+            }
         }
         self.session = false;
     }
@@ -91,7 +109,7 @@ impl<S: Storage> Ui<S> {
 
     /// The summary, and a page for every `STATS_ROWS` books read.
     pub(super) fn stats_pages(&self) -> u16 {
-        let books = self.stats.as_ref().map_or(0, |stats| stats.books().len());
+        let books = self.stats.as_ref().map_or(0, Tracker::book_count);
         // Fits: the tracker keeps a few hundred books.
         u16::try_from(1 + books.div_ceil(STATS_ROWS)).unwrap_or(u16::MAX)
     }
@@ -108,8 +126,9 @@ impl<S: Storage> Ui<S> {
             let on_home = || shelf.current.iter().chain(&shelf.row).find(|r| r.path == book.path).map(|r| r.title.as_str());
             let title = listed.or_else(on_home).unwrap_or_else(|| stem(&book.path));
             // How far it's read; nothing when it was marked unread since.
-            let progress = progress::load(&mut self.storage, &book.path).map(|saved| saved.progress);
-            self.stats_books.push(StatsBook { title: String::from(title), book, progress });
+            let saved = progress::load(&mut self.storage, &book.path);
+            let finished = book.finished || saved.as_ref().is_some_and(|s| s.finished);
+            self.stats_books.push(StatsBook { title: String::from(title), finished, progress: saved.map(|s| s.progress), book });
         }
     }
 
@@ -300,5 +319,104 @@ mod tests {
         ui.act(Action::Open(Screen::StatsGoal));
         ui.act(Action::SetGoal(30));
         assert_eq!(ui.screen(), Screen::Stats { page: 0 });
+    }
+
+    #[test]
+    fn a_clock_that_starts_or_stops_draws_the_stats_again() {
+        let mut ui = Ui::new(MemStorage::default());
+        for screen in [Screen::Stats { page: 0 }, Screen::Home] {
+            ui.set_time(None);
+            ui.act(Action::Open(screen));
+            rendered(&mut ui);
+            for now in [Some(NINE), None] {
+                ui.set_time(now);
+                assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "{screen:?} {now:?}");
+            }
+        }
+        // A reading that only moves the clock on draws nothing.
+        at(&mut ui, 0);
+        rendered(&mut ui);
+        at(&mut ui, 1);
+        assert_eq!(rendered(&mut ui), None);
+    }
+
+    /// A card with a book and a damaged history it can't set aside, which
+    /// counts how often that history is read.
+    struct Stuck {
+        card: MemStorage,
+        history_reads: usize,
+        broken: bool,
+    }
+
+    impl Storage for Stuck {
+        fn books(&mut self) -> Result<Vec<String>, crate::storage::StorageError> {
+            self.card.books()
+        }
+        fn fonts(&mut self) -> Result<Vec<String>, crate::storage::StorageError> {
+            self.card.fonts()
+        }
+        fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, crate::storage::StorageError> {
+            self.card.files(dir, keep, max)
+        }
+        fn remove(&mut self, path: &str) -> Result<(), crate::storage::StorageError> {
+            self.card.remove(path)
+        }
+        fn size(&mut self, path: &str) -> Result<u64, crate::storage::StorageError> {
+            self.history_reads += usize::from(path.ends_with("history.json"));
+            self.card.size(path)
+        }
+        fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, crate::storage::StorageError> {
+            self.card.read_at(path, offset, buf)
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), crate::storage::StorageError> {
+            if self.broken { Err(crate::storage::StorageError::Io) } else { self.card.write(path, data) }
+        }
+    }
+
+    #[test]
+    fn a_history_that_cant_load_is_not_read_on_every_turn() {
+        let text = "Words of the chapter go on for a while here. ".repeat(400);
+        let card = MemStorage::with(&[("/b.txt", text.as_bytes()), ("/.kinda/stats/history.json", b"{")]);
+        let mut ui = super::super::Ui::new(Stuck { card, history_reads: 0, broken: true });
+        ui.set_time(Some(NINE));
+        ui.open_book("/b.txt");
+        ui.sync_session();
+        let before = ui.storage.history_reads;
+        for _ in 0..3 {
+            ui.handle(Input::Key(Key::Next));
+            let Ok(_) = ui.render(&mut crate::view::NullTarget);
+            ui.persist();
+        }
+        assert!(ui.stats.is_none());
+        assert_eq!(ui.storage.history_reads, before);
+        // Opening the stats tries again: the card takes writes now.
+        ui.storage.broken = false;
+        ui.act(Action::Open(Screen::Stats { page: 0 }));
+        assert!(ui.stats.is_some());
+        assert!(ui.storage.card.files.contains_key("/.kinda/stats/history.bad.json"));
+    }
+
+    #[test]
+    fn a_book_finished_before_stats_counts_once_its_read() {
+        let mut ui = reading_at_nine();
+        if let Some(reader) = &mut ui.reader {
+            reader.set_finished(true);
+        }
+        turn_pages(&mut ui, 1, 3);
+        ui.handle(Input::Key(Key::Home));
+        assert_eq!(tracker(&ui).finished(), 1);
+    }
+
+    #[test]
+    fn a_book_read_to_its_end_has_nothing_left() {
+        let mut ui = reading_at_nine();
+        turn_pages(&mut ui, 1, 12);
+        // To the last page, from wherever that is.
+        while ui.reader().is_some_and(|r| r.progress() < 1.0) {
+            ui.handle(Input::Key(Key::Next));
+            ui.persist();
+        }
+        ui.handle(Input::Key(Key::Home));
+        assert_eq!(tracker(&ui).books()[0].minutes_left(), Some(0));
     }
 }

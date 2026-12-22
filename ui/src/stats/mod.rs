@@ -78,12 +78,17 @@ impl Tracker {
     /// over the real history.
     pub fn load(storage: &mut impl Storage) -> Result<Self, StorageError> {
         let mut history = History::load(storage)?;
-        // A session cut by a power loss. It stays in its file until the
-        // history that holds it is saved.
-        let cut = Session::load(storage)?.filter(|s| s.id > history.last_session);
-        let unsaved = cut.is_some();
+        // A session cut by a power loss is the one after the history's last.
+        // It stays in its file until the history that holds it is saved.
+        let cut = Session::load(storage)?.filter(|s| history.last_session.checked_add(1) == Some(s.id));
+        let mut unsaved = cut.is_some();
         if let Some(session) = cut {
             history.add(session);
+        }
+        // Only a damaged file runs out of numbers.
+        if history.last_session == u32::MAX {
+            history.renumber();
+            unsaved = true;
         }
         Ok(Self { history, unsaved, open: None })
     }
@@ -226,6 +231,12 @@ impl Tracker {
         let mut books: Vec<&BookRead> = self.history.books.iter().filter(|b| b.sessions > 0).collect();
         books.sort_unstable_by_key(|b| core::cmp::Reverse(b.last_session));
         books
+    }
+
+    /// How many books `books` gives.
+    #[must_use]
+    pub fn book_count(&self) -> usize {
+        self.history.books.iter().filter(|b| b.sessions > 0).count()
     }
 
     /// How fast the book at `path` is read: its own pace once enough of it

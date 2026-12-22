@@ -66,6 +66,8 @@ pub struct Ctx<'a> {
     pub ruled: &'a ruled::Settings,
     /// The reading history, once the card gave it.
     pub stats: Option<&'a Tracker>,
+    /// Why it isn't there, if loading it failed.
+    pub stats_error: Option<StorageError>,
     /// The books on the stats page shown.
     pub stats_books: &'a [StatsBook],
     /// How fast the open book is read, for the status bar's time left.

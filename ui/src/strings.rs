@@ -178,6 +178,8 @@ pub const ACTIVE_DAYS: &str = "active days this month";
 pub const PER_BOOK: &str = "Per book";
 pub const NO_CLOCK_TITLE: &str = "The clock isn't set";
 pub const NO_CLOCK_STATS: &str = "Kinda counts pages without it, but no minutes or days. Tap here to set the date and time.";
+/// A history over the size Kinda reads.
+pub const STATS_TOO_BIG: &str = "The file .kinda/stats/history.json on the SD card is too big to be Kinda's. Rename or delete it to start again.";
 pub const FINISHED: &str = "Finished";
 pub const HOURS: &str = "h";
 pub const PAGES_PER_HOUR: &str = "pages/h";

@@ -179,10 +179,12 @@ impl History {
         self.trim();
     }
 
-    /// Returns whether anything changed.
+    /// Marks the book finished, or unread: then its place is forgotten, and
+    /// with it how much is left. Returns whether anything changed.
     pub fn set_finished(&mut self, path: &str, finished: bool) -> bool {
+        let left = self.books.iter_mut().find(|b| b.path == path && !finished).and_then(|b| b.pages_left.take());
         if self.book(path).is_some_and(|b| b.finished) == finished {
-            return false;
+            return left.is_some();
         }
         let last = self.last_session;
         let book = self.entry(String::from(path));
@@ -209,6 +211,7 @@ impl History {
             self.books.push(BookRead { path, minutes: 0, sessions: 0, pages: 0, timed_pages: 0, pages_left: None, finished: false, last_session: 0 });
             self.books.len() - 1
         });
+        // Just found or pushed: `i` is in range.
         &mut self.books[i]
     }
 
@@ -221,10 +224,19 @@ impl History {
     fn trim(&mut self) {
         let extra = self.days.len().saturating_sub(MAX_DAYS);
         self.days.drain(..extra);
-        while self.books.len() > MAX_BOOKS {
-            let oldest = self.books.iter().enumerate().min_by_key(|(_, b)| b.last_session);
-            let Some((i, _)) = oldest else { return };
-            self.books.swap_remove(i);
+        if self.books.len() > MAX_BOOKS {
+            self.books.sort_unstable_by_key(|b| core::cmp::Reverse(b.last_session));
+            self.books.truncate(MAX_BOOKS);
+        }
+    }
+
+    /// Numbers the sessions from 1 again, keeping the books in order.
+    pub fn renumber(&mut self) {
+        self.books.sort_unstable_by_key(|b| b.last_session);
+        self.last_session = 0;
+        for book in &mut self.books {
+            self.last_session += 1; // At most `MAX_BOOKS`.
+            book.last_session = self.last_session;
         }
     }
 }

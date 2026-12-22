@@ -180,6 +180,7 @@ impl<S: Storage> Ui<S> {
         if result.is_err() {
             return self.card_error(s::CANT_SAVE);
         }
+        self.retry_stats();
         if let Some(stats) = &mut self.stats {
             stats.set_finished(&path, finished, &mut self.storage);
         }
