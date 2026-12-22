@@ -239,8 +239,8 @@ impl BarConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
     pub config: Config,
-    /// `config` holds all the file says. If not, `Config::keep_bad` has to
-    /// run before a save.
+    /// `config` holds every setting in the file (comments aren't kept). If
+    /// not, `Config::keep_bad` has to run before a save.
     pub whole: bool,
 }
 
@@ -366,7 +366,7 @@ impl Config {
     }
 
     /// Copies a file that didn't load whole to `statusbar.conf.bad`, for
-    /// the user to repair. Call it before the first `save` over that file,
+    /// the user to repair; only the latest one is kept. Call it before the first `save` over that file,
     /// and don't save if it fails.
     ///
     /// # Errors
