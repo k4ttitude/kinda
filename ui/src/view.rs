@@ -272,8 +272,10 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self.paint(|t| font.draw_line(t, s, Point::new(at.x, baseline), width, align, paint));
     }
 
-    pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, color: Gray4) {
-        self.paint(|t| gfx::icon(t, icon, size, at, color));
+    /// An icon with its top-left corner at `at`. `paint` is as for `text`.
+    pub fn icon(&mut self, icon: Icon, size: IconSize, at: Point, paint: impl Into<Paint>) {
+        let paint = paint.into();
+        self.paint(|t| gfx::icon(t, icon, size, at, paint));
     }
 
     /// An icon centered in `area`.

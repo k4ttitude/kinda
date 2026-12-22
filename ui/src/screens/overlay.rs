@@ -3,8 +3,8 @@
 //! frontlight pull-down (`18-frontlight.html`).
 //!
 //! Overlay shapes are black and white only, with a 2 px black frame on
-//! dialogs (design rule 3). Their text has gray edges, which the tap update
-//! draws.
+//! dialogs (design rule 3). Their text and icons have gray edges, which the
+//! tap update draws.
 
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};

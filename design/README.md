@@ -64,7 +64,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 
 ## Tokens
 
-All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are Tabler SVGs in `icons/`, on its 24-unit grid with 2-unit round strokes. The battery icons are cropped to 18 units with 1.5-unit strokes, so their charge bars stay apart at 30 px.
+All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.css). Icons are Tabler SVGs in `icons/`, on its 24-unit grid with 2-unit round strokes. The firmware draws them with gray edges, as it does text. The battery icons are drawn for Kinda after Tabler's, on a 30-unit grid with 2-unit strokes, so every straight line lands on whole pixels at 30 px. They show one bar for each quarter of charge begun, and none at 5% or less.
 
 | Token | Value | Use |
 |---|---|---|

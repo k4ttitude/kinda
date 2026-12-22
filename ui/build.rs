@@ -3,15 +3,15 @@
 //!
 //! - Inter (`fonts/`) at the design's text sizes, Latin plus Vietnamese, as
 //!   hinted 16-gray glyphs at four pen positions, with its kerning pairs.
-//! - Every icon in `../design/icons/` at the design's four icon sizes.
+//! - Every icon in `../design/icons/` at the design's four icon sizes, in 16
+//!   grays.
 //! - The lock screen's built-in art (`../design/logo/kinda-art.svg`) in the
 //!   panel's 16 grays.
 //! - The pairwise canonical compositions of the reader's characters, so the
 //!   reader can compose decomposed text (NFC) with a small table.
 //!
-//! Icons stay 1-bit, black or white. UI text is anti-aliased: the taps that
-//! change it drive the whole changed region with `kinda_panel::waveform::TAP`
-//! (`ALIGNED`), which draws grays (`Refresh::Partial`). The reader's body
+//! UI text and icons are anti-aliased: the taps that change them drive the
+//! whole changed region with `kinda_panel::waveform::TAP` (`ALIGNED`), which draws grays (`Refresh::Partial`). The reader's body
 //! text uses runtime fonts (`src/fonts/`), not these.
 //! Output: `$OUT_DIR/assets.rs` plus the `.bin` bitmaps it includes.
 
@@ -346,22 +346,22 @@ fn bake_icons(dir: &Path, fonts: &Path, out: &Path, code: &mut String) {
     .unwrap();
 }
 
-/// Renders an icon on white at `size` and inks every pixel darker than mid gray.
-/// Rows are padded to whole bytes, first pixel in the top bit.
+/// Renders an icon on white at `size` and packs its ink levels, 0 for none to
+/// 15 for solid, as `glyphs::pack_nibbles` packs text.
 fn raster_icon(tree: &resvg::usvg::Tree, size: u32) -> Vec<u8> {
     use resvg::tiny_skia::{Color, Pixmap, Transform};
     let mut pixmap = Pixmap::new(size, size).expect("pixmap");
     pixmap.fill(Color::WHITE);
     let scale = size as f32 / tree.size().width();
     resvg::render(tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    let row_bytes = (size as usize).div_ceil(8);
-    let mut out = vec![0u8; row_bytes * size as usize];
-    for (i, px) in pixmap.pixels().iter().enumerate() {
-        let (x, y) = (i % size as usize, i / size as usize);
-        let luma = (u32::from(px.red()) * 3 + u32::from(px.green()) * 6 + u32::from(px.blue())) / 10;
-        if luma < 128 {
-            out[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
-        }
-    }
-    out
+    let levels: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .map(|px| {
+            let luma = (u32::from(px.red()) * 3 + u32::from(px.green()) * 6 + u32::from(px.blue())) / 10;
+            // The nearest of 16 even steps; the largest is 15, so it fits.
+            ((255 - luma + 8) / 17) as u8
+        })
+        .collect();
+    glyphs::pack_nibbles(&levels, size as usize)
 }

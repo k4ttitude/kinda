@@ -117,16 +117,24 @@ pub(crate) fn packed_grays(packed: &[u8], width: usize) -> impl Iterator<Item = 
         .flat_map(move |row| row.iter().flat_map(|&b| [Gray4::new(b >> 4), Gray4::new(b & 15)]).take(width))
 }
 
-/// Draws `icon` with its top-left corner at `at`. Only the icon's ink is drawn.
-pub fn icon<D>(target: &mut D, icon: Icon, size: IconSize, at: Point, color: Gray4) -> Result<(), D::Error>
+/// Draws `icon` with its top-left corner at `at`. Only the icon's ink is
+/// drawn; its edges blend from `paint`'s ink to its paper, as text does.
+pub fn icon<D>(target: &mut D, icon: Icon, size: IconSize, at: Point, paint: impl Into<text::Paint>) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    icon_paint(target, icon, size, at, paint.into())
+}
+
+/// `icon`, compiled once for each target rather than for each kind of paint.
+fn icon_paint<D>(target: &mut D, icon: Icon, size: IconSize, at: Point, paint: text::Paint) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
     let side = size as usize;
     let offset = icon.offsets()[size_index(size)] as usize;
-    let row_bytes = side.div_ceil(8);
-    let bits = &assets::ICON_BITS[offset..offset + row_bytes * side];
-    target.draw_iter(ink_pixels(bits, side, side, at, color))
+    let bits = &assets::ICON_BITS[offset..offset + side.div_ceil(2) * side];
+    target.draw_iter(gray_pixels(bits, side, side, at, gray_levels(paint.ink, paint.paper)))
 }
 
 const fn size_index(size: IconSize) -> usize {
@@ -165,18 +173,6 @@ fn gray_pixels(bits: &[u8], width: usize, height: usize, at: Point, luma: [u8; 1
                 .filter(move |&(x, level)| level != 0 && x < width)
                 .map(move |(x, level)| Pixel(at + Point::new(x as i32, y as i32), Gray4::new(luma[usize::from(level)])))
         })
-    })
-}
-
-/// The set pixels of a 1-bit bitmap (rows padded to bytes, first pixel in the
-/// top bit) placed at `at`.
-fn ink_pixels(bits: &[u8], width: usize, height: usize, at: Point, color: Gray4) -> impl Iterator<Item = Pixel<Gray4>> + '_ {
-    let row_bytes = width.div_ceil(8);
-    (0..height).flat_map(move |y| {
-        let row = &bits[y * row_bytes..(y + 1) * row_bytes];
-        (0..width)
-            .filter(move |&x| row[x / 8] & (0x80 >> (x % 8)) != 0)
-            .map(move |x| Pixel(at + Point::new(x as i32, y as i32), color))
     })
 }
 
@@ -240,8 +236,52 @@ mod tests {
     fn every_icon_size_is_baked() {
         for size in [IconSize::S, IconSize::M, IconSize::L, IconSize::Xl] {
             let side = size as usize;
-            let end = Icon::Gear.offsets()[size_index(size)] as usize + side.div_ceil(8) * side;
+            let end = Icon::Gear.offsets()[size_index(size)] as usize + side.div_ceil(2) * side;
             assert!(end <= assets::ICON_BITS.len());
+        }
+    }
+
+    /// Every pixel an icon draws, by its luma.
+    fn drawn(icon_: Icon, size: IconSize, color: Gray4) -> Vec<(Point, u8)> {
+        struct Pixels(Vec<(Point, u8)>);
+        impl OriginDimensions for Pixels {
+            fn size(&self) -> Size {
+                Size::new(100, 100)
+            }
+        }
+        impl DrawTarget for Pixels {
+            type Color = Gray4;
+            type Error = core::convert::Infallible;
+            fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+                self.0.extend(pixels.into_iter().map(|Pixel(at, c)| (at, c.luma())));
+                Ok(())
+            }
+        }
+        let mut pixels = Pixels(Vec::new());
+        let Ok(()) = icon(&mut pixels, icon_, size, Point::zero(), color);
+        pixels.0
+    }
+
+    #[test]
+    fn icons_have_gray_edges_that_blend_into_the_other_side() {
+        let black = drawn(Icon::Gear, IconSize::M, INK);
+        assert!(black.iter().any(|&(_, l)| l == 0));
+        assert!(black.iter().any(|&(_, l)| (1..15).contains(&l)));
+        // White on black is the same picture with every gray turned over.
+        let white = drawn(Icon::Gear, IconSize::M, PAPER);
+        assert_eq!(black.len(), white.len());
+        for (b, w) in black.iter().zip(&white) {
+            assert_eq!((b.0, 15 - b.1), *w);
+        }
+    }
+
+    #[test]
+    fn the_battery_sits_on_whole_pixels_in_the_status_bar() {
+        // Its charge bars and straight sides are solid at 30 px: no gray in
+        // the middle row, where the outline and the bars stand upright.
+        for battery in [Icon::Battery, Icon::Battery3, Icon::Battery2, Icon::Battery1, Icon::BatteryLow] {
+            let row: Vec<u8> = drawn(battery, IconSize::S, INK).iter().filter(|(at, _)| at.y == 15).map(|&(_, l)| l).collect();
+            assert!(!row.is_empty() && row.iter().all(|&l| l == 0), "{battery:?}: {row:?}");
         }
     }
 }

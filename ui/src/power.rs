@@ -57,12 +57,16 @@ impl Monitor {
     }
 }
 
-/// The strip's battery icon for `battery`.
+/// The icon for `battery`: one charge bar for each quarter begun, and none
+/// when it's low. A battery that can't be read looks full.
 pub fn icon(battery: Option<Battery>) -> Icon {
     match battery {
         Some(b) if b.charging => Icon::BatteryCharging,
         Some(b) if b.percent <= LOW => Icon::BatteryLow,
-        _ => Icon::Battery,
+        Some(b) if b.percent <= 25 => Icon::Battery1,
+        Some(b) if b.percent <= 50 => Icon::Battery2,
+        Some(b) if b.percent <= 75 => Icon::Battery3,
+        Some(_) | None => Icon::Battery,
     }
 }
 
@@ -114,7 +118,20 @@ mod tests {
     fn icons_follow_the_state() {
         assert_eq!(icon(None), Icon::Battery);
         assert_eq!(icon(at(80, false)), Icon::Battery);
-        assert_eq!(icon(at(5, false)), Icon::BatteryLow);
+        for (percent, expected) in [
+            (0, Icon::BatteryLow),
+            (5, Icon::BatteryLow),
+            (6, Icon::Battery1),
+            (25, Icon::Battery1),
+            (26, Icon::Battery2),
+            (50, Icon::Battery2),
+            (51, Icon::Battery3),
+            (75, Icon::Battery3),
+            (76, Icon::Battery),
+            (100, Icon::Battery),
+        ] {
+            assert_eq!(icon(at(percent, false)), expected, "{percent}%");
+        }
         assert_eq!(icon(at(5, true)), Icon::BatteryCharging);
     }
 }

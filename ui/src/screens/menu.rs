@@ -3,7 +3,7 @@
 //!
 //! The menu and go to appear over the page with the tap update. Their
 //! shapes are black and white only, with 1 px black lines where screens use
-//! light gray (design rule 3); their text has gray edges. Go to opens on
+//! light gray (design rule 3); their text and icons have gray edges. Go to opens on
 //! Chapter, the mode people use most, and its Chapter tab comes first.
 
 

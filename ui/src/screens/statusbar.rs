@@ -11,11 +11,14 @@ use crate::{
         text::{self, Align, Font},
     },
     nav::{Action, Screen},
-    placeholder as sample,
+    placeholder as sample, power,
     statusbar::{self, Config, Edge, Edit, Item, MAX_SLOT_ITEMS, Place, SlotId, TextSize, Thickness, Toward},
     strings as s,
     view::{Control, Frame, Row},
 };
+
+#[cfg(test)]
+mod battery_tests;
 
 /// The status bar settings' pages: the top bar, then the bottom one.
 pub const PAGES: u8 = 2;
@@ -256,6 +259,13 @@ fn measure(font: &Font, slot: &statusbar::Slot) -> (i32, i32) {
     })
 }
 
+/// The y the battery icon is centred on: the middle of the digits beside it.
+/// Inter's digits are 8/11 of the font size tall.
+fn digits_middle(font: &Font, baseline: i32) -> i32 {
+    // The cast fits: a font size.
+    baseline - font.size as i32 * 4 / 11
+}
+
 /// A slot's pieces in `left..left + width`. Text past the edge is cut; a
 /// slot that doesn't fit at all shows what fits. Progress bars share the
 /// room the other pieces leave, so a slot with one fills `width` (less the
@@ -286,11 +296,11 @@ fn draw_slot<D: DrawTarget<Color = Gray4>>(
                 font.draw_line(t, s, Point::new(x, baseline), room as u32, Align::Left, INK)?;
                 x += font.width(s).min(room);
             }
-            statusbar::Piece::BatteryIcon { charging, .. } => {
+            statusbar::Piece::BatteryIcon { percent, charging } => {
                 let side = IconSize::S as i32;
                 if x + side <= end {
-                    let icon = if *charging { Icon::BatteryCharging } else { Icon::Battery };
-                    let at = Point::new(x, baseline - font.size as i32 * 3 / 4 - (side - font.size as i32) / 2);
+                    let icon = power::icon(Some(statusbar::Battery { percent: *percent, charging: *charging }));
+                    let at = Point::new(x, digits_middle(font, baseline) - side / 2);
                     gfx::icon(t, icon, IconSize::S, at, INK)?;
                 }
                 x += side;

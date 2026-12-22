@@ -38,7 +38,7 @@ Icons
 
 design/icons/*.svg, compiled into the firmware as bitmaps
   Tabler Icons 3.61.0 (https://github.com/tabler/tabler-icons), with the
-  markup trimmed and the battery icons cropped and thinned
+  markup trimmed. The battery icons are redrawn after Tabler's.
   Copyright (c) 2020-2026 Paweł Kuna
   License: MIT (text below)
 
