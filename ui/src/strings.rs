@@ -207,6 +207,23 @@ pub const PAGES: &str = "pages";
 pub const OFF: &str = "Off";
 pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
+// Date and time (`13-settings-datetime.html`).
+pub const DATE_AND_TIME: &str = "Date and time";
+pub const NOT_SET: &str = "Not set";
+pub const YEAR: &str = "Year";
+pub const MONTH: &str = "Month";
+pub const DAY: &str = "Day";
+pub const HOUR: &str = "Hour";
+pub const MINUTE: &str = "Minute";
+pub const MINUS_TEN: &str = "-10";
+pub const PLUS_TEN: &str = "+10";
+pub const SET: &str = "Set";
+pub const SET_CLOCK_NOTE: &str = "The clock changes when you tap Set, and starts at 0 seconds.";
+pub const CANT_SET_CLOCK: &str = "Can't set the clock";
+pub const CLOCK_FAILED: &str = "Kinda's clock didn't take the new time. Go back and try again.";
+/// From Sunday, as `clock::DateTime::weekday` counts.
+pub const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
 // Library and book details (M4 round 4).
 pub const ALL_FOLDERS: &str = "All folders";
 pub const SORT_RECENT: &str = "Recent";

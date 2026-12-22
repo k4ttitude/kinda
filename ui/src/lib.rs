@@ -8,6 +8,7 @@ extern crate alloc;
 pub mod fonts;
 pub mod gfx;
 pub mod glyphcache;
+pub mod clock;
 pub mod controls;
 pub mod cover;
 pub mod device;

@@ -17,7 +17,7 @@ use crate::{
         INK,
         text::{self, Align, Buf},
     },
-    library::civil,
+    clock::civil,
     nav::Action,
     reader::Reader,
     ruled,

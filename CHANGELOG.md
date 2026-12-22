@@ -5,6 +5,7 @@ Each release on GitHub uses its section from this file as its notes.
 ## Unreleased
 
 - The status bar has its own settings for each bar, with several items in each corner.
+- The clock works, with the date and time set under Settings, Display.
 
 ## v0.3.0
 
