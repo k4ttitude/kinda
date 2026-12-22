@@ -453,8 +453,8 @@ pub struct Ui<S: Storage> {
     /// land on a row the panel hasn't shown yet. Any other row that a
     /// toggle makes appear on its own screen needs the same.
     darkness_row_drawn: bool,
-    /// The size, `render` or `ruled` changed since they were saved; saved on leaving
-    /// the screen that steps them.
+    /// The size, `render` or `ruled` changed since they were saved. `persist`
+    /// saves them, but not while a stepper is up.
     typography_unsaved: bool,
     reader: Option<Reader>,
     /// The books on the card, read when the library first opens.

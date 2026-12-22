@@ -448,6 +448,28 @@ mod tests {
     }
 
     #[test]
+    fn rules_turned_on_from_the_menu_show_when_it_closes() {
+        // The menu keeps the page under it from the last frame: a change on
+        // the Ruled Lines screen must draw it again.
+        let mut ui = reading();
+        let mut panel = Pixels::new();
+        tap(&mut ui, 342, 600);
+        let Ok(_) = ui.render(&mut panel);
+        let plain = full_frame(&ui);
+        ui.act(Action::Open(Screen::RuledLines));
+        let Ok(_) = ui.render(&mut panel);
+        ui.act(Action::SetRuled(crate::ruled::Settings { on: true, ..ui.ruled }));
+        for action in [Action::Back, Action::Menu(false)] {
+            let Ok(_) = ui.render(&mut panel);
+            ui.act(action);
+            let Ok(_) = ui.render(&mut panel);
+            assert!(full_frame(&ui).0 == panel.0, "after {action:?}");
+        }
+        assert_eq!(ui.screen(), Screen::Reader);
+        assert!(plain.0 != panel.0, "the rules show");
+    }
+
+    #[test]
     fn fnv1a_matches_the_reference_values() {
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);

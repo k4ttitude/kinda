@@ -616,8 +616,7 @@ def ruled():
                   preview('<div class="txt">It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.</div>', "ruled"),
                   rows(setting("Ruled Lines", toggle(True)), setting("Style", seg(["Solid", "Dashed", "Dotted"], "Dashed")),
                        setting("Thickness", seg(["1 px", "2 px", "3 px"], "2 px")),
-                       setting("Darkness", seg(["Black", "Dark", "Light"], "Black")), setting("Fill to bottom", toggle(False))),
-                  note("Dark and Light are grays. With those, a page turn uses a full refresh, which flashes.", foot=True))
+                       setting("Darkness", seg(["Black", "Dark", "Light"], "Black")), setting("Fill to bottom", toggle(True))))
 
 
 # ================================================================ 12 reading stats

@@ -98,7 +98,7 @@ All values are in [tokens.css](tokens.css). Components are in [kinda.css](kinda.
 | Book covers and thumbnails | Any of the 16 levels |
 | Reader body text | Black glyphs with anti-aliased gray edges |
 | Reader status bar | Text with gray edges, black progress bars of 2, 4 or 8 px, and level 11 for a bar's track |
-| Ruled Lines | `#000` by default. Dark or Light uses a gray, and then a page turn needs a full refresh |
+| Ruled Lines | `#000` by default. Dark (level 6) or Light (level 11) uses a gray. Page turns draw grays, so none needs a full refresh |
 | Lock screens and boot art | Any of the 16 levels |
 
 ## Fonts

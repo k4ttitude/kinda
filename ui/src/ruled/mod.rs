@@ -55,7 +55,9 @@ where
 /// Draws a page's text with `text` and its rules, if they are on, in the
 /// order that keeps both whole. Text pixels replace what's under them, so a
 /// letter's gray edge would cut into a black rule: black rules go on top,
-/// where they can't hide black letters. Gray rules would, so they go under.
+/// where they can't hide black letters. Gray rules would, so they go under;
+/// a letter's faint edge then shows as a small notch in a dark gray rule.
+/// Keeping the darker of the two would need a target that reads back.
 ///
 /// # Errors
 ///

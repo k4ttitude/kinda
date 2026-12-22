@@ -75,8 +75,9 @@ pub enum Style {
 pub const DARK: u8 = 6;
 pub const LIGHT: u8 = 11;
 
-/// Black, or a gray. Page turns drive every gray (the letters' edges need
-/// them), so a gray rule takes no full refresh.
+/// Black, or a gray. A page turn drives every change to or from a gray (the
+/// letters' edges need it), so a gray rule takes no full refresh. A rule at
+/// the same place on both pages isn't driven again until the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Darkness {
     Black,
