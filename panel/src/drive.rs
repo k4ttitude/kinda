@@ -14,8 +14,8 @@ use crate::{
 /// How an update drives the panel. Every update drives every pixel of its
 /// region, as `CrossPoint` does on this panel: driving only the changed ones
 /// leaves traces of earlier pages (DU and the trimmed `GC16` on changed
-/// pixels left ghosts, a gradient of blacks and halos). New screens, page
-/// turns and taps use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
+/// pixels left ghosts, a gradient of blacks and halos). New screens, taps
+/// and by default page turns use `ALIGNED`, a cut-down copy of the trimmed `GC16`: with
 /// anti-aliased text, the trimmed `GC16` starts at phase 0 or 1 on gray edge
 /// pixels and takes 35 phases, `ALIGNED` starts at 12. The periodic
 /// full `GC16` clears what its weaker erase leaves.
@@ -38,17 +38,21 @@ pub enum Drive {
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
     /// needs to the last: a new screen or a reader page turn.
     Aligned,
+    /// `waveform::STRONG_BLACK` on every pixel: a reader page turn that asks
+    /// for `TurnTable::StrongBlack`. A page of anti-aliased text scans the
+    /// same phases as with `Aligned`.
+    StrongBlack,
 }
 
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
-    /// `before`. New screens and page turns (`Aligned`) and the lock screen
-    /// (`Fast`) count; taps don't.
+    /// `before`. New screens and page turns (`Aligned`, `StrongBlack`) and
+    /// the lock screen (`Fast`) count; taps don't.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast | Drive::Aligned => before.saturating_add(1),
+            Drive::Fast | Drive::Aligned | Drive::StrongBlack => before.saturating_add(1),
             Drive::Tap => before,
         }
     }
@@ -63,8 +67,19 @@ impl Drive {
             Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
             Drive::Tap => (waveform::TAP, Skip::Nothing),
             Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
+            Drive::StrongBlack => (&waveform::STRONG_BLACK, Skip::Nothing),
         }
     }
+}
+
+/// The table a page turn drives with. New screens and taps always use
+/// `ALIGNED`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TurnTable {
+    /// `waveform::ALIGNED`.
+    Aligned,
+    /// `waveform::STRONG_BLACK`, not tested on the panel.
+    StrongBlack,
 }
 
 /// How the UI asks for a change to be shown: `kinda_ui::Refresh` on the
@@ -76,11 +91,11 @@ pub enum Change {
     Partial,
     /// A different screen.
     Screen,
-    /// A reader page turn.
-    Turn,
+    /// A reader page turn, and the table to drive it with.
+    Turn(TurnTable),
 }
 
-/// No-op phases a page drive (`Fast`, `Aligned`) scans before the first
+/// No-op phases a page drive (`Fast`, `Aligned`, `StrongBlack`) scans before the first
 /// phase that drives a pixel. Each costs one phase period, 12 ms at the floor. A
 /// guess from the page turn plan, with no datasheet reason behind it: taps
 /// start at the first driven phase and look right. Set it to 0 once a
@@ -131,7 +146,7 @@ impl Update {
     /// The phases of `self.drive`'s waveform this update scans, from
     /// `shown` to `next`. The phases before them leave each pixel of the
     /// region alone, and so do those after them for the page drives
-    /// (`Fast`, `Aligned`), which also scan `PAGE_LEAD_PHASES` no-op phases
+    /// (`Fast`, `Aligned`, `StrongBlack`), which also scan `PAGE_LEAD_PHASES` no-op phases
     /// first. A tap starts at the first phase a pixel in its region needs.
     /// Empty when no phase drives any pixel of the region.
     ///
@@ -143,7 +158,7 @@ impl Update {
         let (rows, chunks) = (self.rows.clone(), self.chunks.clone());
         match self.drive {
             Drive::Tap => image::first_phase(table, shown, next, rows, chunks)..table.len(),
-            Drive::Fast | Drive::Aligned => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
+            Drive::Fast | Drive::Aligned | Drive::StrongBlack => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
             Drive::Full | Drive::Gc16 => 0..table.len(),
         }
     }
@@ -198,8 +213,9 @@ impl Drives {
         match (change, changed) {
             _ if self.first => Some(Update::whole(Drive::Full)),
             (_, None) => None,
-            (Change::Screen | Change::Turn, Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
-            (Change::Screen | Change::Turn, Some(_)) => Some(Update::whole(Drive::Aligned)),
+            (Change::Screen | Change::Turn(_), Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
+            (Change::Turn(TurnTable::StrongBlack), Some(_)) => Some(Update::whole(Drive::StrongBlack)),
+            (Change::Screen | Change::Turn(TurnTable::Aligned), Some(_)) => Some(Update::whole(Drive::Aligned)),
             (Change::Partial, Some(rows)) => {
                 // Only taps look for the changed chunks: a page turn would read the whole page again.
                 let chunks = shown.changed_chunks(next, rows.clone());

@@ -9,7 +9,7 @@
 use std::{fmt, ops::Range};
 
 use kinda_panel::{
-    drive::{self, Change, Drive, Drives, Update},
+    drive::{self, Change, Drive, Drives, TurnTable, Update},
     image::Gray,
 };
 use kinda_ui::Refresh;
@@ -37,7 +37,7 @@ impl fmt::Display for Modeled {
         let Self { drive, phases, min_us } = self;
         let clear = match drive {
             Drive::Full => ", plus the clear",
-            Drive::Gc16 | Drive::Fast | Drive::Tap | Drive::Aligned => "",
+            Drive::Gc16 | Drive::Fast | Drive::Tap | Drive::Aligned | Drive::StrongBlack => "",
         };
         write!(f, "update: {drive:?}, phases {phases:?} ({}) >= {} ms (lower bound{clear})", phases.len(), min_us / 1000)
     }
@@ -57,12 +57,13 @@ impl Panel {
 
     /// Shows `fb`, drawn for the UI's `refresh`, as the firmware's UI loop
     /// would. `full_due` is `Display::full_due` from the UI's settings.
-    /// `None` when the panel already shows it.
-    pub fn update(&mut self, fb: &Framebuffer, refresh: Refresh, full_due: impl Fn(u32) -> bool) -> Option<Modeled> {
+    /// `turns` is the table for page turns. `None` when the panel already
+    /// shows it.
+    pub fn update(&mut self, fb: &Framebuffer, refresh: Refresh, turns: TurnTable, full_due: impl Fn(u32) -> bool) -> Option<Modeled> {
         let change = match refresh {
             Refresh::Partial => Change::Partial,
             Refresh::Screen => Change::Screen,
-            Refresh::Turn => Change::Turn,
+            Refresh::Turn => Change::Turn(turns),
         };
         fb.draw_panel(&mut self.next);
         let update = self.drives.plan(&self.shown, &self.next, change, full_due)?;
@@ -103,6 +104,8 @@ mod tests {
 
     use super::*;
 
+    const ALIGNED: TurnTable = TurnTable::Aligned;
+
     fn rect(fb: &mut Framebuffer, x: i32, y: i32, w: u32, h: u32, luma: u8) {
         let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(w, h)).into_styled(PrimitiveStyle::with_fill(Gray4::new(luma))).draw(fb);
     }
@@ -113,23 +116,30 @@ mod tests {
         let mut panel = Panel::new();
         let mut fb = Framebuffer::new(SCREEN_SIZE);
         rect(&mut fb, 10, 10, 200, 100, 0);
-        let first = panel.update(&fb, Refresh::Screen, never).expect("the first update always drives");
+        let first = panel.update(&fb, Refresh::Screen, ALIGNED, never).expect("the first update always drives");
         assert_eq!(first.drive, Drive::Full);
         assert_eq!(first.phases, 0..waveform::GC16.len());
         assert_eq!(first.min_us, 48 * 12_000);
         // The same image again: nothing to drive.
-        assert_eq!(panel.update(&fb, Refresh::Screen, never), None);
+        assert_eq!(panel.update(&fb, Refresh::Screen, ALIGNED, never), None);
         // A tap turns black to white: from phase 16 to the tap table's end.
         rect(&mut fb, 10, 10, 50, 50, 15);
-        let tap = panel.update(&fb, Refresh::Partial, never).expect("changed");
+        let tap = panel.update(&fb, Refresh::Partial, ALIGNED, never).expect("changed");
         assert_eq!(tap.drive, Drive::Tap);
         assert_eq!(tap.phases, 16..waveform::TAP.len());
         assert_eq!(tap.to_string(), "update: Tap, phases 16..36 (20) >= 240 ms (lower bound)");
         // A page turn, and the lock screen.
         rect(&mut fb, 10, 10, 50, 50, 0);
-        assert_eq!(panel.update(&fb, Refresh::Turn, never).map(|m| m.drive), Some(Drive::Aligned));
+        assert_eq!(panel.update(&fb, Refresh::Turn, ALIGNED, never).map(|m| m.drive), Some(Drive::Aligned));
         rect(&mut fb, 300, 300, 10, 10, 0);
-        assert_eq!(panel.update(&fb, Refresh::Turn, |_| true).map(|m| m.drive), Some(Drive::Gc16));
+        assert_eq!(panel.update(&fb, Refresh::Turn, ALIGNED, |_| true).map(|m| m.drive), Some(Drive::Gc16));
+        // A turn that asks for the test table, over the same phases.
+        rect(&mut fb, 10, 10, 50, 50, 15);
+        let strong = panel.update(&fb, Refresh::Turn, TurnTable::StrongBlack, never).expect("changed");
+        assert_eq!(strong.to_string(), "update: StrongBlack, phases 15..35 (20) >= 240 ms (lower bound)");
+        rect(&mut fb, 10, 10, 50, 50, 0);
+        // A new screen stays on `Aligned` whatever the turn table is.
+        assert_eq!(panel.update(&fb, Refresh::Screen, TurnTable::StrongBlack, never).map(|m| m.drive), Some(Drive::Aligned));
         // The lock screen clears to white: from one lead phase before 16.
         let lock = Framebuffer::new(SCREEN_SIZE);
         let locked = panel.update_with(&lock, &Update::whole(Drive::Fast));

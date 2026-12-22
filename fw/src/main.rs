@@ -36,7 +36,7 @@ use embedded_graphics::prelude::Point;
 use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Drive, Drives, Update},
+    drive::{Change, Drive, Drives, TurnTable, Update},
     image::{Gray, PairTable, Skip},
     schedule::{self, Cores, Timing},
     waveform,
@@ -844,7 +844,7 @@ async fn ui_loop<S: Storage>(
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
-                Refresh::Turn => Change::Turn,
+                Refresh::Turn => Change::Turn(TurnTable::Aligned),
             };
             let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
             if let Some(update) = update {
@@ -989,7 +989,7 @@ async fn power_off<S: Storage>(
     let Links { light: wanted_light, updating, .. } = links;
     // Save the place first: the lock screen may decode a cover.
     // Then the lock screen, with the trimmed GC16 rather than the
-    // `ALIGNED` that screens and page turns use. The lock screen is a
+    // `ALIGNED` that screens and, by default, page turns use. The lock screen is a
     // big change that then stays up for hours, and `ALIGNED` cuts the
     // erase drive and worsens DC balance (see `waveform::ALIGNED`);
     // nobody has tried it on a lock screen yet. The full GC16 took

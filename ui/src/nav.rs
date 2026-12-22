@@ -311,8 +311,9 @@ pub enum Refresh {
     /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
     /// screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn. The panel drives it as `Screen`; it is its own
-    /// variant because `max` merges it with a partial change into a turn,
+    /// A reader page turn. The panel drives it as `Screen` by default, or
+    /// with a stronger black (`kinda_panel::drive::TurnTable`). It is its own
+    /// variant for that, and because `max` merges it with a partial change into a turn,
     /// where a screen change takes over whatever it merges with.
     Turn,
 }
