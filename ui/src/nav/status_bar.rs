@@ -4,7 +4,7 @@
 
 use super::{Action, Refresh, Screen, Ui};
 use crate::{
-    statusbar::{Changes, Config, Edit, Toward},
+    statusbar::{Changes, Config, Edit, Loaded, Toward},
     storage::Storage,
 };
 
@@ -14,9 +14,10 @@ impl<S: Storage> Ui<S> {
     /// whether `status_bar` now holds what the card does.
     pub(super) fn load_status_bar(&mut self) -> bool {
         if !self.status_bar_loaded
-            && let Ok(card) = Config::load(&mut self.storage)
+            && let Ok(Loaded { config, whole }) = Config::load(&mut self.storage)
         {
-            self.status_bar.merge(card, self.status_bar_unsaved);
+            self.status_bar.merge(config, self.status_bar_unsaved);
+            self.status_bar_bad_file = !whole;
             self.status_bar_loaded = true;
         }
         self.status_bar_loaded
@@ -24,21 +25,31 @@ impl<S: Storage> Ui<S> {
 
     /// Writes the status bar config if it changed, unless the card's still
     /// can't be read: then the file is kept. A failed read or write tries
-    /// again at the next change or `flush`.
+    /// again at the next `persist` or `flush`.
     pub(super) fn save_status_bar(&mut self) {
-        if !self.status_bar_unsaved.is_empty() && self.load_status_bar() && self.status_bar.save(&mut self.storage).is_ok() {
+        if self.status_bar_unsaved.is_empty() || !self.load_status_bar() {
+            return;
+        }
+        if self.status_bar_bad_file {
+            if Config::keep_bad(&mut self.storage).is_err() {
+                return;
+            }
+            self.status_bar_bad_file = false;
+        }
+        if self.status_bar.save(&mut self.storage).is_ok() {
             self.status_bar_unsaved = Changes::default();
         }
     }
 
-    /// Makes one change to the status bar config, saves it, and goes on to
-    /// the screen that shows it.
+    /// Makes one change to the status bar config and goes on to the screen
+    /// that shows it. `persist` saves it once the panel has.
     pub(super) fn edit_bar(&mut self, edit: Edit) {
         if !self.status_bar.apply(edit) {
             return;
         }
         self.status_bar_unsaved.note(edit);
-        self.save_status_bar();
+        // After a failed read, take the rest from the card before the draw.
+        self.load_status_bar();
         match edit {
             Edit::Add(..) | Edit::Remove(..) => self.act(Action::Back),
             Edit::Move(slot, index, toward) => {
@@ -86,8 +97,9 @@ mod tests {
         text.parse().expect("the test's config parses")
     }
 
-    /// What a cold boot shows from this card.
+    /// What a cold boot shows from this card, once the last change is on it.
     fn restarted(ui: &mut Ui) -> Ui {
+        ui.flush();
         Ui::new(core::mem::take(&mut ui.storage))
     }
 
@@ -238,7 +250,54 @@ mod tests {
         ui.storage.1.clear();
         ui.flush();
         assert_eq!(ui.status_bar, config("top: size=large separators=on left=page"));
-        assert_eq!(Config::load(&mut ui.storage), Ok(ui.status_bar.clone()));
+        assert_eq!(Config::load(&mut ui.storage), Ok(Loaded { config: ui.status_bar.clone(), whole: true }));
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_file_and_tries_again() {
+        let file = b"top: left=page".as_slice();
+        let mut ui = Ui::new(MemStorage::with(&[(PATH, file)]));
+        ui.storage.fail_writes = true;
+        ui.act(Action::Open(Screen::StatusBar { page: 0 }));
+        ui.act(Action::EditBar(Edit::Separators(Edge::Top, true)));
+        ui.persist();
+        assert_eq!(ui.storage.files.get(PATH).map(Vec::as_slice), Some(file));
+        ui.storage.fail_writes = false;
+        ui.persist();
+        assert_eq!(Ui::new(core::mem::take(&mut ui.storage)).status_bar, config("top: separators=on left=page"));
+    }
+
+    #[test]
+    fn a_line_that_didnt_parse_is_kept_aside_before_the_first_save() {
+        let file = b"top: size=large left=page,date right=clok\nbottom: left=page".as_slice();
+        let mut ui = Ui::new(MemStorage::with(&[(PATH, file)]));
+        ui.storage.fail_writes = true;
+        ui.act(Action::Open(Screen::StatusBar { page: 1 }));
+        ui.act(Action::EditBar(Edit::Shown(Edge::Bottom, false)));
+        ui.persist();
+        assert_eq!(ui.storage.files.get(PATH).map(Vec::as_slice), Some(file), "no copy, no save");
+        ui.storage.fail_writes = false;
+        ui.persist();
+        assert_eq!(ui.storage.files.get("/.kinda/statusbar.conf.bad").map(Vec::as_slice), Some(file));
+        // Only once: a later save must not replace the copy with a good file.
+        ui.act(Action::EditBar(Edit::Shown(Edge::Bottom, true)));
+        ui.persist();
+        assert_eq!(ui.storage.files.get("/.kinda/statusbar.conf.bad").map(Vec::as_slice), Some(file));
+        assert_eq!(restarted(&mut ui).status_bar.bar(Edge::Bottom), config("bottom: left=page").bar(Edge::Bottom));
+    }
+
+    #[test]
+    fn moving_an_item_saves_once_its_screen_is_left() {
+        let file = b"top: right=clock,date,page".as_slice();
+        let mut ui = Ui::new(MemStorage::with(&[(PATH, file)]));
+        ui.act(Action::Open(Screen::StatusSlot(TOP_RIGHT)));
+        ui.act(Action::Open(Screen::StatusItem { slot: TOP_RIGHT, index: 0 }));
+        ui.act(Action::EditBar(Edit::Move(TOP_RIGHT, 0, Toward::Right)));
+        ui.persist();
+        assert_eq!(ui.storage.files.get(PATH).map(Vec::as_slice), Some(file));
+        ui.act(Action::Back);
+        ui.persist();
+        assert_eq!(Ui::new(core::mem::take(&mut ui.storage)).status_bar, config("top: right=date,clock,page"));
     }
 
     #[test]

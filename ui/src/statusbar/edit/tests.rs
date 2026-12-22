@@ -15,7 +15,16 @@ fn all_slots() -> impl Iterator<Item = SlotId> {
 }
 
 fn loaded(file: &[u8]) -> Config {
-    Config::load(&mut MemStorage::with(&[(PATH, file)])).expect("the card works")
+    load(&mut MemStorage::with(&[(PATH, file)])).config
+}
+
+fn load(card: &mut MemStorage) -> Loaded {
+    Config::load(card).expect("the card works")
+}
+
+/// `config` as a load that lost nothing.
+fn whole(config: Config) -> Loaded {
+    Loaded { config, whole: true }
 }
 
 #[test]
@@ -93,7 +102,7 @@ fn the_fullest_config_saves_and_loads() {
     let mut card = MemStorage::default();
     c.save(&mut card).expect("saves");
     assert!(card.size(PATH).expect("written") < MAX_FILE_BYTES);
-    assert_eq!(Config::load(&mut card), Ok(c));
+    assert_eq!(load(&mut card), whole(c));
 }
 
 #[test]
@@ -101,7 +110,7 @@ fn a_config_with_nothing_in_it_is_not_a_lost_file() {
     let empty = config("");
     let mut card = MemStorage::default();
     empty.save(&mut card).expect("saves");
-    assert_eq!(Config::load(&mut card), Ok(empty));
+    assert_eq!(load(&mut card), whole(empty));
     // A file with no bytes, or none left, is one a damaged card lost.
     for lost in [b"".as_slice(), b" \r\n\n"] {
         assert_eq!(loaded(lost), Config::default());
@@ -110,7 +119,7 @@ fn a_config_with_nothing_in_it_is_not_a_lost_file() {
 
 #[test]
 fn no_file_gives_the_default() {
-    assert_eq!(Config::load(&mut MemStorage::default()), Ok(Config::default()));
+    assert_eq!(load(&mut MemStorage::default()), whole(Config::default()));
 }
 
 #[test]
@@ -122,19 +131,63 @@ fn a_bad_bar_line_keeps_the_other_bar() {
     let c = loaded(b"top: left=\xff\xfe\nbottom: shown=off");
     assert_eq!(c.bar(Edge::Top), default.bar(Edge::Top));
     assert!(!c.bar(Edge::Bottom).shown());
+    // `save` writes no line for an empty bar: it stays empty.
+    let c = loaded(b"# Kinda status bar\nbottom: left=oops");
+    assert_eq!((c.bar(Edge::Top), c.bar(Edge::Bottom)), (&BarConfig::default(), default.bar(Edge::Bottom)));
+    // Unless a line names no bar, so it may be the missing one.
+    assert_eq!(loaded(b"tpo: left=clock\nbottom: left=page").bar(Edge::Top), default.bar(Edge::Top));
+}
+
+#[test]
+fn a_file_that_loses_something_says_so_and_is_kept_aside() {
+    let nine = format!("top: left={}", ["clock"; 9].join(","));
+    let big = format!("top: left=page\n# {}", "x".repeat(2 * MAX_BAD_BYTES));
+    for (file, kept) in [("top: left=clok\nbottom: left=page", None), (nine.as_str(), None), (big.as_str(), Some(MAX_BAD_BYTES))] {
+        let mut card = MemStorage::with(&[(PATH, file.as_bytes())]);
+        assert!(!load(&mut card).whole);
+        Config::keep_bad(&mut card).expect("the card works");
+        let expected = file.as_bytes().get(..kept.unwrap_or(file.len()));
+        assert_eq!(card.files.get(BAD_PATH).map(Vec::as_slice), expected);
+    }
+}
+
+/// An item's place in the picker's list. A new `Item` fails the build here:
+/// give it the next number and add it to `ITEMS`.
+fn number(item: Item) -> usize {
+    match item {
+        Item::Clock => 0,
+        Item::Date => 1,
+        Item::Battery => 2,
+        Item::BatteryIcon => 3,
+        Item::BatteryPercent => 4,
+        Item::BookTitle => 5,
+        Item::ChapterTitle => 6,
+        Item::PageInChapter => 7,
+        Item::Page => 8,
+        Item::BookPercent => 9,
+        Item::ChapterPercent => 10,
+        Item::ChapterTimeLeft => 11,
+        Item::BookTimeLeft => 12,
+        Item::ProgressBar(_) => 13,
+    }
+}
+
+#[test]
+fn the_settings_offer_every_item() {
+    assert!(ITEMS.into_iter().map(number).eq(0..ITEMS.len()));
 }
 
 #[test]
 fn garbage_truncated_and_oversized_files_never_panic() {
-    let whole = format!("{FILE_HEADER}\n{}", config("top: size=large separators=on left=clock,progress_bar(thick/track)\nbottom: center=page"));
-    for cut in 0..whole.len() {
+    let full = format!("{FILE_HEADER}\n{}", config("top: size=large separators=on left=clock,progress_bar(thick/track)\nbottom: center=page"));
+    for cut in 0..full.len() {
         // Any answer will do; it must save and load as itself.
-        let c = loaded(whole.as_bytes().get(..cut).unwrap_or_default());
+        let c = loaded(full.as_bytes().get(..cut).unwrap_or_default());
         let mut card = MemStorage::default();
         c.save(&mut card).expect("saves");
-        assert_eq!(Config::load(&mut card), Ok(c), "cut at {cut}");
+        assert_eq!(load(&mut card), whole(c), "cut at {cut}");
     }
-    for garbage in [b"{\"a\":1}".as_slice(), b"\x00\xff\x00", b"top\nbottom", b":::", b"top: left=\ntop: left=,"] {
+    for garbage in [b"{\"a\":1}".as_slice(), b"\x00\xff\x00", b"top\nbottom", b":::", b"top: left=\nbottom: left=,"] {
         assert_eq!(loaded(garbage), Config::default());
     }
     let mut big = b"top: left=page\n#".to_vec();

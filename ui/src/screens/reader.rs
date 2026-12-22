@@ -27,8 +27,7 @@ use crate::{
 };
 
 /// Status bar text tops, from `design/kinda.css` (`.sbar.top`,
-/// `.sbar.bottom`). The design's `.sbar-progress` edge line has no setting:
-/// a bar holds a `progress_bar(..)` item instead.
+/// `.sbar.bottom`).
 const TOP_BAR: i32 = 12;
 const BOTTOM_BAR: i32 = 14;
 

@@ -811,27 +811,28 @@ mod tests {
         assert_eq!(runs, [0..6, 100..101]);
     }
 
+    /// The columns inked, as one flag each.
+    struct Columns([bool; SCREEN_SIZE.width as usize]);
+    impl OriginDimensions for Columns {
+        fn size(&self) -> Size {
+            SCREEN_SIZE
+        }
+    }
+    impl DrawTarget for Columns {
+        type Color = Gray4;
+        type Error = Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
+            for Pixel(p, color) in pixels {
+                if color != PAPER && let Some(column) = usize::try_from(p.x).ok().and_then(|x| self.0.get_mut(x)) {
+                    *column = true;
+                }
+            }
+            Ok(())
+        }
+    }
+
     #[test]
     fn a_long_value_leaves_the_label_whole() {
-        /// The columns inked, as one flag each.
-        struct Columns([bool; SCREEN_SIZE.width as usize]);
-        impl OriginDimensions for Columns {
-            fn size(&self) -> Size {
-                SCREEN_SIZE
-            }
-        }
-        impl DrawTarget for Columns {
-            type Color = Gray4;
-            type Error = Infallible;
-            fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
-                for Pixel(p, color) in pixels {
-                    if color != PAPER && let Some(column) = usize::try_from(p.x).ok().and_then(|x| self.0.get_mut(x)) {
-                        *column = true;
-                    }
-                }
-                Ok(())
-            }
-        }
         let long = "Progress bar, Book %, Battery icon and %, Time left in chapter, Time left in book";
         assert!(text::REGULAR_26.width(long) > CONTENT_WIDTH as i32);
         let mut columns = Columns([false; SCREEN_SIZE.width as usize]);
@@ -842,6 +843,19 @@ mod tests {
         assert!(inked(LEFT, label_end), "the label shows");
         assert!(!inked(label_end + 1, label_end + ROW_GAP - 1), "a gap follows it");
         assert!(inked(label_end + ROW_GAP, label_end + ROW_GAP + 60), "the value fills the rest");
+    }
+
+    #[test]
+    fn a_plain_value_shows_whole_beside_a_long_label() {
+        let title = "A chapter title much longer than a contents row has room for, and then some";
+        let mut columns = Columns([false; SCREEN_SIZE.width as usize]);
+        let mut frame = Frame::over(&mut columns);
+        frame.row(&Row::link(title, Action::Back).entry(0, false).value("38%"), false);
+        let right = LEFT + CONTENT_WIDTH as i32;
+        let value_left = right - text::REGULAR_26.width("38%");
+        let inked = |from: i32, to: i32| (from..to).any(|x| columns.0[x as usize]);
+        assert!(!inked(value_left - ROW_GAP + 1, value_left - 1), "the label is cut before the value");
+        assert!(inked(value_left, value_left + 15) && inked(right - 15, right), "all of the value shows");
     }
 
     #[test]

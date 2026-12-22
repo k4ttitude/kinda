@@ -462,6 +462,9 @@ pub struct Ui<S: Storage> {
     /// `status_bar` came from the card (or the card has none), as
     /// `device_loaded` says for `device`.
     status_bar_loaded: bool,
+    /// The file on the card says more than `status_bar` holds (a line that
+    /// didn't parse): it's copied aside before a save replaces it.
+    status_bar_bad_file: bool,
     /// Reading Stats (exercise 3), once written.
     stats: Option<Tracker>,
     /// The time from the RTC at the last `set_time`, `None` while unset.
@@ -663,6 +666,7 @@ impl<S: Storage> Ui<S> {
             status_bar: statusbar::Config::default(),
             status_bar_unsaved: statusbar::Changes::default(),
             status_bar_loaded: false,
+            status_bar_bad_file: false,
             stats: None,
             now: None,
             now_set_ms: 0,
@@ -779,6 +783,11 @@ impl<S: Storage> Ui<S> {
         // Each step would cost a card write: save once the stepper is left.
         if !matches!(self.screen(), Screen::Step(_)) {
             self.save_typography();
+        }
+        // Moving an item steps too. An unread file waits for `edit_bar` or
+        // `flush`: reading it could change what the panel just showed.
+        if self.status_bar_loaded && !matches!(self.screen(), Screen::StatusItem { .. }) {
+            self.save_status_bar();
         }
     }
 
