@@ -31,22 +31,6 @@ pub const RECENT: [Book<'static>; 4] = [
 
 pub const WIFI: bool = true;
 
-/// Minutes read per day for the heatmap, 18 weeks of Monday to Sunday.
-/// `None` is a day still to come (this week's Sunday).
-pub fn minutes_read(week: usize, day: usize) -> Option<u32> {
-    const THIS_WEEK: [Option<u32>; 7] = [Some(42), Some(18), Some(35), Some(20), Some(51), Some(24), None];
-    if week == 17 {
-        return THIS_WEEK[day];
-    }
-    // A fixed pseudo-random pattern, so the sample looks the same every time.
-    let mut x = ((week * 7 + day) as u32 + 1).wrapping_mul(0x9E37_79B9);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x85EB_CA6B);
-    x ^= x >> 13;
-    let choices = [0, 0, 8, 20, 25, 40, 45, 75];
-    Some(choices[(x % choices.len() as u32) as usize])
-}
-
 /// Settings home's summary lines, but About's, which is the real version.
 pub const SETTINGS_SUMMARIES: [&str; 7] = [
     "Refresh every 8 pages, darkness 70%",

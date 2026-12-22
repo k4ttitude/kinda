@@ -2,36 +2,32 @@
 //! row (`03-home.html`), whose "..." opens Files: File browser and File
 //! transfer under a header with a back button (`03-files.html`), and a "<"
 //! where "..." was. Before any book is opened, home asks to pick one and
-//! has no heatmap (`03-home-no-book.html`). The current book and the library
-//! row are real; the heatmap is a placeholder until exercise 3.
+//! has no heatmap (`03-home-no-book.html`).
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 
-use super::{Recent, RowState, Shelf, library::button, open, strip};
+use super::{Ctx, Recent, RowState, Shelf, library::button, open, stats, strip};
 use crate::{
     cover::Image,
-    gfx::{self, INK, Icon, STROKE, TINT, text},
+    gfx::{self, INK, Icon, STROKE, text},
     nav::{Action, Screen, Stub},
     placeholder::{self as sample, Book},
     strings as s,
-    view::{CONTENT_WIDTH, Frame, LEFT, RADIUS, RADIUS_S, Row},
+    view::{CONTENT_WIDTH, Frame, LEFT, RADIUS_S, Row},
 };
 
 const COVER_L: Size = Size::new(super::COVER_L.0 as u32, super::COVER_L.1 as u32);
 const COVER_M: Size = Size::new(super::COVER_M.0 as u32, super::COVER_M.1 as u32);
-const WEEKS: usize = 18;
-const CELL: u32 = 28;
-const CELL_GAP: i32 = 4;
 
-pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, shelf: &Shelf) {
-    // Only the heatmap is a placeholder, and it shows with a current book.
-    strip(frame, shelf.current.is_some());
+pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>) {
+    let shelf = ctx.shelf;
+    strip(frame, false);
     match &shelf.current {
         Some(current) => {
             continue_reading(frame, current);
-            frame.group(s::READING_WEEKS, Some(open(Screen::Stub(Stub::Stats))));
-            heatmap(frame);
+            frame.group(s::READING_WEEKS, Some(open(Screen::Stats { page: 0 })));
+            stats::heatmap(frame, ctx.stats, ctx.now);
         }
         None => pick_a_book(frame),
     }
@@ -97,59 +93,6 @@ fn pick_a_book<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     let y = frame.empty_in(area, Icon::Book, s::PICK_A_BOOK, s::PICK_A_BOOK_HINT, 32 + BUTTON.height);
     let at = Point::new(LEFT + (CONTENT_WIDTH - BUTTON.width) as i32 / 2, y + 32);
     button(frame, Rectangle::new(at, BUTTON), s::OPEN_LIBRARY, None, true, open(Screen::Library { page: 0 }));
-}
-
-/// The gray a day's reading gets: white for none, darker with more minutes.
-fn heat_gray(minutes: u32) -> Gray4 {
-    Gray4::new(match minutes {
-        0 => 15,
-        1..=14 => 12,
-        15..=29 => 9,
-        30..=59 => 6,
-        _ => 3,
-    })
-}
-
-/// 18 weeks of reading on a light panel, with a legend. Grays are fine:
-/// drawn once with home, never changed by a tap.
-fn heatmap<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
-    let legend_font = &text::REGULAR_22;
-    let cells_height = 7 * CELL as i32 + 6 * CELL_GAP;
-    let height = 20 + cells_height + 14 + legend_font.line_height() + 16;
-    let area = frame.take(height as u32);
-    let panel = Rectangle::new(Point::new(LEFT, area.top_left.y), Size::new(CONTENT_WIDTH, height as u32));
-    frame.tappable(panel, open(Screen::Stub(Stub::Stats)));
-    frame.paint(|t| {
-        gfx::fill_rounded(t, panel, RADIUS, TINT)?;
-        let origin = panel.top_left + Point::new(20, 20);
-        let step = CELL as i32 + CELL_GAP;
-        for week in 0..WEEKS {
-            for day in 0..7 {
-                if let Some(minutes) = sample::minutes_read(week, day) {
-                    let cell = Rectangle::new(origin + Point::new(week as i32 * step, day as i32 * step), Size::new(CELL, CELL));
-                    gfx::fill_rounded(t, cell, 5, heat_gray(minutes))?;
-                }
-            }
-        }
-        // Legend, right-aligned: "Less", five swatches, "More".
-        let right = panel.top_left.x + panel.size.width as i32 - 20;
-        let top = origin.y + cells_height + 14;
-        let baseline = top + legend_font.baseline();
-        let swatch = 22;
-        let more_x = right - legend_font.width(s::MORE_LEGEND);
-        let on_panel = text::Paint::on(INK, TINT);
-        legend_font.draw(t, s::MORE_LEGEND, Point::new(more_x, baseline), on_panel)?;
-        let mut x = more_x - 6 - 5 * (swatch + 6) + 6;
-        let swatch_top = top + (legend_font.line_height() - swatch) / 2;
-        let less_x = x - 6 - legend_font.width(s::LESS);
-        legend_font.draw(t, s::LESS, Point::new(less_x, baseline), on_panel)?;
-        for minutes in [0, 10, 20, 45, 90] {
-            let r = Rectangle::new(Point::new(x, swatch_top), Size::new(swatch as u32, swatch as u32));
-            gfx::fill_rounded(t, r, 4, heat_gray(minutes))?;
-            x += swatch + 6;
-        }
-        Ok(())
-    });
 }
 
 /// The library row: up to five covers, or four and a "+N more" tile (see

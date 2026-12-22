@@ -61,7 +61,17 @@ pub struct Pace {
     pub(super) pages: u32,
 }
 
+/// How much reading a pace needs before it means something.
+const PACE_MIN_MINUTES: u32 = 5;
+const PACE_MIN_PAGES: u32 = 10;
+
 impl Pace {
+    /// `None` when that's too little reading to tell.
+    #[must_use]
+    pub fn new(minutes: u32, pages: u32) -> Option<Self> {
+        (minutes >= PACE_MIN_MINUTES && pages >= PACE_MIN_PAGES).then_some(Self { minutes, pages })
+    }
+
     #[must_use]
     pub fn pages_per_hour(self) -> u32 {
         // Never 0 minutes, but a division mustn't panic on it.

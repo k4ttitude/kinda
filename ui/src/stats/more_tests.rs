@@ -249,7 +249,24 @@ fn books_come_last_read_first_with_their_pace() {
     assert_eq!(t.books().iter().map(|b| b.path.as_str()).collect::<Vec<_>>(), ["/slow.txt", "/new.txt"]);
     let pace = t.pace("/slow.txt").expect("read enough");
     assert_eq!((pace.pages_per_hour(), pace.minutes_for(0), pace.minutes_for(1), pace.minutes_for(10)), (30, 0, 2, 20));
-    assert_eq!(t.pace("/new.txt"), None, "too little to tell");
+    // Too little of the new book to tell: the pace over both, 33 pages in 64 min.
+    assert_eq!(t.pace("/new.txt").map(Pace::pages_per_hour), Some(30));
+    assert_eq!(tracker(&mut MemStorage::default()).pace("/slow.txt"), None);
+}
+
+#[test]
+fn time_left_comes_from_the_pages_left_and_the_pace() {
+    let mut s = MemStorage::default();
+    let mut t = tracker(&mut s);
+    t.record(Event::Opened { book: BOOK, at: Some(START) }, &mut s);
+    for minute in 1..=20 {
+        t.record(Event::PageTurned { book: BOOK, at: Some(START.plus_minutes(minute)), forward: true }, &mut s);
+    }
+    t.set_pages_left(Some(90));
+    t.record(Event::Sleeping { at: Some(START.plus_minutes(20)) }, &mut s);
+    // A session that doesn't know keeps the last number.
+    read(&mut t, &mut s, BOOK, days_later(1), 10, 10);
+    assert_eq!(tracker(&mut s).books()[0].minutes_left(), Some(90));
 }
 
 #[test]

@@ -36,9 +36,6 @@ const SAVE_EVERY_PAGES: u32 = 20;
 /// The longest time between two events that counts as reading. A longer one
 /// is a book left open, or the clock set forward.
 const MAX_GAP_S: u64 = Timestamp::HOUR;
-/// How much reading a book needs before its pace means something.
-const PACE_MIN_MINUTES: u32 = 5;
-const PACE_MIN_PAGES: u32 = 10;
 
 /// The reading history and the open session, if any.
 pub struct Tracker {
@@ -128,7 +125,7 @@ impl Tracker {
     }
 
     fn start(&mut self, book: &str, at: Option<Timestamp>) {
-        let session = Session { id: self.history.last_session.saturating_add(1), book: String::from(book), day: at.map(Timestamp::day), seconds: 0, pages: 0 };
+        let session = Session { id: self.history.last_session.saturating_add(1), book: String::from(book), day: at.map(Timestamp::day), seconds: 0, pages: 0, pages_left: None };
         self.open = Some(Open { session, last: at, unsaved_s: 0, unsaved_pages: 0 });
     }
 
@@ -231,11 +228,19 @@ impl Tracker {
         books
     }
 
-    /// How fast the book at `path` is read, once enough of it was, counting
-    /// ended sessions only: so it holds still while a page is up.
+    /// How fast the book at `path` is read: its own pace once enough of it
+    /// was read, else the pace over every book. Counts ended sessions only.
     #[must_use]
     pub fn pace(&self, path: &str) -> Option<Pace> {
-        self.history.book(path).and_then(BookRead::pace)
+        self.history.book(path).and_then(BookRead::pace).or_else(|| self.history.pace())
+    }
+
+    /// Notes about how many pages the open book has left. It's kept with
+    /// the session, so call it before the session ends.
+    pub fn set_pages_left(&mut self, pages: Option<u32>) {
+        if let Some(open) = &mut self.open {
+            open.session.pages_left = pages;
+        }
     }
 
     /// How many books are marked finished.

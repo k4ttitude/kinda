@@ -21,7 +21,7 @@ use crate::{
     nav::Action,
     reader::Reader,
     ruled,
-    stats::Timestamp,
+    stats::{Pace, Timestamp},
     statusbar::{self, Battery, Date, ReaderState, Time, Weekday},
     view::Frame,
 };
@@ -52,13 +52,15 @@ pub fn page_under<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader
         Page::Kept => return,
     }
     frame.paint(|t| ruled::draw_with_text(reader.line_boxes(), ctx.ruled, reader.area(), t, |t| reader.draw(t)));
-    status_bar(frame, reader, ctx.status_bar, ctx.now);
+    status_bar(frame, reader, ctx.status_bar, ctx.now, ctx.pace);
 }
 
 /// What the status bar engine gets about the page. `now` is the RTC time,
-/// `None` while it isn't set: the bar then shows `--:--`.
-pub fn state(reader: &Reader, battery: Option<Battery>, now: Option<Timestamp>) -> ReaderState<'_> {
+/// `None` while it isn't set: the bar then shows `--:--`. `pace` gives the
+/// time left, `None` while there's too little reading to tell.
+pub fn state(reader: &Reader, battery: Option<Battery>, now: Option<Timestamp>, pace: Option<Pace>) -> ReaderState<'_> {
     let (page, pages) = reader.page_in_chapter();
+    let (chapter_left, book_left) = reader.pages_left();
     ReaderState {
         book_title: &reader.book().title,
         chapter_title: reader.chapter_title().unwrap_or(""),
@@ -67,12 +69,11 @@ pub fn state(reader: &Reader, battery: Option<Battery>, now: Option<Timestamp>) 
         page: reader.book().stable_page(reader.position()),
         book_progress: reader.progress(),
         chapter_progress: (page + 1) as f32 / pages as f32,
-        // Estimates need reading history (exercise 3). Anything here that
-        // changes without a `mark` (the clock, the estimates) must join
-        // `PageKey` in `nav/prerender.rs`, or a page drawn ahead shows the
-        // old value; the clock does, through `Ui::bar_clock`.
-        minutes_left_in_chapter: None,
-        minutes_left_in_book: None,
+        // Anything here that changes without a `mark` (the clock, the pace)
+        // must be in `PageKey` in `nav/prerender.rs`, or a page drawn ahead
+        // shows the old value.
+        minutes_left_in_chapter: pace.map(|p| p.minutes_for(chapter_left)),
+        minutes_left_in_book: pace.zip(book_left).map(|(p, left)| p.minutes_for(left)),
         battery,
         time: now.and_then(time_of_day),
         date: now.and_then(date),
@@ -116,6 +117,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(
     reader: &Reader,
     config: &statusbar::Config,
     now: Option<Timestamp>,
+    pace: Option<Pace>,
 ) {
     let area = reader.area();
     let (left, width) = (area.top_left.x, area.size.width);
@@ -131,7 +133,7 @@ fn status_bar<D: DrawTarget<Color = Gray4>>(
             let baseline = screen_h - BOTTOM_BAR - font.line_height() + font.baseline();
             return font.draw_line(t, label.as_str(), Point::new(left, baseline), width, Align::Center, INK);
         }
-        let rendered = config.render(&state(reader, battery, now));
+        let rendered = config.render(&state(reader, battery, now, pace));
         if let Some(bar) = &rendered.top {
             draw_bar(t, bar, left, width, TOP_BAR)?;
         }

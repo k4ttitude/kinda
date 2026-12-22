@@ -12,6 +12,7 @@ mod power;
 mod reader;
 #[cfg(test)]
 pub(crate) use reader::state as reader_state;
+mod stats;
 mod statusbar;
 mod typography;
 
@@ -21,6 +22,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 pub use controls::PAGES as CONTROLS_PAGES;
 pub use power::Lock;
+pub use stats::{STATS_ROWS, StatsBook};
 pub use statusbar::{PAGES as STATUS_BAR_PAGES, add_pages as status_add_pages};
 
 use crate::{
@@ -32,7 +34,7 @@ use crate::{
     light::Light,
     library::Library,
     nav::{Action, Screen, Stub},
-    stats::Timestamp,
+    stats::{Pace, Timestamp, Tracker},
     placeholder as sample,
     fonts,
     reader::{Reader, engine::FontEngine, layout::Settings},
@@ -62,6 +64,12 @@ pub struct Ctx<'a> {
     pub notice: &'a str,
     pub notice_title: &'a str,
     pub ruled: &'a ruled::Settings,
+    /// The reading history, once the card gave it.
+    pub stats: Option<&'a Tracker>,
+    /// The books on the stats page shown.
+    pub stats_books: &'a [StatsBook],
+    /// How fast the open book is read, for the status bar's time left.
+    pub pace: Option<Pace>,
     pub status_bar: &'a crate::statusbar::Config,
     /// The reader's fonts, once loaded (the typography screens load them).
     pub engine: Option<&'a FontEngine>,
@@ -182,7 +190,7 @@ pub struct Recent {
 /// Lays out `screen` on `frame`: draws it, or finds what a tap hits.
 pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame: &mut Frame<'_, D>) {
     match screen {
-        Screen::Home => home::main(frame, ctx.shelf),
+        Screen::Home => home::main(frame, ctx),
         Screen::Files => home::files(frame),
         Screen::Settings => settings(frame, ctx.version),
         Screen::About => about(frame, ctx.version),
@@ -194,6 +202,8 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
         Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
+        Screen::Stats { page } => stats::screen(frame, ctx, page, ctx.stats_books),
+        Screen::StatsGoal => stats::goal(frame, ctx.stats),
         Screen::RuledLines => typography::ruled_lines(frame, ctx.engine, ctx.settings, ctx.ruled),
         Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
         Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
@@ -331,7 +341,6 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
 /// A stub's header title, icon and text.
 fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
     match stub {
-        Stub::Stats => (s::READING_STATS, Icon::Stats, s::STUB_STATS),
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
@@ -348,7 +357,6 @@ mod tests {
     #[test]
     fn every_stub_text_fits_its_screen() {
         let all = [
-            Stub::Stats,
             Stub::FileBrowser,
             Stub::FileTransfer,
             Stub::TypographyOption,

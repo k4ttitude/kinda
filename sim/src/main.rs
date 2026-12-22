@@ -367,7 +367,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("reader-prev", Some(tap(60, 600))),
         ("home-after-reading", Some(Event::Key(Key::Home))),
         // The heatmap, which home shows once a book is current.
-        ("stub-stats", Some(tap(300, 600))),
+        ("stats", Some(tap(300, 600))),
         ("home-from-stats", Some(Event::Key(Key::Home))),
         ("library-again", Some(tap(300, 820))),
         ("reader-eighth-book", Some(tap(300, 2 + 48 + 96 + 96 + 7 * 108 + 54))),
@@ -559,6 +559,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = typography_shots(dir, n + 6)?;
     let n = status_bar_shots(dir, n)?;
     let n = ruled_shots(dir, n)?;
+    let n = stats_shots(dir, n)?;
     clock_shots(dir, n)
 }
 
@@ -645,6 +646,48 @@ fn ruled_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     ])
 }
 
+/// Reading stats on a card with a made-up history: home's heatmap, the
+/// summary, the goal, the books, then the same without a clock.
+fn stats_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    // Tuesday 2026-12-22, 14:32.
+    const TODAY: u64 = 9852;
+    let now = Timestamp(TODAY * Timestamp::DAY + 14 * Timestamp::HOUR + 32 * Timestamp::MINUTE);
+    // The last 6 days all have reading; before that, some do.
+    let week = [24, 51, 20, 35, 18, 42, 0];
+    let days: Vec<String> = (0..130u64)
+        .rev()
+        .map(|ago| {
+            let minutes = usize::try_from(ago).ok().and_then(|i| week.get(i).copied()).unwrap_or(ago * 37 % 11 * 8);
+            format!("[{},{minutes},{}]", TODAY - ago, minutes * 31 / 24)
+        })
+        .collect();
+    let book = |path: &str, minutes: u32, sessions: u32, pages: u32, left: u32, finished: bool, last: u32| {
+        format!(r#"{{"path":"{path}","minutes":{minutes},"sessions":{sessions},"pages":{pages},"timed_pages":{pages},"pages_left":{left},"finished":{finished},"last_session":{last}}}"#)
+    };
+    let books = [
+        book("/Austen/Pride and Prejudice.epub", 340, 14, 351, 198, false, 45),
+        book("/Truyện Kiều.txt", 245, 11, 196, 72, false, 44),
+        book("/Moby-Dick.epub", 70, 3, 64, 495, false, 43),
+        book("/Frankenstein.epub", 380, 17, 367, 0, true, 42),
+        book("/A Very Long Title That Has to Be Cut Before the Edge of the Screen.epub", 3, 1, 4, 300, false, 41),
+    ];
+    let history = format!(r#"{{"last_session":45,"minutes":5790,"goal_min":30,"days":[{}],"books":[{}]}}"#, days.join(","), books.join(","));
+    let files = [(".kinda/stats/history.json", history.as_str())];
+    let home = [OPEN_FIRST_BOOK.as_slice(), &[Event::Key(Key::Home)]].concat();
+    let n = seeded_shots(dir, n, "kinda-sim-stats-sd", &files, Some(now), &[
+        ("stats-reader", &OPEN_FIRST_BOOK),
+        ("stats-home", &[Event::Key(Key::Home)]),
+        ("stats-summary", &[tap(300, 700)]),
+        ("stats-goal", &[tap(300, 320)]),
+        ("stats-goal-off", &[tap(300, 2 + 48 + 96 + 48)]),
+        ("stats-books", &[Event::Key(Key::Next)]),
+    ])?;
+    let home_stats = [home.as_slice(), &[tap(300, 700)]].concat();
+    let n = seeded_shots(dir, n, "kinda-sim-stats-sd", &files, None, &[("stats-no-clock", &home_stats)])?;
+    seeded_shots(dir, n, "kinda-sim-stats-sd", &[], Some(now), &[("stats-empty", &home_stats)])
+}
+
 /// Date and time from a clock that was never set: the empty strip, the
 /// start date, a few steps, then the time in the strip and in the reader.
 fn clock_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
@@ -669,15 +712,26 @@ const OPEN_FIRST_BOOK: [Event; 2] =
 /// Runs `steps` on a fresh card `card_name` holding only the fonts test
 /// book, and shoots the screen after each. Returns the next shot's number.
 fn book_shots(dir: &Path, n: usize, card_name: &str, steps: &[(&str, &[Event])]) -> Result<usize, Box<dyn Error>> {
+    seeded_shots(dir, n, card_name, &[], None, steps)
+}
+
+/// `book_shots` with more `files` on the card, and the clock at `now`.
+fn seeded_shots(dir: &Path, n: usize, card_name: &str, files: &[(&str, &str)], now: Option<Timestamp>, steps: &[(&str, &[Event])]) -> Result<usize, Box<dyn Error>> {
     let card = std::env::temp_dir().join(card_name);
     if card.exists() {
         std::fs::remove_dir_all(&card)?;
     }
     std::fs::create_dir_all(&card)?;
     std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
+    for (path, data) in files {
+        let path = card.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("a file in a folder")?)?;
+        std::fs::write(path, data)?;
+    }
     let mut ui = Ui::new(DirStorage::new(card));
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_battery(Some(Battery { percent: 82, charging: false }));
+    ui.set_time(now);
     let mut fb = Framebuffer::new(SCREEN_SIZE);
     let mut model = Panel::new();
     let mut ms = 0;

@@ -11,7 +11,7 @@ use crate::{
     library::{Library, View},
     reader::progress,
     screens::{self, Details, LibraryPage, Shown, Status},
-    stats::{Event as StatsEvent, Timestamp},
+    stats::Timestamp,
     storage::{Storage, StorageError},
     strings as s,
 };
@@ -180,6 +180,9 @@ impl<S: Storage> Ui<S> {
         if result.is_err() {
             return self.card_error(s::CANT_SAVE);
         }
+        if let Some(stats) = &mut self.stats {
+            stats.set_finished(&path, finished, &mut self.storage);
+        }
         self.details = self.details_of(i);
         self.mark(Refresh::Partial);
     }
@@ -230,13 +233,7 @@ impl<S: Storage> Ui<S> {
         if self.reader.as_ref().is_none_or(|r| r.book().path != path) {
             return;
         }
-        let now = self.now();
-        if self.session
-            && let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
-        {
-            stats.record(StatsEvent::Closed { book: reader.book().path.as_str(), at: now }, storage);
-            self.session = false;
-        }
+        self.close_session();
         self.reader = None;
         self.stack.retain(|s| !matches!(s, Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }));
     }

@@ -183,6 +183,20 @@ impl Book {
         (chapter, (target.saturating_sub(before)) as f32 / size as f32)
     }
 
+    /// About how many pages the chapters after `chapter` hold, if it holds
+    /// `pages`: by their file sizes. `None` for a chapter too short to
+    /// tell, such as a cover.
+    pub fn pages_after(&self, chapter: usize, pages: usize) -> Option<u32> {
+        const MIN_PAGES: usize = 3;
+        let total = *self.weights.last()?;
+        let (start, end) = (*self.weights.get(chapter)?, *self.weights.get(chapter.checked_add(1)?)?);
+        let (size, rest) = (end.checked_sub(start)?, total.checked_sub(end)?);
+        if pages < MIN_PAGES || size == 0 {
+            return None;
+        }
+        u32::try_from(rest.saturating_mul(u64::try_from(pages).ok()?) / size).ok()
+    }
+
     /// A page number that stays the same at any font size: one page per
     /// `STABLE_PAGE` bytes of the book, from 1. Chapter sizes are file
     /// sizes, which for EPUB include the markup (about half of Penguin's
@@ -414,6 +428,14 @@ impl Reader {
     /// The page in the chapter (from 0) and the chapter's page count.
     pub fn page_in_chapter(&self) -> (usize, usize) {
         (self.page, self.layout.page_count())
+    }
+
+    /// The pages after this one in the chapter, and about how many in the
+    /// book (see `Book::pages_after`).
+    pub fn pages_left(&self) -> (u32, Option<u32>) {
+        let (page, pages) = self.page_in_chapter();
+        let chapter = u32::try_from(pages.saturating_sub(page + 1)).unwrap_or(u32::MAX);
+        (chapter, self.book.pages_after(self.chapter, pages).map(|rest| rest.saturating_add(chapter)))
     }
 
     /// The page a forward turn shows, if it stays in this chapter: then the

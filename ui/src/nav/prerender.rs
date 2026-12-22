@@ -15,7 +15,7 @@
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{Refresh, Screen, Ui};
-use crate::{power::Battery, reader::Reader, screens, statusbar, storage::Storage, view::Frame};
+use crate::{power::Battery, reader::Reader, screens, stats::Pace, statusbar, storage::Storage, view::Frame};
 
 
 /// What a reader frame shows. Two frames with equal keys have the same
@@ -32,11 +32,13 @@ pub(super) struct PageKey {
     /// `Ui::bar_clock`: the minute or the day the bar's clock shows, `None`
     /// when it shows neither, so a page drawn ahead lasts across minutes.
     clock: Option<u64>,
+    /// What the bar's time left is worked out from.
+    pace: Option<Pace>,
 }
 
 impl PageKey {
     /// The key of `reader`'s page `page` in its open chapter.
-    fn new(reader: &Reader, page: usize, style: u32, battery: Option<Battery>, bar_shows_battery: bool, clock: Option<u64>) -> Self {
+    fn new(reader: &Reader, page: usize, style: u32, battery: Option<Battery>, bar_shows_battery: bool, clock: Option<u64>, pace: Option<Pace>) -> Self {
         Self {
             book: fnv1a(reader.book().path.as_bytes()),
             style,
@@ -44,6 +46,7 @@ impl PageKey {
             page,
             battery: battery.filter(|_| bar_shows_battery),
             clock,
+            pace,
         }
     }
 }
@@ -65,7 +68,7 @@ impl<S: Storage> Ui<S> {
             return None;
         }
         let reader = self.reader.as_ref()?;
-        Some(PageKey::new(reader, page, self.style, self.battery(), self.bar_shows_battery(), self.bar_clock()))
+        Some(PageKey::new(reader, page, self.style, self.battery(), self.bar_shows_battery(), self.bar_clock(), self.pace))
     }
 
     /// Whether the status bar draws the battery, so a reading changes the
@@ -413,20 +416,23 @@ mod tests {
         let reader = reading();
         let reader = reader.reader().expect("open");
         let (full, low) = (Some(Battery { percent: 80, charging: false }), Some(Battery { percent: 79, charging: false }));
-        assert_ne!(PageKey::new(reader, 1, 0, full, true, None), PageKey::new(reader, 1, 0, low, true, None));
-        assert_ne!(PageKey::new(reader, 1, 0, full, true, None), PageKey::new(reader, 1, 0, None, true, None));
-        assert_eq!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 1, 0, low, false, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, true, None, None), PageKey::new(reader, 1, 0, low, true, None, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, true, None, None), PageKey::new(reader, 1, 0, None, true, None, None));
+        assert_eq!(PageKey::new(reader, 1, 0, full, false, None, None), PageKey::new(reader, 1, 0, low, false, None, None));
+        // So does the pace the time left comes from.
+        let pace = Pace::new(30, 20);
+        assert_ne!(PageKey::new(reader, 1, 0, full, false, None, pace), PageKey::new(reader, 1, 0, full, false, None, None));
         // The page and the style always count.
-        assert_ne!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 2, 0, full, false, None));
-        assert_ne!(PageKey::new(reader, 1, 0, full, false, None), PageKey::new(reader, 1, 1, full, false, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, false, None, None), PageKey::new(reader, 2, 0, full, false, None, None));
+        assert_ne!(PageKey::new(reader, 1, 0, full, false, None, None), PageKey::new(reader, 1, 1, full, false, None, None));
     }
 
     #[test]
     fn another_book_has_another_key() {
         let mut ui = reading_with(&[("/c.txt", b"Chapter 1\n\nOther words.")]);
-        let b = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None));
+        let b = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None, None));
         ui.open_book("/c.txt");
-        let c = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None));
+        let c = ui.reader().map(|r| PageKey::new(r, 1, 0, None, false, None, None));
         assert!(b.is_some() && c.is_some());
         assert_ne!(b, c);
     }

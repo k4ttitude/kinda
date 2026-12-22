@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Day, PACE_MIN_MINUTES, PACE_MIN_PAGES, Pace, Timestamp};
+use super::{Day, Pace, Timestamp};
 use crate::storage::{Storage, StorageError};
 
 const HISTORY: &str = "/.kinda/stats/history.json";
@@ -53,6 +53,9 @@ pub(super) struct Session {
     pub day: Option<u64>,
     pub seconds: u64,
     pub pages: u32,
+    /// About how many pages the book has left, when known.
+    #[serde(default)]
+    pub pages_left: Option<u32>,
 }
 
 impl Session {
@@ -90,6 +93,9 @@ pub struct BookRead {
     /// The pages of sessions with minutes: a pace needs both, and a session
     /// without a clock has only pages.
     timed_pages: u32,
+    /// About how many pages were left when it was last closed.
+    #[serde(default)]
+    pages_left: Option<u32>,
     /// Marked finished in book details.
     #[serde(default)]
     pub finished: bool,
@@ -101,7 +107,13 @@ impl BookRead {
     /// How fast the book is read, once enough of it was.
     #[must_use]
     pub fn pace(&self) -> Option<Pace> {
-        (self.minutes >= PACE_MIN_MINUTES && self.timed_pages >= PACE_MIN_PAGES).then_some(Pace { minutes: self.minutes, pages: self.timed_pages })
+        Pace::new(self.minutes, self.timed_pages)
+    }
+
+    /// About how many minutes the rest of the book takes.
+    #[must_use]
+    pub fn minutes_left(&self) -> Option<u32> {
+        Some(self.pace()?.minutes_for(self.pages_left?))
     }
 }
 
@@ -163,6 +175,7 @@ impl History {
             book.timed_pages = book.timed_pages.saturating_add(pages);
         }
         book.last_session = session.id;
+        book.pages_left = session.pages_left.or(book.pages_left);
         self.trim();
     }
 
@@ -193,10 +206,16 @@ impl History {
     /// The book at `path`, added when it's new.
     fn entry(&mut self, path: String) -> &mut BookRead {
         let i = self.books.iter().position(|b| b.path == path).unwrap_or_else(|| {
-            self.books.push(BookRead { path, minutes: 0, sessions: 0, pages: 0, timed_pages: 0, finished: false, last_session: 0 });
+            self.books.push(BookRead { path, minutes: 0, sessions: 0, pages: 0, timed_pages: 0, pages_left: None, finished: false, last_session: 0 });
             self.books.len() - 1
         });
         &mut self.books[i]
+    }
+
+    /// The pace over every book.
+    pub fn pace(&self) -> Option<Pace> {
+        let (minutes, pages) = self.books.iter().fold((0u32, 0u32), |(m, p), b| (m.saturating_add(b.minutes), p.saturating_add(b.timed_pages)));
+        Pace::new(minutes, pages)
     }
 
     fn trim(&mut self) {

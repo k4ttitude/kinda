@@ -109,16 +109,16 @@ mod tests {
         use crate::statusbar::{Date, Time, Weekday};
         let ui = reading();
         let reader = ui.reader().expect("open");
-        let state = reader_state(reader, None, Some(TUESDAY_1405));
+        let state = reader_state(reader, None, Some(TUESDAY_1405), None);
         assert_eq!(state.time, Some(Time { hour: 14, minute: 5 }));
         assert_eq!(state.date, Some(Date { month: 12, day: 22, weekday: Weekday::Tuesday }));
         // 2028-02-29, a Tuesday too, at 23:59.
         let leap = Timestamp(10_286 * Timestamp::DAY + 23 * Timestamp::HOUR + 59 * Timestamp::MINUTE);
-        let state = reader_state(reader, None, Some(leap));
+        let state = reader_state(reader, None, Some(leap), None);
         assert_eq!(state.time, Some(Time { hour: 23, minute: 59 }));
         assert_eq!(state.date, Some(Date { month: 2, day: 29, weekday: Weekday::Tuesday }));
         // 2000-01-01 at midnight, a Saturday: day 0.
-        let state = reader_state(reader, None, Some(Timestamp(0)));
+        let state = reader_state(reader, None, Some(Timestamp(0)), None);
         assert_eq!(state.time, Some(Time { hour: 0, minute: 0 }));
         assert_eq!(state.date, Some(Date { month: 1, day: 1, weekday: Weekday::Saturday }));
     }
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn an_unset_clock_leaves_the_bar_clock_unset() {
         let ui = reading();
-        let state = reader_state(ui.reader().expect("open"), None, None);
+        let state = reader_state(ui.reader().expect("open"), None, None, None);
         assert_eq!((state.time, state.date), (None, None));
     }
 
