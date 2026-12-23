@@ -266,6 +266,13 @@ pub const BOOKS: &str = "books";
 pub const INDEXING: &str = "Indexing";
 pub const READING_CARD: &str = "Reading the SD card:";
 pub const INDEXING_NOTE: &str = "Done once: covers are kept on the card.";
+// The popup while slow work runs.
+pub const LOADING: &str = "Loading";
+pub const OPENING_BOOK: &str = "Opening the book";
+pub const CHANGING_FONT: &str = "Changing the font";
+pub const UPDATING_LAYOUT: &str = "Updating the layout";
+pub const OPENING_CHAPTER: &str = "Opening the chapter";
+pub const PREPARING_COVER: &str = "Preparing the cover";
 pub const NEW: &str = "New";
 pub const DONE: &str = "Done";
 pub const BOOK_DETAILS: &str = "Book details";

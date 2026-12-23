@@ -62,9 +62,10 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 impl<S: Storage> Ui<S> {
     /// The key of the open reader's page `page`, as the reader screen would
     /// draw it now. `None` unless the reader page is on top with nothing
-    /// over it and nothing waiting to lay the book out again.
+    /// over it, nothing waiting to lay the book out again and no job behind
+    /// the "Loading" popup.
     fn reader_key(&self, page: usize) -> Option<PageKey> {
-        if self.screen() != Screen::Reader || self.overlay.is_some() || self.restyle {
+        if self.screen() != Screen::Reader || self.overlay.is_some() || self.restyle || self.waiting.is_some() {
             return None;
         }
         let reader = self.reader.as_ref()?;
@@ -250,12 +251,14 @@ mod tests {
         let mut ui = reading();
         let mut spare = Pixels::new();
         assert!(prerender(&mut ui, &mut spare));
-        // Straight from a queued tap to a turn, with no render between.
+        // Straight from a queued tap to a turn, with no render between: the
+        // turn is dropped, since the book must be laid out again first.
         ui.act(Action::SetJustify(!ui.settings.justify));
         assert_eq!(ui.screen(), Screen::Reader);
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.take_prerendered(), None);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!(ui.reader().map(|r| r.page_in_chapter().0), Some(0));
     }
 
     #[test]

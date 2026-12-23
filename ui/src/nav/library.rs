@@ -35,7 +35,8 @@ impl<S: Storage> Ui<S> {
     /// or covers on its page not looked for yet.
     pub(super) fn library_work(&self) -> bool {
         let Some(Ok(library)) = &self.library else { return false };
-        matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_)) && library.indexing().is_some()
+        // A job behind the "Loading" popup goes first.
+        self.waiting.is_none() && matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_)) && library.indexing().is_some()
     }
 
     /// One step of indexing. The first only puts the "Indexing" popup up,

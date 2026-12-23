@@ -29,8 +29,10 @@ const MENU_ROW: i32 = 96;
 const MENU_TOP: i32 = 236;
 /// Characters of a title the delete dialog quotes: about two lines.
 const MAX_DIALOG_TITLE: usize = 60;
-/// The indexing popup's top edge (`.dialog`).
+/// A popup's top edge (`.dialog`).
 const POPUP_TOP: i32 = 380;
+/// Between a popup's title and the text under it.
+const POPUP_TITLE_GAP: i32 = 24;
 
 /// The library screen. `books`: `None` until it's first read.
 /// `pick`: the picker open over it, drawn by `pick`.
@@ -192,19 +194,8 @@ fn grid<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: &Library,
 /// The "Indexing" popup over the library: "Reading the SD card: 96 of 214
 /// books", a bar, and a note. Modal: taps do nothing until it goes.
 fn indexing<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, done: usize, total: usize) {
-    let (h2, small, xs) = (&text::BOLD_38, &text::REGULAR_26, &text::REGULAR_22);
-    let (side, pad) = (40, 32);
-    let width = crate::SCREEN_SIZE.width as i32 - 2 * side;
-    let inner = (width - 2 * pad) as u32;
-    let height = 2 * pad + h2.line_height() + 24 + small.line_height() + 14 + 8 + 14 + xs.line_height();
-    let top = POPUP_TOP;
-    let popup = Rectangle::new(Point::new(side, top), Size::new(width as u32, height as u32));
-    frame.tappable_over(Rectangle::new(Point::zero(), crate::SCREEN_SIZE), Action::Nothing);
-    frame.paint(|t| gfx::outline_rounded(t, popup, RADIUS, 2, INK, PAPER));
-    let left = side + pad;
-    let mut y = top + pad;
-    frame.text(h2, s::INDEXING, Point::new(left, y), inner, Align::Left, INK);
-    y += h2.line_height() + 24;
+    let (small, xs) = (&text::REGULAR_26, &text::REGULAR_22);
+    let (Point { x: left, mut y }, inner) = popup(frame, s::INDEXING, small.line_height() + 14 + 8 + 14 + xs.line_height());
     let mut line = Buf::<64>::new();
     // Fits: the numbers are at most 4 digits.
     line.write_cut(format_args!("{} {done} {} {total} {}", s::READING_CARD, s::OF, s::BOOKS));
@@ -213,6 +204,30 @@ fn indexing<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, done: usize,
     progress_bar(frame, Point::new(left, y), inner, done * 100 / total.max(1));
     y += 8 + 14;
     frame.text(xs, s::INDEXING_NOTE, Point::new(left, y), inner, Align::Left, INK);
+}
+
+/// The "Loading" popup, over whatever the frame shows: `note` says what is
+/// going on.
+pub fn loading<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, note: &str) {
+    let small = &text::REGULAR_26;
+    let (at, inner) = popup(frame, s::LOADING, small.line_height());
+    frame.text(small, note, at, inner, Align::Left, INK);
+}
+
+/// A modal popup with `title` and room for `body` px under it. Returns the
+/// body's top-left corner and width.
+fn popup<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, body: i32) -> (Point, u32) {
+    let h2 = &text::BOLD_38;
+    let (side, pad) = (40, 32);
+    let width = crate::SCREEN_SIZE.width as i32 - 2 * side;
+    let inner = (width - 2 * pad) as u32;
+    let height = 2 * pad + h2.line_height() + POPUP_TITLE_GAP + body;
+    let area = Rectangle::new(Point::new(side, POPUP_TOP), Size::new(width as u32, height as u32));
+    frame.tappable_over(Rectangle::new(Point::zero(), crate::SCREEN_SIZE), Action::Nothing);
+    frame.paint(|t| gfx::outline_rounded(t, area, RADIUS, 2, INK, PAPER));
+    let at = area.top_left + Point::new(pad, pad);
+    frame.text(h2, title, at, inner, Align::Left, INK);
+    (at + Point::new(0, h2.line_height() + POPUP_TITLE_GAP), inner)
 }
 
 /// A progress bar: a light track and the done part in black.

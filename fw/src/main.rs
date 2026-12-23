@@ -197,6 +197,7 @@ async fn main(_spawner: Spawner) {
         light: light::Wanted::new(),
         holds: Signal::new(),
         updating: Updating::new(),
+        drop_presses: Signal::new(),
     };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
@@ -359,6 +360,9 @@ struct Links {
     holds: HoldKeys,
     /// UI loop to input loop: a panel update is running.
     updating: Updating,
+    /// UI loop to input loop: a job behind the "Loading" popup just ran,
+    /// with no polls in it. What's pressed was aimed at the popup.
+    drop_presses: Signal<NoopRawMutex, ()>,
 }
 
 /// Whether a panel update is running. While it is, the input loop leaves the
@@ -795,12 +799,18 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
         if let Some(holds) = links.holds.try_take() {
             gestures.set_holds(holds);
         }
-        gestures.update(inputs, Instant::now().as_millis(), |event| {
+        let emit = |event| {
             log::info!("{event:?}");
             if events.try_send(event).is_err() {
                 log::warn!("event queue full, dropped {event:?}");
             }
-        });
+        };
+        let now_ms = Instant::now().as_millis();
+        if links.drop_presses.try_take().is_some() {
+            gestures.drop_presses(inputs, now_ms, emit);
+        } else {
+            gestures.update(inputs, now_ms, emit);
+        }
         Timer::after(POLL).await;
     }
 }
@@ -953,30 +963,14 @@ async fn ui_loop<S: Storage>(
                 continue;
             }
             Either4::Fourth(()) => {
-                // Background work (the library) runs here only, and the
-                // loop draws before taking more input (see `Ui::work`).
-                let started = Instant::now();
-                if ui.work() {
-                    log::info!("library step in {} ms", started.elapsed().as_millis());
-                }
-                // Taps queued during the step aimed at what was shown then:
-                // if the popup came or went, they'd hit something unseen.
-                if (ui.screen(), ui.overlay(), ui.modal()) != shown {
-                    while let Ok(event) = events.try_receive() {
-                        if matches!(event, Event::Tap(_) | Event::LongPress(_)) {
-                            log::info!("dropped {event:?}: the popup came or went");
-                        } else {
-                            ui.handle(event);
-                        }
-                    }
-                }
+                background_work(&mut ui, links, shown);
                 continue;
             }
             Either4::Second(event) => {
                 let started = Instant::now();
                 ui.handle(event);
                 let ms = started.elapsed().as_millis();
-                // Opening a book or loading fonts shows here.
+                // Listing the fonts shows here; opening a book is a job.
                 if ms >= 20 {
                     log::info!("{event:?} took {ms} ms");
                 }
@@ -995,6 +989,42 @@ async fn ui_loop<S: Storage>(
                 log::info!("dropped {event:?}: the screen or overlay changed");
                 continue;
             }
+            ui.handle(event);
+        }
+    }
+}
+
+/// What the user saw before some work: the screen, the overlay on it, and
+/// whether a popup was up.
+type Shown = (kinda_ui::nav::Screen, Option<kinda_ui::nav::Overlay>, bool);
+
+/// Runs a due step of the library's work, or the job behind the "Loading"
+/// popup. It runs here only, woken by the deadline, and the loop draws
+/// before taking more input (see `Ui::work`).
+fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
+    let started = Instant::now();
+    let loading = ui.loading();
+    if ui.work() {
+        let ms = started.elapsed().as_millis();
+        match loading {
+            Some(job) => {
+                log::info!("{job} took {ms} ms");
+                links.drop_presses.signal(());
+            }
+            None => log::info!("library step in {ms} ms"),
+        }
+    }
+    if (ui.screen(), ui.overlay(), ui.modal()) == shown {
+        return;
+    }
+    // Input queued during the step aimed at what was shown then. If the
+    // popup came or went, taps would hit something unseen. While a job ran,
+    // only holding POWER counts, as before it (`Ui::handle`).
+    while let Ok(event) = links.events.try_receive() {
+        let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
+        if is_tap || loading.is_some() && event != Event::KeyHold(Key::Power) {
+            log::info!("dropped {event:?}: the popup came or went");
+        } else {
             ui.handle(event);
         }
     }

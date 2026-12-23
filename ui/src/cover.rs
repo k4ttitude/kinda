@@ -426,20 +426,39 @@ pub fn cached(storage: &mut impl Storage, source: &str, w: u16, h: u16, fit: Fit
     from_cache(storage, hash, w, h, fit)
 }
 
+/// Whether `load` would have to open `source` and decode its picture: it's
+/// not in the cache, and `source` is there and of a kind that can have one.
+/// Reads at most a cache file's header.
+pub fn needs_decode(storage: &mut impl Storage, source: &str, w: u16, h: u16, fit: Fit) -> bool {
+    let has_picture = is_image(source) || is_epub(source);
+    if !has_picture {
+        return false;
+    }
+    let Ok(size) = storage.size(source) else { return false };
+    is_cached(storage, source_hash(source, size), (w, h, fit)).is_ok_and(|cached| !cached)
+}
+
+/// Whether the cache has a file for this box. The header is checked, not
+/// only the file: one from an older cache format, or a hash clash, must be
+/// made again (else the library, finding it unreadable, queues the book
+/// forever).
+fn is_cached(storage: &mut impl Storage, hash: u64, (w, h, fit): (u16, u16, Fit)) -> Result<bool, CoverError> {
+    let mut head = [0u8; HEADER];
+    match storage.read_at(&cache_path(hash, w, h, fit), 0, &mut head) {
+        Ok(HEADER) => Ok(head.starts_with(MAGIC) && head.get(4..12) == Some(&hash.to_le_bytes()[..])),
+        Ok(_) | Err(StorageError::NotFound) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Makes and caches the pictures of `source` for every box not cached yet,
 /// decoding the source once for all of them.
 pub fn make(storage: &mut impl Storage, source: &str, boxes: &[(u16, u16, Fit)]) -> Result<(), CoverError> {
     let hash = key(storage, source)?;
     let mut missing: Vec<(u16, u16, Fit)> = Vec::with_capacity(boxes.len());
-    for &(w, h, fit) in boxes {
-        // The header, not only the file: one from an older cache format, or
-        // a hash clash, must be made again (else the library, finding it
-        // unreadable, queues the book forever).
-        let mut head = [0u8; HEADER];
-        match storage.read_at(&cache_path(hash, w, h, fit), 0, &mut head) {
-            Ok(HEADER) if head.starts_with(MAGIC) && head.get(4..12) == Some(&hash.to_le_bytes()[..]) => {}
-            Ok(_) | Err(StorageError::NotFound) => missing.push((w, h, fit)),
-            Err(e) => return Err(e.into()),
+    for &wanted in boxes {
+        if !is_cached(storage, hash, wanted)? {
+            missing.push(wanted);
         }
     }
     if missing.is_empty() {
@@ -521,7 +540,7 @@ fn read_source(storage: &mut impl Storage, source: &str) -> Result<Vec<u8>, Cove
         }
         return Ok(storage.read(source)?);
     }
-    if !source.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("epub")) {
+    if !is_epub(source) {
         return Err(CoverError::NoCover);
     }
     let (zip, info) = epub::info(storage, source).map_err(|e| match e {
@@ -558,6 +577,11 @@ fn make_room(storage: &mut impl Storage, path: &str) -> Result<(), StorageError>
 fn put(storage: &mut impl Storage, path: &str, data: &[u8]) -> Result<(), StorageError> {
     make_room(storage, path).unwrap_or(());
     storage.write(path, data)
+}
+
+/// Whether `path` names a book that can hold a cover, by its extension.
+fn is_epub(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("epub"))
 }
 
 /// Whether `path` names a picture Kinda decodes, by its extension.

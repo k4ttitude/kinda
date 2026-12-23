@@ -250,6 +250,7 @@ mod tests {
         assert_eq!(ui.pace, None, "nothing to go by in the first session");
         ui.handle(Input::Key(Key::Home));
         ui.act(Action::OpenRecent(0));
+        rendered(&mut ui);
         ui.sync_session();
         assert_eq!(ui.screen(), Screen::Reader);
         let pace = ui.pace.expect("12 pages in 12 minutes");

@@ -91,6 +91,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Home's "Continue reading" card opens the book.
     ui.handle(Event::Tap(Point::new(100, 250)));
     let t = Instant::now();
+    // The "Loading" popup, the job behind it, then the page.
+    let Ok(_) = ui.render(&mut screen);
+    ui.work();
     let Ok(_) = ui.render(&mut screen);
     println!("open and first page: {:.1} ms, screen {:?}", t.elapsed().as_secs_f64() * 1e3, ui.screen());
     let mut times = Vec::new();

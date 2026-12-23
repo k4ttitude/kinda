@@ -319,6 +319,13 @@ impl Epub {
         Ok(Self { zip, chapters, toc, anchors, sheet, fonts, scrambled, uid, uuid, english, title, author })
     }
 
+    /// The unpacked size of the faces `load_fonts` tries, by the zip's
+    /// directory. A face too big to load isn't read, so it doesn't count.
+    pub fn font_file_bytes(&self) -> u64 {
+        let sizes = self.fonts.iter().filter_map(|f| self.zip.entry(&f.path)).map(|e| u64::from(e.size));
+        sizes.filter(|&size| size <= MAX_FONT_FILE).fold(0, u64::saturating_add)
+    }
+
     /// The embedded faces the book's CSS uses, loaded, within
     /// `BOOK_FONTS_BUDGET` bytes in all: every family's regular face
     /// first, the face most text needs, then the rest in CSS order.

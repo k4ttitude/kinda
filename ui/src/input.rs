@@ -128,6 +128,26 @@ impl Gestures {
         self.holds = holds;
     }
 
+    /// `update` after a stretch when nothing was polled and the screen
+    /// changed: whatever went down, came up or is still down was aimed at
+    /// the old screen, so only holding POWER is reported, and a finger or
+    /// key still down does nothing until it's lifted.
+    pub fn drop_presses(&mut self, now: Inputs, now_ms: u64, mut emit: impl FnMut(Event)) {
+        self.update(now, now_ms, |event| {
+            if event == Event::KeyHold(Key::Power) {
+                emit(event);
+            }
+        });
+        for key in Key::ALL {
+            if key != Key::Power && now.is_pressed(key) {
+                self.held |= 1 << key as usize;
+            }
+        }
+        if let Some(touch) = &mut self.touch {
+            touch.held = true;
+        }
+    }
+
     /// Takes the inputs at `now_ms` and reports each event to `emit`.
     pub fn update(&mut self, now: Inputs, now_ms: u64, mut emit: impl FnMut(Event)) {
         if !self.started {
@@ -339,6 +359,39 @@ mod tests {
     fn power_needs_a_one_second_hold() {
         assert_eq!(run(&[(0, key(Key::Power)), (900, key(Key::Power)), (920, NONE)]), []);
         assert_eq!(run(&[(0, key(Key::Power)), (1000, key(Key::Power)), (1500, key(Key::Power)), (1520, NONE)]), [Event::KeyHold(Key::Power)]);
+    }
+
+    #[test]
+    fn dropped_presses_leave_only_power() {
+        // Down before the gap and lifted in it, down across it, and first
+        // seen after it: none of them count, nor does letting go later.
+        let next = KeySet::EMPTY.with(Key::Next);
+        for (before, at_gap) in [(touch(100, 200), NONE), (touch(100, 200), touch(100, 200)), (NONE, touch(100, 200)), (key(Key::Home), NONE), (key(Key::Home), key(Key::Home)), (NONE, key(Key::Next)), (NONE, key(Key::Prev))] {
+            let mut g = Gestures::new();
+            g.set_holds(next);
+            let mut out = Vec::new();
+            g.update(NONE, 0, |e| out.push(e));
+            g.update(before, 10, |e| out.push(e));
+            assert_eq!(out, []);
+            g.drop_presses(at_gap, 1500, |e| out.push(e));
+            g.update(at_gap, 3000, |e| out.push(e));
+            g.update(NONE, 3020, |e| out.push(e));
+            assert_eq!(out, [], "{before:?} then {at_gap:?}");
+            // The next press counts again.
+            g.update(touch(1, 2), 3100, |e| out.push(e));
+            g.update(NONE, 3120, |e| out.push(e));
+            assert_eq!(out, [Event::Tap(Point::new(1, 2))]);
+        }
+        // POWER held through the gap, or from inside it.
+        for before in [key(Key::Power), NONE] {
+            let mut g = Gestures::new();
+            let mut out = Vec::new();
+            g.update(NONE, 0, |e| out.push(e));
+            g.update(before, 10, |e| out.push(e));
+            g.drop_presses(key(Key::Power), 1500, |e| out.push(e));
+            g.update(key(Key::Power), 2600, |e| out.push(e));
+            assert_eq!(out, [Event::KeyHold(Key::Power)]);
+        }
     }
 
     #[test]

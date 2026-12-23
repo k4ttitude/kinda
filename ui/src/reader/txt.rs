@@ -21,8 +21,9 @@ use super::{
 
 /// Target size of a chapter without headings, in bytes.
 const SECTION: usize = 64 << 10;
-/// A chapter longer than this is split at a paragraph.
-const MAX_CHAPTER: usize = 128 << 10;
+/// A chapter longer than this is split at the next paragraph, so it can run
+/// over by one.
+pub(super) const MAX_CHAPTER: usize = 128 << 10;
 /// Longest line that can be a heading, in bytes.
 const MAX_HEADING: usize = 80;
 /// A numbered title ("1. Biên giới") counts as a heading only before a

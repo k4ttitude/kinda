@@ -2,6 +2,10 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## Unreleased
+
+- A "Loading" popup shows while a book, a font or a new layout loads.
+
 ## v0.5.0
 
 - Ruled Lines draws a line under each line of text.

@@ -7,6 +7,7 @@
 
 mod clock;
 mod library;
+mod loading;
 mod prerender;
 mod set_clock;
 mod stats;
@@ -22,7 +23,7 @@ use crate::{
     gfx::PAPER,
     input::{Event, KeySet, Swipe},
     reader::{
-        OpenError, Position, Reader,
+        Book, OpenError, Reader,
         engine::{self, FontEngine, Hinting, Render},
         layout::{self, Settings, Side},
         progress,
@@ -41,6 +42,7 @@ use crate::{
     strings as s,
     view::{Frame, Rows, Touched},
 };
+use loading::Job;
 // The tests below check library statuses through `super::*`.
 #[cfg(test)]
 use crate::screens::Status;
@@ -547,6 +549,8 @@ pub struct Ui<S: Storage> {
     sleep_wanted: bool,
     /// What the lock screen shows, worked out in `lock`.
     lock: Option<Lock>,
+    /// Slow work waiting behind the "Loading" popup (`nav/loading.rs`).
+    waiting: Option<loading::Waiting>,
     /// Bumped by every `mark`: anything but a page turn, the menu, go to,
     /// an overlay or a battery reading may change how the reader page
     /// looks, so a page drawn ahead under an older count is stale (see
@@ -742,6 +746,7 @@ impl<S: Storage> Ui<S> {
             input_ms: 0,
             sleep_wanted: false,
             lock: None,
+            waiting: None,
         };
         let state = progress::load_state(&mut ui.storage);
         ui.settings = restored(&state);
@@ -956,18 +961,23 @@ impl<S: Storage> Ui<S> {
         self.mark_if_bar_clock_changed();
     }
 
-    /// Whether a modal popup (indexing) is up. Part of what the user saw: a
-    /// tap queued while it was up mustn't land on what's under it once it
-    /// goes.
+    /// Whether a modal popup (loading or indexing) is up. Part of what the
+    /// user saw: a tap queued while it was up mustn't land on what's under
+    /// it once it goes.
     pub fn modal(&self) -> bool {
-        self.library_page.popup && matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_))
+        self.waiting.is_some() || self.library_page.popup && matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_))
     }
 
-    /// Runs one step of background work (the library indexing new books or
-    /// making covers); returns whether there was any. Call it only when
-    /// woken by the deadline, then draw before taking more input: a step
-    /// can reorder the list, and a tap must hit what the user saw.
+    /// Runs the job behind the "Loading" popup, once that's drawn, or one
+    /// step of background work (the library indexing new books or making
+    /// covers); returns whether there was any. Call it only when woken by
+    /// the deadline, then draw before taking more input: a step can reorder
+    /// the list, and a tap must hit what the user saw.
     pub fn work(&mut self) -> bool {
+        if self.job_due() {
+            self.run_job();
+            return true;
+        }
         let busy = self.library_work();
         if busy {
             self.library_step();
@@ -976,10 +986,11 @@ impl<S: Storage> Ui<S> {
     }
 
     /// When `tick` (and `work`) must run next for something to change by
-    /// itself. While the library has work (new books to read, covers to
-    /// make), that's now: it runs a step at a time, between inputs.
+    /// itself. While a job waits behind its popup, or the library has work
+    /// (new books to read, covers to make: a step at a time, between
+    /// inputs), that's now.
     pub fn deadline(&self) -> Option<u64> {
-        let work = self.library_work().then_some(self.clock_ms);
+        let work = (self.job_due() || self.library_work()).then_some(self.clock_ms);
         [self.overlay_until, self.sleep_at(), work, self.bar_clock_deadline()].into_iter().flatten().min()
     }
 
@@ -1002,6 +1013,8 @@ impl<S: Storage> Ui<S> {
     pub fn lock(&mut self) {
         // Asked once: if power stays on, `wants_sleep` doesn't ask again.
         self.sleep_wanted = false;
+        // The user chose to sleep over what was loading.
+        self.waiting = None;
         let lock = self.lock_view();
         self.lock = Some(lock);
         self.close_overlay();
@@ -1256,14 +1269,20 @@ impl<S: Storage> Ui<S> {
             self.stack.pop();
             self.lock = None;
             self.mark(Refresh::Screen);
+            self.wait_for_restyle();
             return;
+        }
+        // Not on a layout from the old font or size either.
+        self.wait_for_restyle();
+        if self.waiting.is_some() {
+            return self.handle_loading(event);
         }
         self.handle_event(event);
         self.sync_session();
+        self.wait_for_restyle();
     }
 
     fn handle_event(&mut self, event: Event) {
-        self.sync_style();
         if let Some(overlay) = self.overlay {
             match (overlay, event) {
                 (Overlay::LowBattery(_) | Overlay::Frontlight, Event::Tap(point)) => {
@@ -1433,16 +1452,10 @@ impl<S: Storage> Ui<S> {
             Action::NextPage => self.turn(1),
             Action::OpenBook(i) => {
                 if let Some(path) = self.library_path(i) {
-                    self.open_book(&path);
+                    self.ask_book(path);
                 }
             }
-            Action::Details(i) => {
-                self.details = self.details_of(i);
-                if self.details.is_some() {
-                    self.push(Screen::Book { book: i });
-                    self.mark(Refresh::Screen);
-                }
-            }
+            Action::Details(i) => self.ask_details(i),
             Action::SetView(view) => self.change_library(|lib| lib.set_view(view)),
             Action::SetSort(sort) => self.change_library(|lib| lib.set_sort(sort)),
             Action::SetFolder(folder) => self.change_library(|lib| lib.set_folder(folder.map(usize::from))),
@@ -1450,7 +1463,7 @@ impl<S: Storage> Ui<S> {
             Action::MarkUnread(i) => self.mark_book(i, false),
             Action::DeleteBook(i) => self.delete_book(i),
             Action::OpenRecent(i) => match self.shelf_book(i).map(|r| r.path.clone()) {
-                Some(path) => self.open_book(&path),
+                Some(path) => self.ask_book(path),
                 None => self.open(Screen::Library { page: 0 }),
             },
             // The menu opens and closes over the page with a fast update of
@@ -1500,24 +1513,11 @@ impl<S: Storage> Ui<S> {
                     self.mark_chrome();
                     return;
                 }
-                if let (Screen::GoTo { mode, value }, Some(reader)) = (self.screen(), &mut self.reader) {
-                    let has_toc = !reader.book().toc().is_empty();
-                    let result = match mode {
-                        GoMode::Chapter if has_toc => reader.go_to_toc(&mut self.storage, usize::from(value)),
-                        GoMode::Chapter => reader.go_to(&mut self.storage, Position { chapter: u32::from(value), offset: 0 }),
-                        GoMode::Percent => reader.go_to_progress(&mut self.storage, f32::from(value) / 100.0),
-                    };
-                    self.after_jump(result);
+                if let Screen::GoTo { mode, value } = self.screen() {
+                    self.move_in_book(Job::GoTo { mode, value }, |r| loading::go_to_is_slow(r, mode, value), |ui| ui.go_to(mode, value));
                 }
             }
-            Action::PickFont(i) => {
-                if let Some(family) = self.families.get(usize::from(i)).cloned() {
-                    self.pick_font(&family);
-                    if self.screen() != Screen::Notice {
-                        self.act(Action::Back);
-                    }
-                }
-            }
+            Action::PickFont(i) => self.ask_font(i),
             Action::Step(which, delta) => self.step(which, delta),
             Action::SetJustify(justify) => self.toggle_setting(Settings { justify, ..self.settings }),
             Action::SetBookFonts(book_fonts) => self.toggle_setting(Settings { book_fonts, ..self.settings }),
@@ -1526,12 +1526,7 @@ impl<S: Storage> Ui<S> {
             Action::SetAntiAlias(antialias) => self.set_render(Render { antialias, ..self.render }),
             Action::SetRuled(ruled) => self.set_ruled(ruled),
             Action::SetGoal(minutes) => self.set_goal(minutes),
-            Action::TocEntry(i) => {
-                if let Some(reader) = &mut self.reader {
-                    let result = reader.go_to_toc(&mut self.storage, usize::from(i));
-                    self.after_jump(result);
-                }
-            }
+            Action::TocEntry(i) => self.move_in_book(Job::Toc(i), |r| r.toc_is_slow(usize::from(i)), |ui| ui.go_to_toc(i)),
         }
     }
 
@@ -1544,22 +1539,6 @@ impl<S: Storage> Ui<S> {
             self.restyle = true;
             // The panel's preview is gray: a gray update.
             self.mark(Refresh::Screen);
-        }
-    }
-
-    /// Lays the open book out again after a font or size change, once a
-    /// screen that shows or uses its pages is on top.
-    fn sync_style(&mut self) {
-        let shows_book = matches!(self.screen(), Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. });
-        if !self.restyle || !shows_book {
-            return;
-        }
-        self.restyle = false;
-        // The pages change: a page in the last frame is stale, and so is one drawn ahead.
-        self.page_kept = false;
-        self.style = self.style.wrapping_add(1);
-        if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
-            reader.restyle(&mut self.storage, self.settings, engine.clone());
         }
     }
 
@@ -1735,6 +1714,13 @@ impl<S: Storage> Ui<S> {
 
     /// Opens the book at `path` where it was left, or says why it can't.
     fn open_book(&mut self, path: &str) {
+        self.open_book_from(path, |storage| Book::open(storage, path));
+    }
+
+    /// `open_book`, with the book's file from `book`, called only if the
+    /// book isn't the open one. `ask_book` has opened the file already, so
+    /// before the old book is saved: safe, as opening one writes nothing.
+    fn open_book_from(&mut self, path: &str, book: impl FnOnce(&mut S) -> Result<Book, OpenError>) {
         self.retry_stats();
         let same = self.reader.as_ref().is_some_and(|r| r.book().path == path);
         if !same {
@@ -1742,7 +1728,8 @@ impl<S: Storage> Ui<S> {
             self.close_session();
             self.flush();
             let engine = self.engine();
-            match Reader::open(&mut self.storage, path, self.settings, engine) {
+            let opened = book(&mut self.storage).and_then(|book| Reader::with_book(&mut self.storage, book, self.settings, engine));
+            match opened {
                 Ok(reader) => {
                     self.reader = Some(reader);
                     // Opened with the current font and size already.
@@ -1816,8 +1803,8 @@ impl<S: Storage> Ui<S> {
         match command {
             Command::PrevPage if in_reader => self.turn(-1),
             Command::NextPage if in_reader => self.turn(1),
-            Command::PrevChapter if in_reader => self.jump_chapter(false),
-            Command::NextChapter if in_reader => self.jump_chapter(true),
+            Command::PrevChapter if in_reader => self.ask_chapter(false),
+            Command::NextChapter if in_reader => self.ask_chapter(true),
             Command::PrevPage | Command::NextPage | Command::PrevChapter | Command::NextChapter | Command::Nothing => {}
             Command::Home => self.home(),
             Command::ReaderMenu => match self.screen() {
@@ -1843,6 +1830,10 @@ impl<S: Storage> Ui<S> {
         Key::ALL.into_iter().filter(|&key| controls.hold_keys().contains(key) && controls.hold(key).is_some_and(Command::works_anywhere)).fold(KeySet::EMPTY, KeySet::with)
     }
 
+    fn ask_chapter(&mut self, forward: bool) {
+        self.move_in_book(Job::Chapter { forward }, |r| r.jump_is_slow(forward), |ui| ui.jump_chapter(forward));
+    }
+
     /// Jumps a chapter forward or back. On the page it shows like a page
     /// turn: the same drive, and the look is unchanged, so a page drawn
     /// ahead for another place is still usable. Over the menu a jump closes
@@ -1858,27 +1849,32 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Turns the book's page forward or back.
+    fn turn_page(&mut self, forward: bool) {
+        let now = self.now();
+        let Some(reader) = &mut self.reader else { return };
+        match reader.turn(&mut self.storage, forward) {
+            Ok(true) => {
+                self.note_turn(now, forward);
+                // Same look: the page key tells pages apart.
+                self.mark_same_style(Refresh::Turn);
+            }
+            Ok(false) => {}
+            Err(_) => {
+                self.notice = String::from(s::CARD_ERROR);
+                self.notice_title = s::CANT_OPEN;
+                self.open(Screen::Notice);
+            }
+        }
+    }
+
     /// Turns the page by `delta`, staying within the screen's pages.
     fn turn(&mut self, delta: i8) {
         let screen = self.screen();
         match screen {
             Screen::Reader => {
-                let now = self.now();
-                if let Some(reader) = &mut self.reader {
-                    match reader.turn(&mut self.storage, delta > 0) {
-                        Ok(true) => {
-                            self.note_turn(now, delta > 0);
-                            // Same look: the page key tells pages apart.
-                            self.mark_same_style(Refresh::Turn);
-                        }
-                        Ok(false) => {}
-                        Err(_) => {
-                            self.notice = String::from(s::CARD_ERROR);
-                            self.notice_title = s::CANT_OPEN;
-                            self.open(Screen::Notice);
-                        }
-                    }
-                }
+                let forward = delta > 0;
+                self.move_in_book(Job::Turn { forward }, |r| r.turn_is_slow(forward), |ui| ui.turn_page(forward));
                 return;
             }
             // The indexing popup is modal: keys don't page under it either.
@@ -2002,10 +1998,23 @@ impl<S: Storage> Ui<S> {
     /// Draws the screen if anything changed since the last call, and says
     /// how the panel should show it. `None`: nothing to show. Call it with
     /// the target it drew on last: a change inside an overlay draws only the
-    /// overlay, which covers its whole area, over that frame.
+    /// overlay, which covers its whole area, over that frame, and so does
+    /// the "Loading" popup.
     pub fn render<D: DrawTarget<Color = Gray4>>(&mut self, target: &mut D) -> Result<Option<Refresh>, D::Error> {
+        if self.dirty.is_some() {
+            // The page as it is now can't be drawn: its layout is from the
+            // old font or size.
+            self.wait_for_restyle();
+        }
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
-        self.sync_style();
+        if let Some(note) = self.loading() {
+            let drawn = self.render_loading(target, note);
+            if drawn.is_err() {
+                // The job waits for its popup: draw it again next time.
+                self.dirty = Some(refresh);
+            }
+            return drawn.map(Some);
+        }
         self.clock_drawn = self.bar_clock();
         let battery = self.battery();
         let overlay_only = core::mem::take(&mut self.overlay_only) && self.overlay.is_some();
@@ -2060,6 +2069,7 @@ pub(super) mod tests {
     use embedded_graphics::prelude::Point;
 
     use super::*;
+    use crate::reader::Position;
     use crate::controls::{Area, Button, LAYOUTS, Layout, Side as AreaSide};
     use crate::{storage::MemStorage, view::NullTarget};
 
@@ -2073,9 +2083,15 @@ pub(super) mod tests {
         ui.handle(Event::Tap(Point::new(x, y)));
     }
 
+    /// Draws, runs the job behind a "Loading" popup if one is up, and draws
+    /// its result. Returns the last update.
     pub(super) fn rendered(ui: &mut Ui) -> Option<Refresh> {
         let Ok(r) = ui.render(&mut NullTarget);
-        r
+        if ui.loading().is_none() {
+            return r;
+        }
+        assert!(ui.work(), "the popup is drawn: the job runs");
+        rendered(ui)
     }
 
     #[test]
@@ -2284,6 +2300,7 @@ pub(super) mod tests {
         for (i, path) in paths.iter().enumerate() {
             let at = home_point(&ui, Action::OpenRecent(i as u8 + 1)).expect("each cover is tappable");
             ui.handle(Event::Tap(at));
+            rendered(&mut ui);
             assert_eq!((ui.screen(), ui.reader().map(|r| r.book().path.as_str())), (Screen::Reader, Some(path.as_str())));
             ui.home();
         }
@@ -2524,6 +2541,7 @@ pub(super) mod tests {
         rendered(&mut ui);
         let i = ui.families.iter().position(|f| f.name == "Inter").unwrap();
         ui.act(Action::PickFont(i as u16));
+        rendered(&mut ui);
         assert_eq!(ui.screen(), Screen::Notice);
         ui.act(Action::Back);
         ui.act(Action::Back);
@@ -2852,6 +2870,7 @@ pub(super) mod tests {
         assert!(rendered(&mut ui).is_some());
         // Rows start below the strip and header; the second row is Inter.
         tap(&mut ui, 300, 2 + 48 + 96 + 120 + 60);
+        rendered(&mut ui);
         assert_eq!(ui.screen(), Screen::Typography { page: 0 });
         assert_eq!(ui.engine().family(), "Inter");
         let state = progress::load_state(&mut ui.storage);
@@ -2865,7 +2884,7 @@ pub(super) mod tests {
         assert_eq!(ui.engine().family(), "Inter");
     }
 
-    const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
+    pub(super) const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
 
     #[test]
     fn picking_a_font_while_reading_lays_the_book_out_with_it() {
@@ -2882,6 +2901,7 @@ pub(super) mod tests {
         ui.act(Action::Back);
         let inter = ui.families.iter().position(|f| f.name == "Inter").unwrap();
         ui.act(Action::PickFont(inter as u16));
+        rendered(&mut ui);
         assert_eq!(ui.screen(), Screen::Typography { page: 0 });
         ui.act(Action::Back); // the menu over the page
         assert!(rendered(&mut ui).is_some());
@@ -2927,6 +2947,7 @@ pub(super) mod tests {
         assert_eq!(at, Some(FONT_ROWS as u16));
         let name = ui.families[FONT_ROWS].name.clone();
         ui.act(Action::PickFont(FONT_ROWS as u16));
+        rendered(&mut ui);
         assert_eq!(ui.engine().family(), name);
     }
 
@@ -3075,6 +3096,7 @@ pub(super) mod tests {
         ui.act(Action::Menu(true));
         ui.act(Action::Open(Screen::Library { page: 0 }));
         ui.act(Action::OpenBook(0));
+        rendered(&mut ui);
         assert_eq!(ui.stack, [Screen::Home, Screen::Reader]);
         ui.act(Action::Menu(true));
         ui.act(Action::CloseBook);
@@ -3089,6 +3111,7 @@ pub(super) mod tests {
         ui.act(Action::Open(Screen::Library { page: 0 }));
         ui.act(Action::Details(0));
         ui.act(Action::OpenBook(0));
+        rendered(&mut ui);
         ui.act(Action::Menu(true));
         let settings = [Screen::StatusBar { page: 0 }, Screen::StatusSlot(slot), Screen::StatusItem { slot, index: 0 }, Screen::StatusWidth { slot, index: 0 }];
         for screen in settings {
@@ -3512,7 +3535,7 @@ pub(super) mod tests {
         }
     }
 
-    const COVERED: &[u8] = include_bytes!("reader/testdata/cover2.epub");
+    pub(super) const COVERED: &[u8] = include_bytes!("reader/testdata/cover2.epub");
     const PNG_BOOK: &[u8] = include_bytes!("reader/testdata/cover3.epub");
 
     /// A picture file: the PNG cover out of the EPUB 3 test book.
@@ -4107,7 +4130,7 @@ pub(super) mod tests {
     }
 
     /// A card with two books in folders, the library open and indexed.
-    fn with_library() -> Ui {
+    pub(super) fn with_library() -> Ui {
         let mut ui = Ui::new(MemStorage::with(&[("/Novels/a.epub", COVERED), ("/Classics/b.epub", PNG_BOOK), ("/c.txt", b"text")]));
         ui.act(Action::Open(Screen::Library { page: 0 }));
         // Indexing and covers run a step per tick while the library shows.
@@ -4120,7 +4143,7 @@ pub(super) mod tests {
         ui
     }
 
-    fn library(ui: &Ui) -> &Library {
+    pub(super) fn library(ui: &Ui) -> &Library {
         ui.library.as_ref().unwrap().as_ref().unwrap()
     }
 
@@ -4222,6 +4245,7 @@ pub(super) mod tests {
         // A long press on its row: rows start under the filters, 108 px each.
         let row = ui.library_page.books.iter().position(|b| b.book == i).unwrap();
         ui.handle(Event::LongPress(Point::new(300, 2 + 48 + 96 + 96 + i32::try_from(row).unwrap() * 108 + 54)));
+        rendered(&mut ui);
         assert_eq!(ui.screen(), Screen::Book { book: i });
         assert!(ui.details.as_ref().unwrap().cover.is_some());
         ui.act(Action::MarkFinished(i));
@@ -4229,6 +4253,7 @@ pub(super) mod tests {
         assert!(progress::load(&mut ui.storage, "/Novels/a.epub").unwrap().finished);
         // Reading it again keeps it finished, and the lock screen skips it.
         ui.act(Action::OpenBook(i));
+        rendered(&mut ui);
         ui.act(Action::Back);
         assert!(progress::load(&mut ui.storage, "/Novels/a.epub").unwrap().finished);
         assert!(!matches!(ui.lock_view(), Lock::Book { .. }));

@@ -46,6 +46,21 @@ const STABLE_PAGE: u64 = 1024;
 /// book is open, so this leaves the heap room for everything else.
 const MAX_TXT: u64 = 4 << 20;
 
+/// From this size on, entering a chapter gets the "Loading" popup, which
+/// itself costs 0.36 s. On the device (2026-12-23) ordinary chapters took
+/// 0.08 to 0.44 s and one very large one 26 s; nothing between was timed.
+/// The largest chapter of seven ordinary books is 108 KB. A long TXT chapter
+/// is split just past `txt::MAX_CHAPTER`, so the limit leaves room for a
+/// paragraph over that: else every part of it would get the popup.
+const BIG_CHAPTER_BYTES: u64 = txt::MAX_CHAPTER as u64 + (32 << 10);
+/// From this size on, a text file opens behind the popup: all of it is read
+/// and split into chapters. Not measured on the device.
+const BIG_TEXT_BYTES: u64 = 512 << 10;
+/// From this many bytes of embedded fonts on, a book opens behind the popup
+/// while Book fonts is on. On the device about 3 MB of plain font files took
+/// 0.41 s. A book's fonts must be unpacked too, which wasn't timed.
+const BIG_FONTS_BYTES: u64 = 1 << 20;
+
 /// A place in a book: a chapter and a byte offset in its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
@@ -144,6 +159,49 @@ impl Book {
             Format::Txt(_) => None,
             Format::Epub(e) => e.anchor(i),
         }
+    }
+
+    /// Opens the book at `path` if it can be shown quickly: `Ok(None)` if
+    /// it's a big text file (not read then), it may open in a big chapter, or
+    /// it has big fonts to load while `book_fonts` is on.
+    /// The book is opened again after that, behind the popup: at most the
+    /// 0.1 s a whole open of an ordinary book takes.
+    ///
+    /// # Errors
+    ///
+    /// Why the book didn't open.
+    pub fn open_if_quick(storage: &mut impl Storage, path: &str, book_fonts: bool) -> Result<Option<Self>, OpenError> {
+        let is_epub = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("epub"));
+        if !is_epub && storage.size(path)? >= BIG_TEXT_BYTES {
+            return Ok(None);
+        }
+        let book = Self::open(storage, path)?;
+        if book_fonts && book.font_file_bytes() >= BIG_FONTS_BYTES {
+            return Ok(None);
+        }
+        let is_big = |chapter| book.chapter_bytes(chapter) >= BIG_CHAPTER_BYTES;
+        let slow = match progress::load(storage, path) {
+            // `Reader::go_to` clamps a saved place the same way.
+            Some(saved) => is_big((saved.chapter as usize).min(book.chapter_count().saturating_sub(1))),
+            // It opens at its first text, which may be past a cover page.
+            None => (0..book.chapter_count()).any(is_big),
+        };
+        Ok((!slow).then_some(book))
+    }
+
+    /// The size of the embedded fonts `fonts` loads, from the EPUB's
+    /// directory: nothing is read.
+    fn font_file_bytes(&self) -> u64 {
+        match &self.format {
+            Format::Txt(_) => 0,
+            Format::Epub(e) => e.font_file_bytes(),
+        }
+    }
+
+    /// The size of chapter `index` in bytes, as `weights` counts it.
+    fn chapter_bytes(&self, index: usize) -> u64 {
+        let at = |i: usize| self.weights.get(i).copied();
+        index.checked_add(1).and_then(at).zip(at(index)).map_or(0, |(end, start)| end.saturating_sub(start))
     }
 
     pub fn chapter(&self, storage: &mut impl Storage, index: usize) -> Result<Doc, OpenError> {
@@ -257,6 +315,15 @@ pub struct Reader {
     toc_offsets: Vec<Option<u32>>,
 }
 
+/// Where a chapter jump goes.
+#[derive(Clone, Copy, Debug)]
+enum Jump {
+    /// The start of a chapter, in a book without contents.
+    Chapter(usize),
+    /// A contents entry.
+    Toc(usize),
+}
+
 /// `Reader::save` writes at most every this many page turns unless forced:
 /// each save is a few sector writes on the card. A hard power cut loses at
 /// most this many pages.
@@ -266,7 +333,16 @@ impl Reader {
     /// Opens `path` where it was left, and records it as the latest book.
     pub fn open(storage: &mut impl Storage, path: &str, settings: Settings, engine: Rc<FontEngine>) -> Result<Self, OpenError> {
         let book = Book::open(storage, path)?;
-        let saved = progress::load(storage, path);
+        Self::with_book(storage, book, settings, engine)
+    }
+
+    /// `open` for a book whose file is open already.
+    ///
+    /// # Errors
+    ///
+    /// Why its chapter couldn't be read.
+    pub fn with_book(storage: &mut impl Storage, book: Book, settings: Settings, engine: Rc<FontEngine>) -> Result<Self, OpenError> {
+        let saved = progress::load(storage, &book.path);
         let at = saved.as_ref().map_or(Position::default(), |s| Position { chapter: s.chapter, offset: s.offset });
         let chapters = book.chapter_count();
         let toc_offsets = vec![None; book.toc().len()];
@@ -296,7 +372,7 @@ impl Reader {
         reader.unsaved = false;
         reader.turns = 0;
         #[expect(clippy::let_underscore_must_use, reason = "Not fatal: the book still reads without a recent list.")]
-        let _ = progress::opened(storage, path);
+        let _ = progress::opened(storage, &reader.book.path);
         Ok(reader)
     }
 
@@ -429,6 +505,51 @@ impl Reader {
         }
     }
 
+    /// Whether showing chapter `chapter` lays out a big one: worth a popup.
+    #[must_use]
+    pub fn chapter_is_slow(&self, chapter: usize) -> bool {
+        // `go_to` clamps the same way.
+        let chapter = chapter.min(self.book.chapter_count().saturating_sub(1));
+        chapter != self.chapter && self.book.chapter_bytes(chapter) >= BIG_CHAPTER_BYTES
+    }
+
+    /// `chapter_is_slow` for the chapter contents entry `i` is in.
+    #[must_use]
+    pub fn toc_is_slow(&self, i: usize) -> bool {
+        self.book.toc().get(i).is_some_and(|e| self.chapter_is_slow(e.chapter as usize))
+    }
+
+    /// Whether `turn` enters a big chapter: the next one that isn't known to
+    /// be empty. One that turns out empty (a picture, not visited yet) may
+    /// hide a big one after it; that turn then shows no popup. Looking
+    /// further would show it for chapters the turn never reaches.
+    #[must_use]
+    pub fn turn_is_slow(&self, forward: bool) -> bool {
+        let shows = |c: &usize| !self.empty.get(*c).copied().unwrap_or(false);
+        let next = if forward {
+            if self.next_in_chapter().is_some() {
+                return false;
+            }
+            (self.chapter.saturating_add(1)..self.book.chapter_count()).find(shows)
+        } else {
+            if self.page > 0 {
+                return false;
+            }
+            (0..self.chapter).rev().find(shows)
+        };
+        next.is_some_and(|c| self.chapter_is_slow(c))
+    }
+
+    /// Whether `jump_chapter` enters a big chapter.
+    #[must_use]
+    pub fn jump_is_slow(&self, forward: bool) -> bool {
+        match self.jump_target(forward) {
+            Some(Jump::Chapter(c)) => self.chapter_is_slow(c),
+            Some(Jump::Toc(i)) => self.toc_is_slow(i),
+            None => false,
+        }
+    }
+
     /// Where the current page starts.
     pub fn position(&self) -> Position {
         Position { chapter: self.chapter as u32, offset: self.layout.page_start(self.page) }
@@ -544,28 +665,34 @@ impl Reader {
     /// first or last chapter.
     pub fn jump_chapter(&mut self, storage: &mut impl Storage, forward: bool) -> Result<bool, OpenError> {
         let before = (self.chapter, self.page);
+        match self.jump_target(forward) {
+            // `go_to` clamps to the last chapter, so a saturated index is safe.
+            Some(Jump::Chapter(c)) => self.go_to(storage, Position { chapter: u32::try_from(c).unwrap_or(u32::MAX), offset: 0 })?,
+            Some(Jump::Toc(i)) => self.go_to_toc(storage, i)?,
+            None => return Ok(false),
+        }
+        Ok((self.chapter, self.page) != before)
+    }
+
+    /// Where `jump_chapter` goes, `None` past the first or last chapter.
+    fn jump_target(&self, forward: bool) -> Option<Jump> {
         let toc_len = self.book.toc().len();
         if toc_len == 0 {
-            let target = match (forward, self.page) {
+            return match (forward, self.page) {
                 (true, _) => Some(self.chapter.saturating_add(1)).filter(|&c| c < self.book.chapter_count()),
                 (false, 0) => self.chapter.checked_sub(1),
                 (false, _) => Some(self.chapter),
-            };
-            let Some(chapter) = target else { return Ok(false) };
-            // `go_to` clamps to the last chapter, so a saturated index is safe.
-            self.go_to(storage, Position { chapter: u32::try_from(chapter).unwrap_or(u32::MAX), offset: 0 })?;
-        } else {
-            let target = match (forward, self.toc_index()) {
-                // Before the first entry (a cover page): the first entry.
-                (true, None) => Some(0),
-                (true, Some(i)) => Some(i.saturating_add(1)).filter(|&n| n < toc_len),
-                (false, None) => None,
-                (false, Some(i)) => (0..=i).rev().find(|&j| self.starts_before_page(j)),
-            };
-            let Some(i) = target else { return Ok(false) };
-            self.go_to_toc(storage, i)?;
+            }
+            .map(Jump::Chapter);
         }
-        Ok((self.chapter, self.page) != before)
+        match (forward, self.toc_index()) {
+            // Before the first entry (a cover page): the first entry.
+            (true, None) => Some(0),
+            (true, Some(i)) => Some(i.saturating_add(1)).filter(|&n| n < toc_len),
+            (false, None) => None,
+            (false, Some(i)) => (0..=i).rev().find(|&j| self.starts_before_page(j)),
+        }
+        .map(Jump::Toc)
     }
 
     /// Whether contents entry `i` starts before the page shown: in an
@@ -860,6 +987,64 @@ mod tests {
         let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
         let r = Reader::open(&mut s, "/b.txt", on, e).unwrap();
         assert_eq!(r.font_bytes(), 0);
+    }
+
+    /// `epub` with its file `name` said to unpack to `size` bytes, in the
+    /// zip's directory: what `open_if_quick` goes by.
+    fn said_to_hold(epub: &[u8], name: &str, size: u64) -> Vec<u8> {
+        let mut epub = epub.to_vec();
+        // In a directory entry the name is 46 bytes in, the size 24.
+        let at = epub.windows(name.len()).rposition(|w| w == name.as_bytes()).unwrap() - 46 + 24;
+        epub[at..at + 4].copy_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+        epub
+    }
+
+    /// Whether `file`, saved at `place` if any, opens without the popup.
+    fn quick(path: &str, file: &[u8], place: Option<u32>, book_fonts: bool) -> bool {
+        let mut s = MemStorage::with(&[(path, file)]);
+        if let Some(chapter) = place {
+            progress::save(&mut s, path, Position { chapter, offset: 0 }, 0.5, false, None).unwrap();
+        }
+        Book::open_if_quick(&mut s, path, book_fonts).unwrap().is_some()
+    }
+
+    #[test]
+    fn a_book_with_big_fonts_is_quick_only_without_them() {
+        let epub = include_bytes!("testdata/fonts.epub");
+        let with = |size| said_to_hold(epub, "OEBPS/fonts/sans.ttf", size);
+        assert!(quick("/f.epub", epub, None, true));
+        assert!(!quick("/f.epub", &with(BIG_FONTS_BYTES), None, true));
+        assert!(quick("/f.epub", &with(BIG_FONTS_BYTES), None, false));
+        // Too big to load, so it's never read.
+        assert!(quick("/f.epub", &with(epub::MAX_FONT_FILE + 1), None, true));
+    }
+
+    #[test]
+    fn a_book_is_quick_by_the_size_of_the_chapter_it_opens_in() {
+        let big = include_bytes!("testdata/big.epub");
+        let with = |size| said_to_hold(big, "c2.xhtml", size);
+        // The largest ordinary chapter seen, and one a bit over the limit.
+        assert!(quick("/b.epub", &with(108 << 10), Some(1), false));
+        assert!(!quick("/b.epub", &with(200 << 10), Some(1), false));
+        assert!(quick("/b.epub", &with(200 << 10), Some(0), false));
+        // A place past the end (the file was replaced) opens the last one.
+        let last = said_to_hold(&with(1 << 10), "c3.xhtml", 200 << 10);
+        assert!(!quick("/b.epub", &last, Some(9), false));
+        assert!(quick("/b.epub", &last, Some(0), false));
+    }
+
+    #[test]
+    fn a_text_is_quick_by_its_size_whatever_its_chapters() {
+        let paragraph = "The rain fell in torrents all night. ".repeat(10);
+        let text = |bytes: usize| format!("Chapter 1\n\n{}", format!("{paragraph}\n\n").repeat(bytes / paragraph.len()));
+        // One long chapter is split just past `txt::MAX_CHAPTER`.
+        let long = text(390 << 10);
+        let mut s = MemStorage::with(&[("/t.txt", long.as_bytes())]);
+        let book = Book::open(&mut s, "/t.txt").unwrap();
+        let largest = (0..book.chapter_count()).map(|c| book.chapter_bytes(c)).max().unwrap();
+        assert!(largest > txt::MAX_CHAPTER as u64 && largest < BIG_CHAPTER_BYTES, "{largest}");
+        assert!(quick("/t.txt", long.as_bytes(), None, false));
+        assert!(!quick("/t.txt", text(600 << 10).as_bytes(), None, false));
     }
 
     #[test]

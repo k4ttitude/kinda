@@ -21,6 +21,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 pub use controls::PAGES as CONTROLS_PAGES;
+pub use library::loading;
 pub use power::Lock;
 pub use stats::{STATS_ROWS, StatsBook};
 pub use statusbar::{PAGES as STATUS_BAR_PAGES, add_pages as status_add_pages};

@@ -162,7 +162,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.lock();
             asleep = true;
         }
-        // Background work when due, drawn before the next input (as on the device).
+        // Background work when due, drawn before the next input (as on the
+        // device). A job waits until its popup was drawn, a lap later.
         if ui.deadline().is_some_and(|d| d <= now_ms) {
             ui.work();
         }
@@ -448,22 +449,16 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         if let Some(event) = event {
             ui.handle(event);
         }
-        // The step's first update, if its final draw has none of its own.
-        let mut step_update = None;
-        if name == "library-indexing" {
+        let (refresh, modeled) = if name == "library-indexing" {
             // The first step only puts the popup up: shoot it, finish later.
             let Ok(refresh) = ui.render(&mut fb);
-            step_update = show(&mut model, &fb, &ui, refresh);
+            let first = show(&mut model, &fb, &ui, refresh);
             ui.work();
+            let Ok(refresh) = ui.render(&mut fb);
+            (refresh, show(&mut model, &fb, &ui, refresh).or(first))
         } else {
-            while ui.deadline().is_some_and(|d| d <= ms) {
-                ui.tick(ms);
-                ui.work();
-                ms += 20;
-            }
-        }
-        let Ok(refresh) = ui.render(&mut fb);
-        let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
+            settle(&mut ui, &mut fb, &mut model, &mut ms)
+        };
         ui.persist();
         let path = dir.join(format!("{i:02}-{name}.pgm"));
         std::fs::write(&path, fb.pgm())?;
@@ -511,8 +506,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         let mut step_update = None;
         for &event in events {
             ui.handle(event);
-            let Ok(refresh) = ui.render(&mut fb);
-            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
+            step_update = settle(&mut ui, &mut fb, &mut model, &mut ms).1.or(step_update);
         }
         let lock = name.starts_with("lock");
         if lock {
@@ -528,30 +522,21 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
     let n = n + 12;
     let filters_y = 2 + 48 + 96 + 48;
-    let library_steps: [(&str, &[Event], bool); 6] = [
-        ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)], true),
-        ("library-grid", &[tap(640, 2 + 48 + 48)], true),
-        ("library-sort", &[tap(640, 2 + 48 + 48), tap(300, filters_y)], true),
-        ("library-folders", &[tap(600, 1100), tap(80, filters_y)], true),
-        ("book-details", &[tap(600, 1100), Event::LongPress(Point::new(300, filters_y + 48 + 54))], true),
-        ("book-delete", &[tap(342, 1150)], true),
+    let library_steps: [(&str, &[Event]); 6] = [
+        ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)]),
+        ("library-grid", &[tap(640, 2 + 48 + 48)]),
+        ("library-sort", &[tap(640, 2 + 48 + 48), tap(300, filters_y)]),
+        ("library-folders", &[tap(600, 1100), tap(80, filters_y)]),
+        ("book-details", &[tap(600, 1100), Event::LongPress(Point::new(300, filters_y + 48 + 54))]),
+        ("book-delete", &[tap(342, 1150)]),
     ];
-    for (i, (name, events, settle)) in library_steps.into_iter().enumerate() {
-        // The step's last update, if its final draw has none of its own.
-        let mut step_update = None;
+    for (i, (name, events)) in library_steps.into_iter().enumerate() {
+        let (mut refresh, mut modeled) = (None, None);
         for &event in events {
             ui.handle(event);
-            let Ok(refresh) = ui.render(&mut fb);
-            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
+            let (r, m) = settle(&mut ui, &mut fb, &mut model, &mut ms);
+            (refresh, modeled) = (r.or(refresh), m.or(modeled));
         }
-        // What runs between inputs on the device: indexing and covers.
-        while settle && ui.deadline().is_some_and(|d| d <= ms) {
-            ui.tick(ms);
-            ui.work();
-            ms += 20;
-        }
-        let Ok(refresh) = ui.render(&mut fb);
-        let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
@@ -560,7 +545,76 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = status_bar_shots(dir, n)?;
     let n = ruled_shots(dir, n)?;
     let n = stats_shots(dir, n)?;
-    clock_shots(dir, n)
+    let n = clock_shots(dir, n)?;
+    loading_shots(dir, n)
+}
+
+/// Draws `ui`, and runs what's due between inputs on the device (jobs behind
+/// the "Loading" popup, indexing, covers), drawing after each step, until
+/// nothing is left. Returns the last update.
+fn settle(ui: &mut Ui<DirStorage>, fb: &mut Framebuffer, model: &mut Panel, ms: &mut u64) -> (Option<Refresh>, Option<panel::Modeled>) {
+    let (mut last, mut modeled) = (None, None);
+    loop {
+        let Ok(refresh) = ui.render(fb);
+        last = refresh.or(last);
+        modeled = show(model, fb, ui, refresh).or(modeled);
+        if ui.deadline().is_none_or(|d| d > *ms) {
+            return (last, modeled);
+        }
+        ui.tick(*ms);
+        ui.work();
+        *ms += 20;
+    }
+}
+
+/// The "Loading" popup over each place it comes up, on a card of its own:
+/// each step's last input asks for slow work, and the shot is taken before
+/// that runs.
+fn loading_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    let home = Event::Key(Key::Home);
+    // The menu's Typography tool, then the font list (its first row).
+    let fonts = [tap(342, 600), tap(206, 1160), tap(300, 2 + 48 + 96 + 236 + 64 + 48)];
+    let steps: [(&str, &[Event]); 7] = [
+        ("loading-library", &OPEN_FIRST_BOOK),
+        // The first book is read by then; home's row holds the other.
+        ("loading-home", &[home, tap(100, 960)]),
+        ("loading-details", &[home, tap(300, 820), Event::LongPress(Point::new(300, 2 + 48 + 96 + 96 + 2 * 108 + 54))]),
+        // The big book, second of the recent ones by then: from its short
+        // first chapter into its big one.
+        ("loading-reader", &[home, tap(300, 820), tap(300, 2 + 48 + 96 + 96 + 108 + 54), Event::Key(Key::Next)]),
+        ("loading-font", &[fonts[0], fonts[1], fonts[2], tap(300, 2 + 48 + 96 + 120 + 60)]),
+        ("loading-typography", &[tap(40, 90)]),
+        ("loading-done", &[]),
+    ];
+    let card = std::env::temp_dir().join("kinda-sim-loading-sd");
+    if card.exists() {
+        std::fs::remove_dir_all(&card)?;
+    }
+    std::fs::create_dir_all(card.join(".kinda/fonts"))?;
+    std::fs::write(card.join("big.epub"), include_bytes!("../../ui/src/reader/testdata/big.epub"))?;
+    std::fs::write(card.join("cover.epub"), include_bytes!("../../ui/src/reader/testdata/cover2.epub"))?;
+    std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
+    std::fs::write(card.join(".kinda/fonts/Inter.ttf"), include_bytes!("../../ui/fonts/Inter-Regular.ttf"))?;
+    let mut ui = Ui::new(DirStorage::new(card));
+    ui.set_battery(Some(Battery { percent: 82, charging: false }));
+    let (mut fb, mut model, mut ms) = (Framebuffer::new(SCREEN_SIZE), Panel::new(), 0);
+    for (i, (name, events)) in steps.into_iter().enumerate() {
+        for &event in events {
+            settle(&mut ui, &mut fb, &mut model, &mut ms);
+            ui.handle(event);
+        }
+        let (refresh, modeled) = if events.is_empty() {
+            settle(&mut ui, &mut fb, &mut model, &mut ms)
+        } else {
+            let Ok(refresh) = ui.render(&mut fb);
+            (refresh, show(&mut model, &fb, &ui, refresh))
+        };
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {:?} {refresh:?}{}", path.display(), ui.screen(), ui.loading(), panel::suffix(modeled.as_ref()));
+    }
+    Ok(())
 }
 
 /// Book fonts and hyphenation on a card of its own holding only the test
@@ -690,7 +744,7 @@ fn stats_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
 
 /// Date and time from a clock that was never set: the empty strip, the
 /// start date, a few steps, then the time in the strip and in the reader.
-fn clock_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
+fn clock_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
     // Under the strip, the header and the date: five rows, then Set.
     let row = |x: i32, row: i32| tap(x, 2 + 48 + 96 + 103 + row * 96 + 48);
@@ -701,8 +755,7 @@ fn clock_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
         ("clock-stepped", &[row(602, 2), row(310, 2), row(506, 3), row(506, 3), row(214, 4), row(310, 4)]),
         ("clock-set", &[set]),
         ("clock-reader", &[Event::Key(Key::Home), OPEN_FIRST_BOOK[0], OPEN_FIRST_BOOK[1]]),
-    ])?;
-    Ok(())
+    ])
 }
 
 /// From home on a fresh card, the library, then its first book.
@@ -744,14 +797,7 @@ fn seeded_shots(dir: &Path, n: usize, card_name: &str, files: &[(&str, &str)], n
             if ui.take_clock_request().is_some() {
                 ui.clock_written(true);
             }
-            let Ok(refresh) = ui.render(&mut fb);
-            step_update = show(&mut model, &fb, &ui, refresh).or(step_update);
-            // The library indexes between inputs, as on the device.
-            while ui.deadline().is_some_and(|d| d <= ms) {
-                ui.tick(ms);
-                ui.work();
-                ms += 20;
-            }
+            step_update = settle(&mut ui, &mut fb, &mut model, &mut ms).1.or(step_update);
         }
         let Ok(refresh) = ui.render(&mut fb);
         let modeled = show(&mut model, &fb, &ui, refresh).or(step_update);
