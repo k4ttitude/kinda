@@ -57,7 +57,7 @@ h3:focus { outline: 0; }
 .device { position: relative; container-type: inline-size; width: min(380px, 80vw, 45vh); min-width: 280px; margin-inline: auto; }
 .face { position: relative; background: #d9d9dc; border: 2.2cqw solid #fff; border-radius: 9cqw; padding: 5cqw 4.4cqw 0; box-shadow: 0 0 0 1px #b4b4b6, inset 0 0 0 1px #cfcfd1, 0 2px 0 1px #a8a8aa, 0 30px 44px -16px rgb(0 0 0 / .45); }
 .side { position: absolute; right: -6px; width: 7px; border-radius: 0 4px 4px 0; background: linear-gradient(to right, #d9601c, #fb8f4e); }
-.one { top: 15%; height: 9.5%; } .two { top: 30.5%; height: 19%; } .three { top: 55.5%; height: 6%; }
+.side-1 { top: 15%; height: 9.5%; } .side-2 { top: 30.5%; height: 19%; } .side-3 { top: 55.5%; height: 6%; }
 .screen { position: relative; background: #fff; box-shadow: 0 0 0 1px var(--g11); overflow: hidden; }
 .screen img { width: 100%; }
 #over { position: absolute; inset: 0; }
