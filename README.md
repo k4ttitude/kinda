@@ -39,6 +39,7 @@ A page turn takes about 0.4 s, measured on the device. Kinda draws the next page
 - Focus reading
 - A file browser on the device
 - Wi-Fi: font downloads, book upload from a browser, and network time
+- Reading progress sync with KOReader-compatible servers, including self-hosted ones
 
 ## Install
 
