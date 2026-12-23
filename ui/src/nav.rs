@@ -338,8 +338,10 @@ pub const TOAST_MS: u64 = 3000;
 
 /// How long after a step the next one comes while - or + is held. A step
 /// takes about 0.4 s on the device: 334 ms of panel update (a tap's, measured
-/// 2026-12-09) and the draw. The rest is time to see the value and let go. A
-/// step whose update takes longer delays the next one (`Ui::repeat_at`).
+/// 2026-12-09) and the draw. The rest is time to see the value and let go.
+/// Weight and darkness update the whole screen, which takes longer, and now
+/// and then with the full GC16 (about 0.65 s): the next step then follows as
+/// soon as the panel shows the last one (`Ui::repeat_at`).
 const REPEAT_MS: u64 = 500;
 
 /// A - or + that's held down, and when it steps again.
@@ -961,7 +963,7 @@ impl<S: Storage> Ui<S> {
     /// the panel shows every step before the next one, so none queue up and
     /// lifting the finger stops at the value shown, or one after it.
     fn repeat_at(&self) -> Option<u64> {
-        self.repeating.filter(|_| self.dirty.is_none() && !self.sleep_wanted).map(|r| r.due_ms)
+        self.repeating.filter(|_| self.dirty.is_none()).map(|r| r.due_ms)
     }
 
     /// Steps again if it's time to; returns whether it was.
@@ -979,8 +981,6 @@ impl<S: Storage> Ui<S> {
     /// nothing, at the end of the range.
     fn step_held(&mut self, which: Stepped, delta: i8) {
         if self.step(which, delta) {
-            // A finger on the screen puts off sleep.
-            self.input_ms = self.clock_ms;
             self.repeating = Some(Repeat { which, delta, due_ms: self.clock_ms.saturating_add(REPEAT_MS) });
         }
     }
@@ -1069,9 +1069,10 @@ impl<S: Storage> Ui<S> {
 
     /// Runs the job behind the "Loading" popup, once that's drawn, or the
     /// next step of a held - or +, or one step of background work (the
-    /// library indexing new books or making covers); returns whether there was any. Call it only when woken by
-    /// the deadline, then draw before taking more input: a step can reorder
-    /// the list, and a tap must hit what the user saw.
+    /// library indexing new books or making covers); returns whether there
+    /// was any. Call it only when woken by the deadline, then draw before
+    /// taking more input: a step can reorder the list, and a tap must hit
+    /// what the user saw.
     pub fn work(&mut self) -> bool {
         if self.job_due() {
             self.run_job();

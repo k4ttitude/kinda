@@ -822,6 +822,9 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
         }
         let emit = |event| {
             log::info!("{event:?}");
+            // Losing a `LongPressEnd` here would let a held - or + step on to
+            // the end of its range, or to the next input. It takes 16 events
+            // queued during one panel update, so it isn't handled further.
             if events.try_send(event).is_err() {
                 log::warn!("event queue full, dropped {event:?}");
             }
@@ -1021,9 +1024,9 @@ async fn ui_loop<S: Storage>(
 /// whether a popup was up.
 type Shown = (kinda_ui::nav::Screen, Option<kinda_ui::nav::Overlay>, bool);
 
-/// Runs a due step of the library's work or of a held - or +, or the job behind the "Loading"
-/// popup. It runs here only, woken by the deadline, and the loop draws
-/// before taking more input (see `Ui::work`).
+/// Runs a due step of the library's work or of a held - or +, or the job
+/// behind the "Loading" popup. It runs here only, woken by the deadline, and
+/// the loop draws before taking more input (see `Ui::work`).
 fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
     let started = Instant::now();
     let loading = ui.loading();

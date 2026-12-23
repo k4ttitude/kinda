@@ -11,9 +11,7 @@ use super::{open, strip};
 use crate::{
     SCREEN_SIZE,
     fonts::{self, Family},
-    gfx::{
-        text::Buf,
-    },
+    gfx::text::Buf,
     nav::{Action, FONT_ROWS, Screen, Stepped, Stub},
     reader::{
         doc::{Block, DocBuilder},
