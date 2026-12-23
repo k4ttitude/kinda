@@ -91,14 +91,14 @@
 
   <div class="wrap">
     <dl class="feats">
-      <div><dt>Books</dt><dd>EPUB 2, EPUB 3 and TXT. Progress is saved for each book.</dd></div>
-      <div><dt>Fonts</dt><dd>Any TTF or OTF font copied to <code>/.kinda/fonts/</code> on the SD card. EPUBs can also use the fonts they come with.</dd></div>
+      <div><dt>Books</dt><dd>EPUB 2, EPUB 3 and TXT.</dd></div>
+      <div><dt>Fonts</dt><dd>Any TTF or OTF font in <code>/.kinda/fonts/</code>, or the EPUB's own.</dd></div>
       <div><dt>Layout</dt><dd>Size from 24 to 64 px, line spacing, alignment, paragraph spacing, first-line indent and each of the four margins.</dd></div>
-      <div><dt>Hyphenation</dt><dd>English books break long words at line ends. One setting turns it off.</dd></div>
+      <div><dt>Hyphenation</dt><dd>English books break long words at line ends.</dd></div>
       <div><dt>Ruled Lines</dt><dd>Solid, dashed or dotted, in three thicknesses and three shades.</dd></div>
-      <div><dt>Status bars</dt><dd>One at the top and one at the bottom. The left, center and right of each can show the clock, chapter, page, progress, battery or time left.</dd></div>
+      <div><dt>Status bars</dt><dd>Top and bottom. Put the clock, titles, progress and more on the left, center or right.</dd></div>
       <div><dt>Getting around</dt><dd>A table of contents, and a jump to any chapter or percent.</dd></div>
-      <div><dt>Controls</dt><dd>Touch areas and buttons can be set, each with its own action for a press and a hold.</dd></div>
+      <div><dt>Controls</dt><dd>Choose what taps, holds and buttons do.</dd></div>
       <div><dt>Reading stats</dt><dd>Time and pages for each day and each book, a streak and a daily goal.</dd></div>
     </dl>
   </div>
@@ -242,7 +242,7 @@
       <h3>A copy of the current firmware</h3>
       <p>The maker's GitHub page has no firmware to download, so a copy made beforehand is the way back. It takes <a href="https://github.com/esp-rs/espflash/releases">espflash</a>.</p>
       <dl>
-        <div><dt>Before installing Kinda, save the copy</dt><dd>It takes about a minute. The file is 16 MB and holds everything in the device's own memory, saved Wi-Fi passwords included, so it should stay private.
+        <div><dt>Before installing Kinda, save the copy</dt><dd>Takes about a minute. Keep the file private: it can hold Wi-Fi passwords.
           <code class="block" tabindex="0">espflash read-flash --chip esp32s31 0x0 0x1000000 before-kinda.bin</code></dd></div>
         <div><dt>To go back, write it</dt><dd>
           <code class="block" tabindex="0">espflash write-bin --chip esp32s31 0x0 before-kinda.bin</code></dd></div>
