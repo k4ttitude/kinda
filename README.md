@@ -20,6 +20,8 @@ Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 - **Text rendering.** Kinda anti-aliases text through the panel's gray waveforms, with adjustable darkness, weight and hinting.
 - **Layout options.** Settings cover the font, size (24 to 64 px), line spacing, left or justified alignment, paragraph spacing, first-line indent, and each of the four margins.
 - **Custom fonts.** Any TTF or OTF font copied to `/.kinda/fonts/` on the SD card is available for reading. Text shaping handles Vietnamese and other accented scripts.
+- **Ruled Lines.** Kinda can draw a solid, dashed or dotted line under each line of text, like notebook paper.
+- **Reading stats.** Kinda counts time and pages per day and per book, with a streak and a daily goal.
 - **Library.** The library lists every book on the SD card as a list or a cover grid, with book details.
 - **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
 - **Input.** Kinda responds to tap, long-press and swipe, and to every hardware key: page keys, volume keys, HOME and power.
@@ -35,8 +37,6 @@ A page turn takes about 0.9 s on the device today. Laying out and drawing the pa
 - Display, controls and About settings
 - Hyphenation, the fonts embedded in EPUB files, and focus reading
 - A configurable status bar
-- Ruled Lines, which draws faint guide lines under the text
-- Reading statistics: time read, pages and streaks
 - Wi-Fi: font downloads, book upload from a browser, and network time
 
 ## Install

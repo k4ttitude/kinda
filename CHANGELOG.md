@@ -2,6 +2,13 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.5.0
+
+- Ruled Lines draws a line under each line of text.
+- Reading stats shows time and pages read, a streak, a daily goal and every book read.
+- Home's heatmap shows real reading.
+- The status bar shows the time left in the chapter and the book.
+
 ## v0.4.0
 
 - Page turns draw darker black text.
