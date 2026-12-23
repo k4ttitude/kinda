@@ -264,8 +264,17 @@
 </main>
 
 <footer>
-  <p><a href="https://github.com/k4ttitude/kinda">Source code</a> <a href="https://github.com/k4ttitude/kinda/issues">Report a problem</a> <a href="https://github.com/k4ttitude/kinda/blob/main/CHANGELOG.md">Changelog</a></p>
+  <p><a href="https://github.com/k4ttitude/kinda">Source</a> <a href="https://github.com/k4ttitude/kinda/issues">Report a problem</a> <a href="https://github.com/k4ttitude/kinda/blob/main/CHANGELOG.md">Changelog</a> <span class="dot" aria-hidden="true">·</span> <button type="button" popovertarget="coffee"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14c.83.642 2.077 1.017 3.5 1c1.423.017 2.67-.358 3.5-1c.83-.642 2.077-1.017 3.5-1c1.423-.017 2.67.358 3.5 1M8 3a2.4 2.4 0 0 0-1 2a2.4 2.4 0 0 0 1 2M12 3a2.4 2.4 0 0 0-1 2a2.4 2.4 0 0 0 1 2M3 10h14v5a6 6 0 0 1-6 6h-2a6 6 0 0 1-6-6v-5M16.746 16.726a3 3 0 1 0 .252-5.555"/></svg>Buy me a coffee</button></p>
   <p>MIT license. Kinda is an independent project and isn't made by Metalio.</p>
 </footer>
+
+<!-- A popover needs no script: Esc, the close button or a click outside closes it -->
+<div class="coffee" id="coffee" popover role="dialog" aria-labelledby="coffee-h">
+  <h2 id="coffee-h">Buy me a coffee</h2>
+  <a class="btn" href="https://ko-fi.com/k4ttitude">Ko-fi</a>
+  <p class="or">OR</p>
+  <img src="img/vietqr.webp" width="528" height="640" loading="lazy" alt="VietQR code for a bank transfer">
+  <button type="button" class="txt" popovertarget="coffee" popovertargetaction="hide">Close</button>
+</div>
 </body>
 </html>

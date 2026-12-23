@@ -157,7 +157,20 @@ progress::-moz-progress-bar { background: #000; }
 
 footer { padding: 32px var(--side); font-size: 15px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; }
 footer a { margin-right: 20px; display: inline-block; padding-block: 8px; }
+footer .dot { margin-right: 20px; }
+footer button { font: inherit; color: inherit; background: none; border: 0; padding: 8px 0; text-decoration: underline 1px; text-underline-offset: .2em; cursor: pointer; }
+/* An underline skips images, so the icon draws its own piece of it, level with the text's */
+footer button svg { width: 24px; height: 21px; padding: 0 6px 3px 0; vertical-align: -5px; background: linear-gradient(currentColor, currentColor) 0 calc(100% - 1px) / 100% 1px no-repeat; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+footer button:hover { text-decoration-thickness: 2px; }
+footer button:hover svg { background-size: 100% 2px; background-position: 0 100%; }
 footer p { padding-block: 8px; } footer p:first-child { padding: 0; }
+
+.coffee { width: min(320px, 100vw - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; margin: auto; border: 0; border-radius: 20px; corner-shape: squircle; padding: 28px; background: #fff; color: #000; text-align: center; }
+.coffee::backdrop { background: rgb(0 0 0 / .5); }
+.coffee h2 { font-size: 24px; margin-bottom: 20px; }
+.coffee .btn { width: 100%; justify-content: center; }
+.or { display: flex; align-items: center; justify-content: center; gap: 12px; margin-block: 16px; }
+.or::before, .or::after { content: ""; width: 32px; height: 1px; background: var(--g13); }
 
 @media (max-width: 860px) {
   .hero, .two, .pick, .ways, .before { grid-template-columns: minmax(0, 1fr); }
@@ -171,4 +184,4 @@ footer p { padding-block: 8px; } footer p:first-child { padding: 0; }
   .feats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rest ul { grid-template-columns: repeat(2, minmax(0, 190px)); }
 }
-@media (max-width: 560px) { .feats, .help dl { grid-template-columns: minmax(0, 1fr); } #browser { min-height: 0; } }
+@media (max-width: 560px) { footer .dot { display: none; } .feats, .help dl { grid-template-columns: minmax(0, 1fr); } #browser { min-height: 0; } }
