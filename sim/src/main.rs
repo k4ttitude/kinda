@@ -145,6 +145,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // The host clock as the RTC: the status bar's minute turns on time.
         ui.set_time(rtc.now());
         gestures.set_holds(ui.hold_keys());
+        gestures.set_updating(false);
         gestures.update(inputs, now_ms, |event| {
             println!("{event:?}");
             ui.set_time(rtc.now());
@@ -192,6 +193,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             if panel_time && let Some(m) = &modeled {
                 std::thread::sleep(Duration::from_micros(m.min_us));
                 behind_update = Some((ui.screen(), ui.overlay(), ui.modal()));
+                // A POWER press down since before the update is dropped.
+                gestures.set_updating(true);
             }
             upload = true;
         }
@@ -289,6 +292,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // in one batch (a touchpad tap) still make a tap.
             if inputs != before {
                 gestures.set_holds(ui.hold_keys());
+                gestures.set_updating(during_update.is_some());
                 gestures.update(inputs, started.elapsed().as_millis() as u64, |event| {
                     println!("{event:?}");
                     // As the firmware's UI loop: once the screen has changed,
@@ -487,7 +491,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     // 12 px) sit above the rows. The buttons' page starts under its title.
     let controls_rows = 146 + 64 + 324;
     let button_rows = 146 + 64;
-    let lock_steps: [(&str, &[Event]); 12] = [
+    let lock_steps: [(&str, &[Event]); 13] = [
         ("display", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 60)]),
         ("refresh-every", &[tap(300, 146 + 48)]),
         ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 2 * 96 + 48)]),
@@ -496,7 +500,8 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("controls-two-areas", &[tap(300, 146 + 96 + 48)]),
         ("controls-buttons", &[Event::Key(Key::Next)]),
         ("controls-prev-hold", &[tap(300, button_rows + 96 + 48)]),
-        ("controls-home-hold", &[tap(40, 90), Event::Key(Key::Next), tap(300, button_rows + 2 * 96 + 48)]),
+        ("controls-buttons-2", &[tap(40, 90), Event::Key(Key::Next)]),
+        ("controls-home-hold", &[tap(300, button_rows + 2 * 96 + 48)]),
         ("power", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 3 * 120 + 60)]),
         ("lock-book", &[]),
         ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
@@ -520,7 +525,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
-    let n = n + 12;
+    let n = n + 13;
     let filters_y = 2 + 48 + 96 + 48;
     let library_steps: [(&str, &[Event]); 6] = [
         ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)]),

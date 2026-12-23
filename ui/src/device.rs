@@ -278,6 +278,18 @@ mod tests {
         assert_eq!(storage.read(PATH).unwrap(), json);
     }
 
+    /// A file from before POWER's press could be set: it does nothing, and
+    /// the other controls are kept.
+    #[test]
+    fn controls_without_a_power_press_load_it_as_nothing() {
+        let set = Controls::default().with(Slot::PowerPress, Command::Sleep).with(Slot::HomeHold, Command::Home);
+        let mut json = serde_json::to_value(Device { controls: set, ..Device::default() }).unwrap();
+        let load = |json: &serde_json::Value| Device::load(&mut MemStorage::with(&[(PATH, serde_json::to_vec(json).unwrap().as_slice())])).unwrap().controls;
+        assert_eq!(load(&json), set);
+        assert!(json["controls"].as_object_mut().unwrap().remove("power_press").is_some());
+        assert_eq!(load(&json), set.with(Slot::PowerPress, Command::Nothing));
+    }
+
     #[test]
     fn bad_controls_keep_their_good_fields() {
         let load = |json: &str| Device::load(&mut MemStorage::with(&[(PATH, json.as_bytes())])).unwrap();

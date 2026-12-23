@@ -582,10 +582,10 @@ struct DeviceChanges {
     turn_table: bool,
     layout: bool,
     /// Bit `i` for `Slot::ALL[i]`.
-    slots: u16,
+    slots: u32,
 }
 
-const _: () = assert!(Slot::ALL.len() <= u16::BITS as usize, "one bit of `DeviceChanges::slots` per slot");
+const _: () = assert!(Slot::ALL.len() <= u32::BITS as usize, "one bit of `DeviceChanges::slots` per slot");
 
 impl DeviceChanges {
     const NONE: Self = Self {
@@ -1267,6 +1267,11 @@ impl<S: Storage> Ui<S> {
 
     /// Acts on one input event.
     pub fn handle(&mut self, event: Event) {
+        // A press of POWER set to nothing isn't an input at all: a brush
+        // against the key closes nothing and doesn't put off sleep.
+        if event == Event::Key(Key::Power) && self.device.controls.power_press == Command::Nothing {
+            return;
+        }
         self.input_ms = self.clock_ms;
         if self.screen() == Screen::Lock {
             // Still awake after the lock screen (the power switch didn't
@@ -1289,6 +1294,13 @@ impl<S: Storage> Ui<S> {
 
     fn handle_event(&mut self, event: Event) {
         if let Some(overlay) = self.overlay {
+            // What Controls sets a hold or a press of POWER to: some
+            // commands act on the overlay itself.
+            let command = match event {
+                Event::KeyHold(key) => self.device.controls.hold(key),
+                Event::Key(Key::Power) => self.device.controls.press(Key::Power),
+                Event::Key(_) | Event::Tap(_) | Event::LongPress(_) | Event::Swipe(_) | Event::PullDown | Event::PullUp => None,
+            };
             match (overlay, event) {
                 (Overlay::LowBattery(_) | Overlay::Frontlight, Event::Tap(point)) => {
                     let mut frame = Frame::hit_test(point);
@@ -1296,6 +1308,13 @@ impl<S: Storage> Ui<S> {
                     if let Some(action) = frame.hit() {
                         self.act(action);
                     }
+                    return;
+                }
+                // A hold or a POWER press set to sleep does what holding
+                // POWER does, over the dialog and the pull-down.
+                (Overlay::LowBattery(_) | Overlay::Frontlight, _) if command == Some(Command::Sleep) => {
+                    self.close_overlay();
+                    self.sleep_wanted = true;
                     return;
                 }
                 // Any key closes the dialog, as its OK does.
@@ -1306,26 +1325,14 @@ impl<S: Storage> Ui<S> {
                     self.sleep_wanted = true;
                     return;
                 }
-                // A hold set to sleep does what holding POWER does.
-                (Overlay::LowBattery(_), Event::KeyHold(key)) if self.device.controls.hold(key) == Some(Command::Sleep) => {
-                    self.close_overlay();
-                    self.sleep_wanted = true;
-                    return;
-                }
                 (Overlay::LowBattery(_), _) => return,
                 // The volume keys step the brightness; a swipe up closes.
                 (Overlay::Frontlight, Event::Key(Key::VolumeUp)) => return self.act(Action::LightStep { warmth: false, delta: light::STEP as i8 }),
                 (Overlay::Frontlight, Event::Key(Key::VolumeDown)) => return self.act(Action::LightStep { warmth: false, delta: -(light::STEP as i8) }),
                 (Overlay::Frontlight, Event::Swipe(Swipe::Up) | Event::PullUp) => return self.close_overlay(),
-                // A hold set to sleep still sleeps over the pull-down.
-                (Overlay::Frontlight, Event::KeyHold(key)) if self.device.controls.hold(key) == Some(Command::Sleep) => {
-                    self.close_overlay();
-                    self.sleep_wanted = true;
-                    return;
-                }
-                // A hold that opens the pull-down leaves it open; any other
-                // hold closes it below and runs.
-                (Overlay::Frontlight, Event::KeyHold(key)) if self.device.controls.hold(key) == Some(Command::Frontlight) => return,
+                // One that opens the pull-down leaves it open; any other
+                // closes it below and runs.
+                (Overlay::Frontlight, _) if command == Some(Command::Frontlight) => return,
                 (Overlay::Frontlight, Event::PullDown | Event::Swipe(_) | Event::LongPress(_)) => return,
                 // A toast, or the pull-down on any other key: it goes, and
                 // the input does what it does.
@@ -1365,9 +1372,11 @@ impl<S: Storage> Ui<S> {
                     self.act(action);
                 }
             }
-            // Holding POWER sleeps; a short press never arrives (see
-            // `input::hold_ms`). The other holds do what Controls says.
+            // A press of POWER works anywhere `run` allows too. Unless it's
+            // set, it never gets here (see `handle`).
+            Event::Key(Key::Power) => self.run(self.device.controls.power_press),
             Event::PullDown => self.show(Overlay::Frontlight, None),
+            // Holding POWER sleeps. The other holds do what Controls says.
             Event::KeyHold(Key::Power) => self.sleep_wanted = true,
             Event::KeyHold(key) => {
                 if let Some(command) = self.device.controls.hold(key) {
@@ -1389,7 +1398,7 @@ impl<S: Storage> Ui<S> {
                     self.act(Action::Details(i));
                 }
             }
-            Event::Key(Key::Power) | Event::LongPress(_) => {}
+            Event::LongPress(_) => {}
         }
     }
 
@@ -1824,16 +1833,21 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// The buttons whose hold does something on this screen, for
+    /// The keys with both a press and a hold on this screen, for
     /// `Gestures::set_holds`: those act on release. A navigation or menu
     /// hold does nothing outside the reader, so there the button keeps
-    /// acting the moment it goes down. The firmware and the sim pass the set
-    /// on whenever it changes.
+    /// acting the moment it goes down. POWER always has its hold, so it's
+    /// in the set when its press does something. The firmware and the sim
+    /// pass the set on whenever it changes.
     pub fn hold_keys(&self) -> KeySet {
         let controls = &self.device.controls;
-        if self.in_reader() {
-            return controls.hold_keys();
-        }
+        let buttons = if self.in_reader() { controls.hold_keys() } else { self.hold_keys_anywhere() };
+        if controls.power_press == Command::Nothing { buttons } else { buttons.with(Key::Power) }
+    }
+
+    /// The buttons whose hold works off the reader too.
+    fn hold_keys_anywhere(&self) -> KeySet {
+        let controls = &self.device.controls;
         Key::ALL.into_iter().filter(|&key| controls.hold_keys().contains(key) && controls.hold(key).is_some_and(Command::works_anywhere)).fold(KeySet::EMPTY, KeySet::with)
     }
 
@@ -4099,6 +4113,94 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_power_press_set_to_nothing_has_no_effect_at_all() {
+        let press = Event::Key(Key::Power);
+        let mut ui = new();
+        assert!(!ui.hold_keys().contains(Key::Power), "`Gestures` doesn't report it");
+        rendered(&mut ui);
+        for overlay in [Overlay::Charging(50), Overlay::Frontlight, Overlay::LowBattery(5)] {
+            ui.show(overlay, None);
+            rendered(&mut ui);
+            ui.handle(press);
+            assert_eq!((ui.overlay(), rendered(&mut ui)), (Some(overlay), None));
+            ui.close_overlay();
+        }
+        // The sleep timer still counts from the start.
+        ui.tick(5 * 60_000);
+        ui.handle(press);
+        assert_eq!(ui.deadline(), Some(10 * 60_000));
+        ui.lock();
+        ui.handle(press);
+        assert_eq!(ui.screen(), Screen::Lock);
+    }
+
+    #[test]
+    fn a_power_press_runs_its_command_on_every_screen() {
+        let press = Event::Key(Key::Power);
+        let mut ui = reading();
+        set_controls(&mut ui, controls(&[(Slot::PowerPress, Command::NextPage)]));
+        let start = at(&ui);
+        ui.handle(press);
+        assert_eq!(at(&ui), (start.0, start.1 + 1));
+        // Go to, whose keys step the value otherwise.
+        ui.act(Action::Open(Screen::GoTo { mode: GoMode::Chapter, value: 0 }));
+        let go_to = ui.screen();
+        assert!(matches!(go_to, Screen::GoTo { .. }));
+        ui.handle(press);
+        assert_eq!(ui.screen(), go_to, "no page to turn, and no step");
+        set_controls(&mut ui, controls(&[(Slot::PowerPress, Command::Sleep)]));
+        ui.handle(press);
+        assert!(ui.wants_sleep());
+        let mut ui = new();
+        ui.act(Action::Open(Screen::Settings));
+        set_controls(&mut ui, controls(&[(Slot::PowerPress, Command::Home)]));
+        assert!(ui.hold_keys().contains(Key::Power), "off the reader too");
+        ui.handle(press);
+        assert_eq!(ui.screen(), Screen::Home);
+        set_controls(&mut ui, controls(&[(Slot::PowerPress, Command::Frontlight)]));
+        ui.handle(press);
+        assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
+        // Holding POWER sleeps whatever the press does.
+        ui.handle(Event::KeyHold(Key::Power));
+        assert!(ui.wants_sleep());
+    }
+
+    #[test]
+    fn a_power_press_over_the_dialog_and_the_pull_down() {
+        // The command, the overlay, then the overlay left, whether it
+        // sleeps, and the screen after.
+        let low = Overlay::LowBattery(5);
+        let light = Overlay::Frontlight;
+        let cases = [
+            (Command::Sleep, low, None, true, Screen::Settings),
+            (Command::Sleep, light, None, true, Screen::Settings),
+            // The dialog closes as on any key, and nothing else happens.
+            (Command::Home, low, None, false, Screen::Settings),
+            (Command::Frontlight, low, None, false, Screen::Settings),
+            // The pull-down does what a hold set to the same command does.
+            (Command::Home, light, None, false, Screen::Home),
+            (Command::Frontlight, light, Some(light), false, Screen::Settings),
+            (Command::NextPage, light, None, false, Screen::Settings),
+        ];
+        for (command, over, left, sleeps, screen) in cases {
+            let mut ui = new();
+            ui.act(Action::Open(Screen::Settings));
+            set_controls(&mut ui, controls(&[(Slot::PowerPress, command), (Slot::HomeHold, command)]));
+            ui.show(over, None);
+            ui.handle(Event::Key(Key::Power));
+            assert_eq!((ui.overlay(), ui.wants_sleep(), ui.screen()), (left, sleeps, screen), "{command:?} over {over:?}");
+            if over == light {
+                let mut held = new();
+                held.act(Action::Open(Screen::Settings));
+                set_controls(&mut held, ui.device.controls);
+                held.show(over, None);
+                held.handle(Event::KeyHold(Key::Home));
+                assert_eq!((held.overlay(), held.wants_sleep(), held.screen()), (left, sleeps, screen), "held: {command:?}");
+            }
+        }
+    }
+
+    #[test]
     fn only_holds_that_work_here_make_a_button_wait_for_release() {
         let mut ui = reading();
         set_controls(&mut ui, controls(&[(Slot::ButtonHold(Button::Next), Command::NextChapter), (Slot::ButtonHold(Button::Prev), Command::ReaderMenu), (Slot::ButtonHold(Button::Boot), Command::Sleep)]));
@@ -4140,7 +4242,7 @@ pub(super) mod tests {
             assert!(find_tap(&ui, open(Setting::Bind(Slot::ButtonHold(button)))).is_some(), "{button:?}");
         }
         ui.handle(Event::Key(Key::Next));
-        for setting in [Setting::Bind(Slot::Press(Button::Boot)), Setting::Bind(Slot::ButtonHold(Button::Boot)), Setting::Bind(Slot::HomeHold)] {
+        for setting in [Setting::Bind(Slot::Press(Button::Boot)), Setting::Bind(Slot::ButtonHold(Button::Boot)), Setting::Bind(Slot::HomeHold), Setting::Bind(Slot::PowerPress)] {
             assert!(find_tap(&ui, open(setting)).is_some(), "{setting:?}");
         }
         // A button picker offers every command; a pick saves and goes back.

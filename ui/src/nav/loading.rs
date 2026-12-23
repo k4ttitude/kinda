@@ -85,9 +85,9 @@ impl<S: Storage> Ui<S> {
         !self.sleep_wanted && self.waiting.as_ref().is_some_and(|w| w.drawn)
     }
 
-    /// An input while a job waits: only holding POWER counts. A button set
-    /// to sleep on a hold doesn't: the plan drops every hold but POWER's,
-    /// and the job is over in a second or two.
+    /// An input while a job waits: only holding POWER counts. A button's
+    /// hold or a press of POWER set to sleep doesn't: the plan drops all but
+    /// POWER's hold, and the job is over in a second or two.
     pub(super) fn handle_loading(&mut self, event: Event) {
         if event == Event::KeyHold(Key::Power) {
             self.sleep_wanted = true;
@@ -286,6 +286,7 @@ mod tests {
 
     use super::{super::tests::*, *};
     use crate::{
+        controls::Command,
         input::Swipe,
         nav::{Overlay, Stepped, Ui as AnyUi},
         power::Battery,
@@ -697,6 +698,25 @@ mod tests {
             ui.act(Action::Details(i));
             assert_eq!((ui.screen(), ui.loading()), (Screen::Book { book: i }, None));
         }
+    }
+
+    #[test]
+    fn a_power_press_set_to_sleep_does_nothing_over_the_popup() {
+        let mut ui = with_library();
+        let mut frame = frame_of(&mut ui);
+        ui.device.controls.power_press = Command::Sleep;
+        let i = index_of(&ui, "/Novels/a.epub");
+        ui.act(Action::OpenBook(i));
+        let note = ui.loading();
+        assert!(note.is_some());
+        // Before the popup is drawn, and after.
+        for _ in 0..2 {
+            ui.handle(Event::Key(Key::Power));
+            assert_eq!((ui.loading(), ui.wants_sleep()), (note, false));
+            drawn(&mut ui, &mut frame);
+        }
+        assert!(ui.work(), "the job still runs");
+        assert_eq!(ui.screen(), Screen::Reader);
     }
 
     #[test]

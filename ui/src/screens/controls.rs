@@ -29,7 +29,12 @@ const BUTTON_ROWS: [&[Setting]; 2] = [
         Setting::Bind(Slot::Press(Button::VolumeDown)),
         Setting::Bind(Slot::ButtonHold(Button::VolumeDown)),
     ],
-    &[Setting::Bind(Slot::Press(Button::Boot)), Setting::Bind(Slot::ButtonHold(Button::Boot)), Setting::Bind(Slot::HomeHold)],
+    &[
+        Setting::Bind(Slot::Press(Button::Boot)),
+        Setting::Bind(Slot::ButtonHold(Button::Boot)),
+        Setting::Bind(Slot::HomeHold),
+        Setting::Bind(Slot::PowerPress),
+    ],
 ];
 
 /// The touch area rows for `layout`: the middle area only in three.
@@ -74,6 +79,7 @@ const fn setting_label(setting: Setting) -> &'static str {
             Slot::ButtonHold(Button::VolumeDown) => s::VOLUME_DOWN_HOLD,
             Slot::ButtonHold(Button::Boot) => s::BOOT_HOLD,
             Slot::HomeHold => s::HOME_HOLD,
+            Slot::PowerPress => s::POWER_PRESS,
         },
     }
 }
@@ -203,7 +209,7 @@ mod tests {
                 Setting::Layout => None,
             })
             .collect();
-        assert_eq!(slots.len(), 16);
+        assert_eq!(slots.len(), Slot::ALL.len());
         for (i, slot) in slots.iter().enumerate() {
             assert!(!slots[i + 1..].contains(slot), "{slot:?} twice");
         }

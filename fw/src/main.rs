@@ -338,7 +338,7 @@ type Events = Channel<NoopRawMutex, Event, 16>;
 type PowerOff = Signal<NoopRawMutex, ()>;
 /// The latest battery reading, `None` if the gauge didn't answer.
 type BatterySignal = Signal<NoopRawMutex, Option<gauge::Reading>>;
-/// The buttons with a hold set in Controls (`Ui::hold_keys`): the latest set
+/// The keys with a press and a hold set in Controls (`Ui::hold_keys`): the latest set
 /// wins, as a `Signal` keeps only the last value.
 type HoldKeys = Signal<NoopRawMutex, KeySet>;
 
@@ -352,12 +352,13 @@ struct Links {
     battery: BatterySignal,
     /// UI loop to the frontlight task.
     light: light::Wanted,
-    /// UI loop to input loop: which buttons act on release.
+    /// UI loop to input loop: which keys act on release.
     holds: HoldKeys,
     /// UI loop to input loop: a panel update is running.
     updating: Updating,
-    /// UI loop to input loop: a job behind the "Loading" popup just ran,
-    /// with no polls in it. What's pressed was aimed at the popup.
+    /// UI loop to input loop: a job behind the "Loading" popup or a power
+    /// cut that failed just ran, with no polls in it. What's pressed was
+    /// aimed at the popup or the lock screen.
     drop_presses: Signal<NoopRawMutex, ()>,
 }
 
@@ -815,6 +816,7 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
             }
         };
         let now_ms = Instant::now().as_millis();
+        gestures.set_updating(updating.running());
         if links.drop_presses.try_take().is_some() {
             gestures.drop_presses(inputs, now_ms, emit);
         } else {
@@ -1125,10 +1127,12 @@ async fn power_off<S: Storage>(
     drop(b);
     // On USB the switch may not cut. The card is unmounted and the state
     // saved, so keep the lock screen until an input, then restart rather
-    // than run on with no storage. Inputs queued during the lock screen's
-    // update don't count. Off USB, a cut that failed is tried again every
+    // than run on with no storage. Inputs from before the cut was tried or
+    // during it don't count, nor does letting go of a key later: a second
+    // press of POWER, set to sleep, would restart into Home. Off USB, a cut that failed is tried again every
     // `RETRY_OFF`, so the cell isn't drained behind a screen that looks off.
     log::error!("power switch did not cut power: restarting at the next input");
+    links.drop_presses.signal(());
     while links.events.try_receive().is_ok() {}
     loop {
         match select(links.events.receive(), Timer::after(RETRY_OFF)).await {

@@ -8,7 +8,8 @@ use crate::{Inputs, Key, SCREEN_SIZE};
 
 /// Hold time for a long press, on a key or the screen.
 pub const HOLD_MS: u64 = 600;
-/// POWER sleeps only when held this long, so a brush against it does nothing.
+/// POWER sleeps only when held this long, so a brush against it does nothing
+/// unless Controls gives its press a command.
 pub const POWER_HOLD_MS: u64 = 1000;
 /// A touch that moves less than this is still a tap.
 const TAP_SLOP: i32 = 24;
@@ -78,8 +79,8 @@ const fn has_hold(key: Key, extra: KeySet) -> bool {
     matches!(key, Key::Home | Key::Power) || extra.contains(key)
 }
 
-/// How long a key must be held for its hold. POWER has no press at all: a
-/// short press is ignored, and the hold fires while the key is still down.
+/// How long a key must be held for its hold, which fires while the key is
+/// still down.
 const fn hold_ms(key: Key) -> u64 {
     match key {
         Key::Power => POWER_HOLD_MS,
@@ -109,12 +110,18 @@ pub struct Gestures {
     /// The first sample came: before it, keys already down (POWER held to
     /// wake the device) are ignored until released.
     started: bool,
-    /// Keys besides HOME and POWER that have a hold (`Ui::hold_keys`).
+    /// Keys with both a press and a hold (`Ui::hold_keys`). HOME always has
+    /// both. POWER always has its hold, so here it means its press is set.
     holds: KeySet,
     /// The keys that went down while they had a hold: a key keeps the way
     /// it started until released, so a change of `holds` mid-press can't
     /// fire its press twice or lose it.
     down_with_hold: KeySet,
+    /// The POWER press that's down now counts as a press when released: its
+    /// press was set when it went down, and no panel update ran since.
+    power_press: bool,
+    /// A panel update is running (`set_updating`).
+    updating: bool,
 }
 
 impl Gestures {
@@ -122,10 +129,21 @@ impl Gestures {
         Self::default()
     }
 
-    /// Sets which keys besides HOME and POWER have a hold, from
-    /// `Ui::hold_keys`. A key already down keeps the way it started.
+    /// Sets which keys have both a press and a hold, from `Ui::hold_keys`:
+    /// HOME always does, and POWER's press is ignored unless it's in here. A
+    /// key already down keeps the way it started.
     pub fn set_holds(&mut self, holds: KeySet) {
         self.holds = holds;
+    }
+
+    /// Says whether a panel update is running, before each `update`. A POWER
+    /// press that's down at any time during one was aimed at the old screen,
+    /// so it's dropped. Holding POWER still counts.
+    pub fn set_updating(&mut self, updating: bool) {
+        self.updating = updating;
+        if updating {
+            self.power_press = false;
+        }
     }
 
     /// `update` after a stretch when nothing was polled and the screen
@@ -143,6 +161,8 @@ impl Gestures {
                 self.held |= 1 << key as usize;
             }
         }
+        // Not through `held`: that would drop the hold too.
+        self.power_press = false;
         if let Some(touch) = &mut self.touch {
             touch.held = true;
         }
@@ -171,6 +191,9 @@ impl Gestures {
                     self.held &= !bit;
                     let with_hold = has_hold(key, self.holds);
                     self.down_with_hold = if with_hold { self.down_with_hold.with(key) } else { self.down_with_hold.without(key) };
+                    if key == Key::Power {
+                        self.power_press = self.holds.contains(key) && !self.updating;
+                    }
                     if !with_hold {
                         emit(Event::Key(key));
                     }
@@ -179,7 +202,7 @@ impl Gestures {
                     self.held |= bit;
                     emit(Event::KeyHold(key));
                 }
-                (true, false) if self.down_with_hold.contains(key) && self.held & bit == 0 && key != Key::Power => emit(Event::Key(key)),
+                (true, false) if self.down_with_hold.contains(key) && self.held & bit == 0 && (key != Key::Power || self.power_press) => emit(Event::Key(key)),
                 _ => {}
             }
         }
@@ -359,6 +382,125 @@ mod tests {
     fn power_needs_a_one_second_hold() {
         assert_eq!(run(&[(0, key(Key::Power)), (900, key(Key::Power)), (920, NONE)]), []);
         assert_eq!(run(&[(0, key(Key::Power)), (1000, key(Key::Power)), (1500, key(Key::Power)), (1520, NONE)]), [Event::KeyHold(Key::Power)]);
+    }
+
+    /// What `Ui::hold_keys` holds once Controls gives POWER's press a command.
+    const POWER_SET: KeySet = KeySet::EMPTY.with(Key::Power);
+
+    /// A `Gestures` with POWER's press set, past its first sample.
+    fn with_power_press() -> Gestures {
+        let mut g = Gestures::new();
+        g.set_holds(POWER_SET);
+        g.update(NONE, 0, |e| panic!("{e:?} from no input"));
+        g
+    }
+
+    /// The events of one sample.
+    fn step(g: &mut Gestures, at_ms: u64, inputs: Inputs) -> Vec<Event> {
+        let mut out = Vec::new();
+        g.update(inputs, at_ms, |e| out.push(e));
+        out
+    }
+
+    #[test]
+    fn a_set_power_press_fires_on_release_unless_the_hold_did() {
+        let mut g = with_power_press();
+        assert_eq!(step(&mut g, 10, key(Key::Power)), [], "not on the way down");
+        assert_eq!(step(&mut g, 900, key(Key::Power)), []);
+        assert_eq!(step(&mut g, 920, NONE), [Event::Key(Key::Power)]);
+        // The hold still fires on time, and its release isn't a press.
+        assert_eq!(step(&mut g, 2000, key(Key::Power)), []);
+        assert_eq!(step(&mut g, 3000, key(Key::Power)), [Event::KeyHold(Key::Power)]);
+        assert_eq!(step(&mut g, 3500, key(Key::Power)), []);
+        assert_eq!(step(&mut g, 3520, NONE), []);
+    }
+
+    #[test]
+    fn the_hold_that_woke_the_device_is_no_power_press() {
+        // Short or long after the first sample.
+        for released_ms in [100, 1500] {
+            let mut g = Gestures::new();
+            g.set_holds(POWER_SET);
+            assert_eq!(step(&mut g, 0, key(Key::Power)), []);
+            assert_eq!(step(&mut g, released_ms - 20, key(Key::Power)), []);
+            assert_eq!(step(&mut g, released_ms, NONE), []);
+            // The next one counts.
+            assert_eq!(step(&mut g, 2000, key(Key::Power)), []);
+            assert_eq!(step(&mut g, 2100, NONE), [Event::Key(Key::Power)]);
+        }
+    }
+
+    #[test]
+    fn a_power_press_during_a_panel_update_is_dropped() {
+        // Whether POWER is down at each sample, and whether an update runs:
+        // down before the update, all inside it, across it, and from inside.
+        let cases: [&[(bool, bool)]; 4] = [
+            &[(true, false), (false, true)],
+            &[(true, true), (false, true)],
+            &[(true, false), (true, true), (true, false), (false, false)],
+            &[(true, true), (true, false), (false, false)],
+        ];
+        for samples in cases {
+            let mut g = with_power_press();
+            let mut at_ms = 0;
+            for &(down, updating) in samples {
+                at_ms += 20;
+                g.set_updating(updating);
+                assert_eq!(step(&mut g, at_ms, if down { key(Key::Power) } else { NONE }), [], "{samples:?}");
+            }
+            // The next one counts.
+            g.set_updating(false);
+            assert_eq!(step(&mut g, 1000, key(Key::Power)), []);
+            assert_eq!(step(&mut g, 1100, NONE), [Event::Key(Key::Power)]);
+        }
+        // The hold gets through, from before the update or from inside it.
+        for starts_updating in [false, true] {
+            let mut g = with_power_press();
+            g.set_updating(starts_updating);
+            assert_eq!(step(&mut g, 10, key(Key::Power)), []);
+            g.set_updating(true);
+            assert_eq!(step(&mut g, 500, key(Key::Power)), []);
+            g.set_updating(false);
+            assert_eq!(step(&mut g, 1010, key(Key::Power)), [Event::KeyHold(Key::Power)]);
+            assert_eq!(step(&mut g, 1100, NONE), []);
+        }
+    }
+
+    #[test]
+    fn dropped_presses_drop_a_set_power_press_too() {
+        // Released in the gap, held across it, and first seen after it.
+        for (before, at_gap) in [(key(Key::Power), NONE), (key(Key::Power), key(Key::Power)), (NONE, key(Key::Power))] {
+            let mut g = with_power_press();
+            assert_eq!(step(&mut g, 10, before), []);
+            g.drop_presses(at_gap, 500, |e| panic!("{e:?}: {before:?} then {at_gap:?}"));
+            assert_eq!(step(&mut g, 520, NONE), [], "{before:?} then {at_gap:?}");
+        }
+        // The hold gets through.
+        let mut g = with_power_press();
+        assert_eq!(step(&mut g, 10, key(Key::Power)), []);
+        g.drop_presses(key(Key::Power), 500, |e| panic!("{e:?}"));
+        assert_eq!(step(&mut g, 1010, key(Key::Power)), [Event::KeyHold(Key::Power)]);
+    }
+
+    #[test]
+    fn power_press_set_or_cleared_while_down_applies_from_the_next_press() {
+        // Set while down: that press stays nothing.
+        let mut g = Gestures::new();
+        assert_eq!(step(&mut g, 0, NONE), []);
+        assert_eq!(step(&mut g, 10, key(Key::Power)), []);
+        g.set_holds(POWER_SET);
+        assert_eq!(step(&mut g, 100, NONE), []);
+        assert_eq!(step(&mut g, 200, key(Key::Power)), []);
+        // Cleared while down: one press, which `Ui::handle` then ignores.
+        g.set_holds(KeySet::EMPTY);
+        assert_eq!(step(&mut g, 300, NONE), [Event::Key(Key::Power)]);
+        assert_eq!(step(&mut g, 400, key(Key::Power)), []);
+        assert_eq!(step(&mut g, 500, NONE), []);
+        // Set while down, then held: the hold, once.
+        assert_eq!(step(&mut g, 600, key(Key::Power)), []);
+        g.set_holds(POWER_SET);
+        assert_eq!(step(&mut g, 1600, key(Key::Power)), [Event::KeyHold(Key::Power)]);
+        assert_eq!(step(&mut g, 1700, NONE), []);
     }
 
     #[test]

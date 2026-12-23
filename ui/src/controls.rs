@@ -1,6 +1,7 @@
 //! Controls settings (`13-settings-controls.html`): the reader's touch
-//! areas, what each button does when pressed and when held, and what holding
-//! HOME does. Touch areas bind navigation only; buttons bind any command.
+//! areas, what each button does when pressed and when held, what holding HOME
+//! does and what a short press of POWER does. Touch areas bind navigation
+//! only; the keys bind any command.
 //!
 //! Navigation works in the reader only: lists and go to keep their fixed
 //! keys (design: "Lists have no focus cursor: PREV, NEXT and the volume keys
@@ -95,8 +96,8 @@ pub enum Side {
     Right,
 }
 
-/// The buttons whose press and hold the user sets. HOME's press goes home
-/// and POWER's are fixed.
+/// The buttons whose press and hold the user sets. HOME's press and POWER's
+/// hold are fixed, so `Slot` has their other halves on their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Prev,
@@ -141,11 +142,12 @@ pub enum Slot {
     Press(Button),
     ButtonHold(Button),
     HomeHold,
+    PowerPress,
 }
 
 impl Slot {
     /// Every slot: with the layout, all a `Controls` holds.
-    pub const ALL: [Slot; 16] = [
+    pub const ALL: [Slot; 17] = [
         Slot::Tap(Side::Left),
         Slot::Tap(Side::Right),
         Slot::Hold(Area::Left),
@@ -162,6 +164,7 @@ impl Slot {
         Slot::ButtonHold(Button::VolumeDown),
         Slot::ButtonHold(Button::Boot),
         Slot::HomeHold,
+        Slot::PowerPress,
     ];
 
     /// The commands this slot offers: touch areas navigation only.
@@ -169,7 +172,7 @@ impl Slot {
     pub const fn choices(self) -> &'static [Command] {
         match self {
             Slot::Tap(_) | Slot::Hold(_) => &Command::NAVIGATION,
-            Slot::Press(_) | Slot::ButtonHold(_) | Slot::HomeHold => &Command::ALL,
+            Slot::Press(_) | Slot::ButtonHold(_) | Slot::HomeHold | Slot::PowerPress => &Command::ALL,
         }
     }
 }
@@ -204,12 +207,14 @@ pub struct Controls {
     pub boot_press: Command,
     pub boot_hold: Command,
     pub home_hold: Command,
+    pub power_press: Command,
 }
 
 impl Default for Controls {
     /// What the inputs did before Controls existed. Button holds stay
     /// Nothing: a button with a hold acts when released, not when pressed,
-    /// so page turns would feel slower (`input::Gestures`).
+    /// so page turns would feel slower (`input::Gestures`). POWER's press
+    /// stays Nothing: a brush against the key would run it.
     fn default() -> Self {
         Self {
             layout: Layout::Three,
@@ -229,6 +234,7 @@ impl Default for Controls {
             boot_press: Command::Nothing,
             boot_hold: Command::Nothing,
             home_hold: Command::Frontlight,
+            power_press: Command::Nothing,
         }
     }
 }
@@ -254,6 +260,7 @@ impl Controls {
             Slot::ButtonHold(Button::VolumeDown) => self.volume_down_hold,
             Slot::ButtonHold(Button::Boot) => self.boot_hold,
             Slot::HomeHold => self.home_hold,
+            Slot::PowerPress => self.power_press,
         }
     }
 
@@ -277,6 +284,7 @@ impl Controls {
             Slot::ButtonHold(Button::VolumeDown) => &mut self.volume_down_hold,
             Slot::ButtonHold(Button::Boot) => &mut self.boot_hold,
             Slot::HomeHold => &mut self.home_hold,
+            Slot::PowerPress => &mut self.power_press,
         };
         *field = command;
         self
@@ -290,12 +298,13 @@ impl Controls {
         slots.into_iter().fold(self, |c, slot| if c.get(slot).is_navigation() { c } else { c.with(slot, Controls::default().get(slot)) })
     }
 
-    /// What a press of `key` does, if the user sets it.
+    /// What a press of `key` does, if the user sets it: the buttons and POWER.
     #[must_use]
     pub const fn press(&self, key: Key) -> Option<Command> {
-        match Button::of(key) {
-            Some(button) => Some(self.get(Slot::Press(button))),
-            None => None,
+        match (key, Button::of(key)) {
+            (Key::Power, _) => Some(self.power_press),
+            (_, Some(button)) => Some(self.get(Slot::Press(button))),
+            (_, None) => None,
         }
     }
 
@@ -395,6 +404,7 @@ mod tests {
         let presses = [Key::Prev, Key::Next, Key::VolumeUp, Key::VolumeDown, Key::Boot].map(|k| c.press(k));
         assert_eq!(presses, [Some(Command::PrevPage), Some(Command::NextPage), Some(Command::PrevPage), Some(Command::NextPage), Some(Command::Nothing)]);
         assert_eq!(c.hold(Key::Home), Some(Command::Frontlight));
+        assert_eq!(c.press(Key::Power), Some(Command::Nothing));
         assert_eq!(c.hold_keys(), KeySet::EMPTY, "page keys act on the way down");
         assert_eq!((c.tap(Area::Left), c.tap(Area::Middle), c.tap(Area::Right)), (TapCommand::Run(Command::PrevPage), TapCommand::Menu, TapCommand::Run(Command::NextPage)));
         assert_eq!(c.layout, Layout::Three);
@@ -409,11 +419,12 @@ mod tests {
             Slot::Hold(Area::Middle),
             Slot::Hold(Area::Right),
             Slot::HomeHold,
+            Slot::PowerPress,
         ]
         .into_iter()
         .chain(Button::ALL.into_iter().flat_map(|b| [Slot::Press(b), Slot::ButtonHold(b)]))
         .collect::<Vec<_>>();
-        assert_eq!(slots.len(), 16);
+        assert_eq!(slots.len(), Slot::ALL.len());
         for &slot in &slots {
             let changed = Controls::default().with(slot, Command::Sleep);
             assert_eq!(changed.get(slot), Command::Sleep);
@@ -428,6 +439,7 @@ mod tests {
         assert!(Slot::Tap(Side::Left).choices().iter().all(|c| c.is_navigation()));
         assert!(Slot::Hold(Area::Middle).choices().iter().all(|c| c.is_navigation()));
         assert_eq!(Slot::Press(Button::Boot).choices(), &Command::ALL);
+        assert_eq!(Slot::PowerPress.choices(), &Command::ALL);
         let odd = Controls::default().with(Slot::Tap(Side::Left), Command::Sleep).with(Slot::Hold(Area::Middle), Command::Home).with(Slot::Press(Button::Prev), Command::Home);
         let clamped = odd.clamped();
         assert_eq!((clamped.left_tap, clamped.middle_hold), (Command::PrevPage, Command::Nothing));

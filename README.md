@@ -26,7 +26,7 @@ Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 - **Reading stats.** Kinda counts time and pages per day and per book, with a streak and a daily goal.
 - **Library.** The library lists every book on the SD card as a list or a cover grid, with book details.
 - **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
-- **Controls.** Kinda responds to tap, long-press and swipe, and to every hardware key. Touch areas and most keys can be set, each with its own action for a press and a hold.
+- **Controls.** Kinda responds to tap, long-press and swipe, and to every hardware key. Touch areas and most keys can be set, each with its own action for a press and a hold. A short press of POWER can have one too.
 - **Frontlight.** The warm and cool light are adjustable on the device.
 - **Data on the SD card.** Kinda stores settings and reading progress in `/.kinda/`, so reflashing the firmware keeps them.
 

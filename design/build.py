@@ -697,7 +697,8 @@ def settings_controls():
                   '<div class="zones"><div>Previous</div><div class="zm">Menu</div><div>Next</div></div>',
                   rows(row("Tap zones", value="Left and right"), row("PREV key", value="Previous page"),
                        row("NEXT key", value="Next page"), row("Volume up", value="Previous page"),
-                       row("Volume down", value="Next page"), row("Hold HOME", value="Frontlight")),
+                       row("Volume down", value="Next page"), row("Hold HOME", value="Frontlight"),
+                       row("POWER press", value="Nothing")),
                   css="""
 .zones { margin: 20px auto 12px; width: 300px; height: 300px; border: 2px solid var(--stroke); border-radius: var(--radius); display: flex; flex: none; }
 .zones > div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--fs-xs); }

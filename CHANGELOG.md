@@ -2,6 +2,10 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## Unreleased
+
+- A short press of POWER can be set under Controls.
+
 ## v0.5.2
 
 - Home and the lock screen no longer show traces of the page.

@@ -316,6 +316,7 @@ pub const VOLUME_DOWN_HOLD: &str = "Volume down hold";
 pub const BOOT_PRESS: &str = "BOOT press";
 pub const BOOT_HOLD: &str = "BOOT hold";
 pub const HOME_HOLD: &str = "HOME hold";
+pub const POWER_PRESS: &str = "POWER press";
 pub const PREVIOUS_PAGE: &str = "Previous page";
 pub const NEXT_PAGE: &str = "Next page";
 pub const PREVIOUS_CHAPTER: &str = "Previous chapter";
