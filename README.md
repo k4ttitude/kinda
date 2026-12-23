@@ -12,31 +12,32 @@ Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 
 </div>
 
-> Kinda is in early development. It reads books today, and the roadmap below lists the settings and features still in progress.
+> Kinda is in early development. The roadmap below lists the features still to come.
 
 ## Main features
 
 - **Reading.** Kinda opens EPUB 2/3 and TXT books. It has a table of contents, goes to a chapter or a percent, and saves progress per book.
 - **Text rendering.** Kinda anti-aliases text through the panel's gray waveforms, with adjustable darkness, weight and hinting.
 - **Layout options.** Settings cover the font, size (24 to 64 px), line spacing, left or justified alignment, paragraph spacing, first-line indent, and each of the four margins.
-- **Custom fonts.** Any TTF or OTF font copied to `/.kinda/fonts/` on the SD card is available for reading. Text shaping handles Vietnamese and other accented scripts.
+- **Hyphenation.** Kinda hyphenates English books. One setting turns it off.
+- **Custom fonts.** Any TTF or OTF font copied to `/.kinda/fonts/` on the SD card is available for reading. EPUBs can also use their own embedded fonts. Text shaping handles Vietnamese and other accented scripts.
 - **Ruled Lines.** Kinda can draw a solid, dashed or dotted line under each line of text, like notebook paper.
+- **Status bars.** The top and bottom bars each have a left, center and right slot. A slot can show the clock, book, chapter, page, progress, battery or time left.
 - **Reading stats.** Kinda counts time and pages per day and per book, with a streak and a daily goal.
 - **Library.** The library lists every book on the SD card as a list or a cover grid, with book details.
 - **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
-- **Input.** Kinda responds to tap, long-press and swipe, and to every hardware key: page keys, volume keys, HOME and power.
+- **Controls.** Kinda responds to tap, long-press and swipe, and to every hardware key. Touch areas and most keys can be set, each with its own action for a press and a hold.
 - **Frontlight.** The warm and cool light are adjustable on the device.
 - **Data on the SD card.** Kinda stores settings and reading progress in `/.kinda/`, so reflashing the firmware keeps them.
 
 ## Performance
 
-A page turn takes about 0.9 s on the device today. Laying out and drawing the page takes about 0.3 s, and the panel update takes 0.6 s. A glyph cache, still in progress, removes most of the drawing time. It should bring a page turn to about 0.65 s, an estimate that is not yet measured.
+A page turn takes about 0.4 s, measured on the device. Kinda draws the next page while the current one is being read, so a turn inside a chapter only waits for the panel. A full refresh, which clears the panel, takes about 0.65 s and runs every 6 pages by default.
 
 ## Roadmap
 
-- Display, controls and About settings
-- Hyphenation, the fonts embedded in EPUB files, and focus reading
-- A configurable status bar
+- Focus reading
+- A file browser on the device
 - Wi-Fi: font downloads, book upload from a browser, and network time
 
 ## Install
@@ -57,6 +58,18 @@ Requirements: a USB-C cable and [espflash](https://github.com/esp-rs/espflash/re
    ```
 
 4. espflash restarts the device when it finishes, and Kinda starts.
+
+Installing replaces the firmware on the device and the settings it keeps in its own memory. The way back to the firmware it had before is a copy, made before installing:
+
+```bash
+espflash read-flash --chip esp32s31 0x0 0x1000000 before-kinda.bin
+```
+
+The file is 16 MB and can hold saved Wi-Fi passwords. Writing it to the same address brings that firmware back:
+
+```bash
+espflash write-bin --chip esp32s31 0x0 before-kinda.bin
+```
 
 Books can go anywhere on the SD card, formatted as FAT32. Kinda skips folders whose names start with a dot.
 
@@ -79,6 +92,7 @@ Kinda is written in Rust. The same UI code runs on the device and in the desktop
 | `panel/` | `kinda-panel` | Panel images and waveform frames, built without hardware so the host can test them. |
 | `fw/` | `kinda-fw` | The firmware. It is its own workspace for the `riscv32imafc-unknown-none-elf` target, pinned to esp-hal commit `4eafe04`. |
 | `design/` | | HTML mockups of every screen. |
+| `site/` | | Kinda's web page, which can also install the firmware. |
 
 The root workspace holds `ui`, `sim` and `panel`. It leaves out `fw/`, which builds on its own.
 
@@ -197,6 +211,16 @@ espflash monitor --chip esp32s31 --port /dev/ttyACM0
 ### Releases
 
 Pushing a tag runs `.github/workflows/release.yml`. It runs the tests and both clippy commands with warnings as errors, builds the firmware, and publishes a GitHub Release with the image and its checksum.
+
+After a release, `.github/workflows/pages.yml` builds the web page from `site/` with the new image. To see the page locally, put the image and its `.sha256` file in `site/firmware/`, then run:
+
+```bash
+python3 site/build.py site/firmware/kinda-fw-<version>.bin --draft
+```
+
+```bash
+python3 -m http.server --directory site/out
+```
 
 ## License
 

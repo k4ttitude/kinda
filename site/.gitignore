@@ -1,0 +1,3 @@
+# build.py writes out/. firmware/ is for a release downloaded by hand.
+/out/
+/firmware/

@@ -1,0 +1,174 @@
+/* Kinda's site follows the device's own design rules (design/README.md): the 16 panel grays,
+   Inter for the interface and Literata for reading, dotted dividers, filled primary buttons,
+   text-only secondary ones, black fill for what's selected. */
+@font-face { font-family: Inter; src: url(fonts/Inter-Regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: Inter; src: url(fonts/Inter-SemiBold.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: Literata; src: url(fonts/Literata-Regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: Literata; src: url(fonts/Literata-SemiBold.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+
+:root {
+  color-scheme: light;
+  --ink: #000; --soft: #444; --paper: #fff; --g14: #eee; --g13: #ddd; --g11: #bbb;
+  --side: max(5vw, 20px, (100vw - 1240px) / 2);
+  --dots: repeating-linear-gradient(to right, currentColor 0 1px, transparent 1px 3px);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 16px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.55 Inter, system-ui, sans-serif; overflow-x: clip; }
+img { display: block; max-width: 100%; height: auto; }
+h1, h2, h3, p, ul, ol, dl, dd, fieldset { margin: 0; padding: 0; }
+h1, h2 { font-family: Literata, Georgia, serif; font-weight: 600; line-height: 1.08; letter-spacing: -.015em; text-wrap: balance; }
+h1 { font-size: clamp(39px, 6.4vw, 92px); }
+h2 { font-size: clamp(30px, 3.4vw, 46px); }
+h3 { font-size: 21px; line-height: 1.3; font-weight: 600; }
+b, dt { font-weight: 600; }
+a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+h3:focus { outline: 0; }
+[hidden] { display: none !important; }
+.gone { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.skip { position: absolute; left: 12px; top: -60px; z-index: 2; background: #000; color: #fff; padding: 12px 16px; }
+.skip:focus { top: 12px; }
+.wrap { max-width: 1240px; margin-inline: auto; }
+.lead { font-size: clamp(18px, 1.5vw, 21px); line-height: 1.5; max-width: 34em; }
+.fine { font-size: 15px; color: var(--soft); }
+
+.btn, .txt { font: 600 17px/1.2 Inter, system-ui, sans-serif; min-height: 48px; display: inline-flex; align-items: center; cursor: pointer; }
+.btn { background: #000; color: #fff; border: 0; border-radius: 12px; corner-shape: squircle; padding: 14px 24px; text-decoration: none; }
+.btn:hover { background: #333; }
+.txt { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline 1px; }
+
+.top { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: clamp(18px, 2.2vw, 28px) var(--side) 28px; background: var(--g14); }
+.top a { min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
+.top a:hover { text-decoration: underline; }
+.top nav { display: flex; gap: clamp(16px, 3vw, 36px); font-size: 16px; }
+/* The menu lines up with the lettering, not with the whole logo: the middle of its lowercase
+   letters is about 32% down the art, and the smile hangs below the row */
+.top .mark { --h: clamp(48px, 4.6vw, 60px); height: 44px; align-items: flex-start; }
+.mark img { height: var(--h); width: auto; margin-top: calc(22px - .315 * var(--h)); }
+
+/* First screen: what it says on the left, the thing itself on the right */
+.hero { background: var(--g14); padding: clamp(16px, 2.5vw, 36px) var(--side) clamp(40px, 5vw, 72px); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: clamp(32px, 6vw, 100px); align-items: center; }
+.hero > .say { max-width: 780px; display: grid; gap: 28px; }
+.act { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: center; }
+/* Sizes inside the device are shares of its width, so it scales as one piece */
+.device { position: relative; container-type: inline-size; width: min(380px, 80vw, 45vh); min-width: 280px; margin-inline: auto; }
+.face { position: relative; background: #d9d9dc; border: 2.2cqw solid #fff; border-radius: 9cqw; padding: 5cqw 4.4cqw 0; box-shadow: 0 0 0 1px #b4b4b6, inset 0 0 0 1px #cfcfd1, 0 2px 0 1px #a8a8aa, 0 30px 44px -16px rgb(0 0 0 / .45); }
+.side { position: absolute; right: -6px; width: 7px; border-radius: 0 4px 4px 0; background: linear-gradient(to right, #d9601c, #fb8f4e); }
+.one { top: 15%; height: 9.5%; } .two { top: 30.5%; height: 19%; } .three { top: 55.5%; height: 6%; }
+.screen { position: relative; background: #fff; box-shadow: 0 0 0 1px var(--g11); overflow: hidden; }
+.screen img { width: 100%; }
+#over { position: absolute; inset: 0; }
+#demo .screen { cursor: pointer; border-radius: 2.4cqw; }
+.keys, .names { display: grid; grid-template-columns: 18% 1fr 21% 21%; align-items: center; }
+.keys button { background: none; border: 0; padding: 0; height: 17cqw; display: grid; place-items: center; cursor: pointer; }
+.keys button::before { content: ""; background: #b9b9bd; width: 13.5cqw; height: 7.6cqw; border-radius: 3.8cqw; }
+.keys [data-key=home]::before { background: #ea8c12; width: 8.2cqw; height: 8.2cqw; border-radius: 50%; }
+.keys [data-key=prev], .names :nth-child(2) { grid-column: 3; }
+.keys button:hover::before { filter: brightness(.9); }
+.keys button:active::before { filter: brightness(.7); }
+.keys button:focus-visible { outline-offset: -3px; border-radius: 8px; }
+.names { width: min(380px, 80vw, 45vh); min-width: 280px; margin: 12px auto 0; padding-inline: 5%; font-size: 13px; font-weight: 600; text-align: center; }
+.cap { max-width: 320px; text-wrap: balance; margin-top: 14px; text-align: center; margin-inline: auto; }
+
+/* Real pixels, enlarged */
+.zoom { padding-bottom: clamp(48px, 7vw, 104px); }
+.zoom > img { width: 100%; height: clamp(200px, 32.5vw, 560px); object-fit: cover; object-position: 38% 50%; image-rendering: pixelated; max-width: none; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px clamp(32px, 6vw, 96px); padding-inline: var(--side); max-width: calc(1240px + 2 * var(--side)); }
+.two h2 { margin-bottom: 14px; }
+.two p { max-width: 34em; }
+
+.reading { background: var(--g14); padding: clamp(48px, 7vw, 104px) var(--side); }
+.pick { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: clamp(32px, 7vw, 112px); align-items: center; }
+.pick h2 { font-size: clamp(34px, 4.6vw, 64px); margin-bottom: 16px; }
+fieldset { border: 0; margin-top: 28px; }
+fieldset label { display: block; cursor: pointer; background: var(--dots) bottom / 100% 1px no-repeat; }
+fieldset input { position: absolute; opacity: 0; }
+fieldset span { display: block; padding: 14px 18px; color: var(--soft); font-size: 16px; }
+fieldset b { display: block; font-size: 19px; color: #000; }
+fieldset label:hover span { background: var(--g13); }
+fieldset input:checked + span, fieldset input:checked + span b { background: #000; color: #fff; }
+fieldset input:focus-visible + span { outline: 3px solid #000; outline-offset: 3px; }
+.feats { margin-top: clamp(48px, 6vw, 88px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(24px, 4vw, 56px); }
+.feats > div { background: var(--dots) top / 100% 1px no-repeat; padding: 20px 0 28px; }
+.feats code { font-size: 15px; }
+.feats dt { font-size: 21px; margin-bottom: 4px; }
+
+/* Smaller on purpose */
+.rest { padding: clamp(44px, 5vw, 72px) var(--side); }
+.rest h2 { font-size: clamp(24px, 2.2vw, 30px); }
+.rest ul { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 190px)); gap: 28px clamp(20px, 4vw, 56px); margin: 24px 0 28px; }
+.rest li p { font-size: 15px; line-height: 1.45; margin-top: 12px; }
+.rest b { display: block; }
+
+/* Install: the selected state, black with paper text */
+.install { background: #000; color: #fff; padding: clamp(48px, 7vw, 104px) var(--side); --soft: #bbb; }
+.install h2 { font-size: clamp(36px, 5vw, 68px); margin-bottom: 16px; }
+.install .btn { background: #fff; color: #000; }
+.install .btn:hover { background: #ddd; }
+.before { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px clamp(24px, 4vw, 56px); margin: 36px 0; }
+.before > div, .help dl > div { background: var(--dots) top / 100% 1px no-repeat; padding-top: 16px; }
+.ways { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
+.panel { border-radius: 16px; corner-shape: squircle; padding: clamp(22px, 3vw, 40px); display: grid; align-content: start; }
+#browser { background: #fff; color: #000; --soft: #444; min-height: 390px; }
+#browser .btn { background: #000; color: #fff; }
+#browser .btn:hover { background: #333; }
+#download { background: #222; }
+[data-panel] { display: none; }
+[data-panel] > * + *, #download > * + * { margin-top: 16px; }
+.panel h3 { font-size: 26px; }
+.panel ol, .panel ul { padding-left: 1.3em; display: grid; gap: 10px; }
+[data-state=unsupported] [data-panel=unsupported],
+[data-state=ready] [data-panel=ready],
+[data-state=connecting] [data-panel=connecting],
+[data-state=writing] [data-panel=writing],
+[data-state=done] [data-panel=done],
+[data-state=failed-connect] [data-panel=failed-connect],
+[data-state=failed-busy] [data-panel=failed-busy],
+[data-state=failed-device] [data-panel=failed-device],
+[data-state=failed-file] [data-panel=failed-file],
+[data-state=failed-write] [data-panel=failed-write] { display: block; }
+/* No Web Serial: the download is the way in, so it takes the lead and the white panel */
+[data-state=unsupported] .ways { grid-template-columns: 1fr; }
+[data-state=unsupported] #browser { background: none; color: #fff; min-height: 0; padding: 0 0 12px; }
+[data-state=unsupported] #browser p { max-width: 44em; }
+[data-state=unsupported] #download { background: #fff; color: #000; --soft: #444; }
+[data-state=unsupported] #download .block { background: #eee; }
+code { font: 14.5px/1.5 ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; }
+.block { display: block; background: #000; padding: 12px 14px; margin-top: 8px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
+.ways .block, .help .block { white-space: normal; overflow-wrap: anywhere; }
+#cmd { overflow-wrap: normal; }
+#cmd span { white-space: nowrap; }
+progress { appearance: none; width: 100%; height: 16px; border: 0; background: var(--dots) center / 100% 2px no-repeat; }
+progress::-webkit-progress-bar { background: none; }
+progress::-webkit-progress-value { background: #000; }
+progress::-moz-progress-bar { background: #000; }
+.nums { display: flex; align-items: baseline; gap: 16px; font-variant-numeric: tabular-nums; }
+.nums b { font-size: 56px; line-height: 1; letter-spacing: -.03em; }
+.help { margin-top: clamp(40px, 5vw, 64px); }
+.help > p { max-width: 44em; margin-top: 16px; }
+#tech { margin-top: 24px; font-size: 15px; }
+#tech summary { cursor: pointer; min-height: 32px; }
+#tech .block { background: #eee; white-space: pre-wrap; max-height: 200px; overflow-y: auto; }
+.help dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px clamp(24px, 4vw, 56px); margin-top: 20px; }
+.help .block { background: #222; }
+
+footer { padding: 32px var(--side); font-size: 15px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; }
+footer a { margin-right: 20px; display: inline-block; padding-block: 8px; }
+footer p { padding-block: 8px; } footer p:first-child { padding: 0; }
+
+@media (max-width: 860px) {
+  .hero, .two, .pick, .ways, .before { grid-template-columns: minmax(0, 1fr); }
+  .hero > .say { gap: 22px; }
+  .try { width: 100%; }
+  /* The heading, then the top of the page, then the choices, so a change shows next to the choice */
+  .pick { gap: 0; }
+  .pick > div:last-child { display: contents; }
+  .pick .plain { order: 1; aspect-ratio: 684 / 620; max-width: 480px; width: 100%; margin: 24px auto 0; }
+  .pick fieldset { order: 2; }
+  .feats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rest ul { grid-template-columns: repeat(2, minmax(0, 190px)); }
+}
+@media (max-width: 560px) { .feats, .help dl { grid-template-columns: minmax(0, 1fr); } #browser { min-height: 0; } }

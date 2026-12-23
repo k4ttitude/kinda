@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kinda, reading firmware for the Metalio E-Ink 4 Plus</title>
+<meta name="description" content="Open-source reading firmware for the Metalio E-Ink 4 Plus. Fast page turns, finely rendered text, and extensive reading features and customization.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Literata-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="mark" href="./"><img src="img/logo.svg" width="2136" height="1364" alt="Kinda"></a>
+  <nav aria-label="Main">
+    <a href="#reading">Reading</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/k4ttitude/kinda">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="say">
+    <h1>Reading, without compromise</h1>
+    <p class="lead">Kinda is firmware for the Metalio E-Ink 4 Plus. Fast page turns and finely rendered text come first, with extensive reading features and customization. Everything else stays simple.</p>
+    <p class="act">
+      <a class="btn" href="#install">Install Kinda {{version}}</a>
+      <a class="txt" href="#download">Download the file</a>
+    </p>
+    <p class="fine">Free and open source. Made for this one device.</p>
+  </div>
+
+  <div class="try">
+    <!-- Drawn after the maker's product picture: white shell, gray bezel, an orange HOME key,
+         two gray keys, three orange buttons on the right edge -->
+    <div class="device" id="demo">
+      <i class="side one"></i><i class="side two"></i><i class="side three"></i>
+      <div class="face">
+        <div class="screen">
+          <img id="under" src="img/t1.webp" width="684" height="1216" alt="">
+          <img id="over" src="img/t1.webp" width="684" height="1216" alt="Page 1 of chapter 1 of Pride and Prejudice, as Kinda draws it">
+        </div>
+        <div class="keys">
+          <button type="button" data-key="home" aria-label="Home" disabled></button>
+          <button type="button" data-key="prev" aria-label="Previous page" disabled></button>
+          <button type="button" data-key="next" aria-label="Next page" disabled></button>
+        </div>
+      </div>
+    </div>
+    <div class="names" aria-hidden="true" hidden><span>Home</span><span>Previous</span><span>Next</span></div>
+    <p class="fine cap" id="demo-note" hidden>Try the keys. A page turn takes 0.4 seconds, as on the device.</p>
+    <p class="gone" id="demo-say" role="status"></p>
+  </div>
+</section>
+
+<section class="zoom" aria-labelledby="text-h">
+  <img src="img/zoom.webp" width="160" height="52" alt="The word truth from a Kinda page, enlarged so that the gray pixels along each black letter show">
+  <div class="wrap two">
+    <div>
+      <h2 id="text-h">Text drawn in 16 grays</h2>
+      <p>This is a piece of the page above, enlarged. Kinda draws each letter from the font file at the chosen size and smooths its edges with gray pixels. Darkness, weight and hinting are adjustable.</p>
+    </div>
+    <div>
+      <h2>A turn takes about 0.4 seconds</h2>
+      <p>Kinda draws the next page while the current one is being read, so a turn can start right away. The old page fades straight into the new one. A full refresh takes about 0.65 seconds and runs every 6 pages, or at another interval chosen in Settings.</p>
+    </div>
+  </div>
+</section>
+
+<section class="reading" id="reading" aria-labelledby="reading-h">
+  <div class="wrap pick">
+    <div class="screen plain"><img id="look" src="img/t1.webp" width="684" height="1216" alt="A page in Literata at 32 px, justified"></div>
+    <div>
+      <h2 id="reading-h">The page, set to taste</h2>
+      <p>Several ways to read. Each one is a real Kinda page.</p>
+      <fieldset id="looks">
+        <legend class="gone">Page style</legend>
+        <label><input type="radio" name="look" value="t1" data-alt="A page in Literata at 32 px, justified" checked><span><b>As installed</b> Literata, 32 px, justified</span></label>
+        <label><input type="radio" name="look" value="garamond" data-alt="The same page in EB Garamond at 44 px"><span><b>Larger, another font</b> EB Garamond from the SD card, 44 px</span></label>
+        <label><input type="radio" name="look" value="merri" data-alt="The same page in Merriweather at 28 px, left aligned, with wide margins"><span><b>Open and airy</b> Merriweather, left aligned, wide margins, space between paragraphs</span></label>
+        <label><input type="radio" name="look" value="ruled" data-alt="The same page with a dotted line under each line of text"><span><b>Ruled Lines</b> A line under each line of text, like notebook paper</span></label>
+        <label><input type="radio" name="look" value="viet" data-alt="The opening of Truyện Kiều in Vietnamese"><span><b>Vietnamese</b> Every accent in place, here in Truyện Kiều</span></label>
+      </fieldset>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <dl class="feats">
+      <div><dt>Books</dt><dd>EPUB 2, EPUB 3 and TXT. Progress is saved for each book.</dd></div>
+      <div><dt>Fonts</dt><dd>Any TTF or OTF font copied to <code>/.kinda/fonts/</code> on the SD card. EPUBs can also use the fonts they come with.</dd></div>
+      <div><dt>Layout</dt><dd>Size from 24 to 64 px, line spacing, alignment, paragraph spacing, first-line indent and each of the four margins.</dd></div>
+      <div><dt>Hyphenation</dt><dd>English books break long words at line ends. One setting turns it off.</dd></div>
+      <div><dt>Ruled Lines</dt><dd>Solid, dashed or dotted, in three thicknesses and three shades.</dd></div>
+      <div><dt>Status bars</dt><dd>One at the top and one at the bottom. The left, center and right of each can show the clock, chapter, page, progress, battery or time left.</dd></div>
+      <div><dt>Getting around</dt><dd>A table of contents, and a jump to any chapter or percent.</dd></div>
+      <div><dt>Controls</dt><dd>Touch areas and buttons can be set, each with its own action for a press and a hold.</dd></div>
+      <div><dt>Reading stats</dt><dd>Time and pages for each day and each book, a streak and a daily goal.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="rest" aria-labelledby="rest-h">
+  <div class="wrap">
+    <h2 id="rest-h">Everything else stays simple</h2>
+    <ul>
+      <li><div class="screen"><img loading="lazy" src="img/home.webp" width="684" height="1216" alt="Home screen with the current book, a reading heatmap and five covers"></div><p><b>Home</b> The current book, recent reading and the library.</p></li>
+      <li><div class="screen"><img loading="lazy" src="img/grid.webp" width="684" height="1216" alt="Library screen with six covers in a grid"></div><p><b>Library</b> Every book on the SD card, as covers or a list.</p></li>
+      <li><div class="screen"><img loading="lazy" src="img/light.webp" width="684" height="1216" alt="Frontlight panel with brightness and warmth over a book page"></div><p><b>Frontlight</b> Swipe down for brightness and warmth.</p></li>
+      <li><div class="screen"><img loading="lazy" src="img/lock.webp" width="684" height="1216" alt="Lock screen filled by the cover of the current book"></div><p><b>Lock screen</b> The cover of the current book, or a picture.</p></li>
+    </ul>
+    <p class="fine">Screens come from Kinda's desktop simulator, with sample books and reading history.</p>
+  </div>
+</section>
+
+<!-- data-state names the panel that shows. Without JavaScript or Web Serial it stays
+     "unsupported": the download steps. The other data-* say what gets written. -->
+<section class="install" id="install" aria-labelledby="install-h" data-state="unsupported"
+  data-file="firmware/{{file}}" data-size="{{size}}" data-sha256="{{sha256}}">
+  <div class="wrap">
+
+    <h2 id="install-h">Install Kinda {{version}}</h2>
+    <p class="lead">For the Metalio E-Ink 4 Plus only. It takes a computer and a USB-C cable that carries data.</p>
+
+    <dl class="before">
+      <div><dt>Replaced</dt><dd>The firmware on the device, and the settings it keeps in the device's own memory.</dd></div>
+      <div><dt>Kept</dt><dd>Everything on the SD card: books, and Kinda's settings, progress and stats from an earlier version.</dd></div>
+      <div><dt>Going back</dt><dd>Needs <a href="#back">a copy of the current firmware</a>, made before installing.</dd></div>
+    </dl>
+
+    <div class="ways">
+      <div class="panel" id="browser">
+
+        <div data-panel="unsupported">
+          <h3 tabindex="-1">This browser can't install over USB</h3>
+          <p>Installing from the page needs Chrome, Edge, Opera, or Firefox 151 or newer, on a computer. The download works from any browser.</p>
+        </div>
+
+        <div data-panel="ready">
+          <h3 tabindex="-1">From this browser</h3>
+          <ol>
+            <li>Connect the device to the computer and wake it.</li>
+            <li>Unplug other ESP32 boards: the browser's list can't tell them apart.</li>
+            <li>Press Connect and pick the device in the list.</li>
+            <li>Leave it connected until the page says it's done.</li>
+          </ol>
+          <p><button class="btn" type="button" data-connect>Connect</button></p>
+          <p class="fine">Writes Kinda {{version}}, {{mb}} MB.</p>
+        </div>
+
+        <div data-panel="connecting">
+          <h3 tabindex="-1">Connecting</h3>
+          <p id="step">Pick the device in the browser's list. It's called "USB JTAG/serial debug unit".</p>
+          <p data-untouched>Nothing has been written yet.</p>
+          <p data-partial hidden>The device from the last try may still hold incomplete firmware. Kinda might not start on it until it's written again.</p>
+        </div>
+
+        <div data-panel="writing">
+          <h3 tabindex="-1">Writing Kinda {{version}}</h3>
+          <progress id="bar" max="100" value="0" aria-label="Firmware written"></progress>
+          <p class="nums"><b id="pct">0%</b> <span>of {{mb}} MB</span></p>
+          <p>This takes about a minute. Keep the cable connected and this tab open and in front.</p>
+        </div>
+
+        <div data-panel="done">
+          <h3 tabindex="-1">Kinda {{version}} is installed</h3>
+          <p id="restarted">The device restarts and Kinda opens. The cable can come out.</p>
+          <p>Books can go anywhere on the SD card, formatted as FAT32.</p>
+          <p><button class="btn" type="button" data-connect>Install on another device</button></p>
+        </div>
+
+        <div data-panel="failed-connect">
+          <h3 tabindex="-1">Couldn't connect to the device</h3>
+          <p data-untouched>Nothing was written, so the device is unchanged.</p>
+          <p data-partial hidden>The device from the last try may still hold incomplete firmware. Kinda might not start on it until it's written again.</p>
+          <p>These usually help:</p>
+          <ul>
+            <li>Wake the device. USB turns off while it sleeps.</li>
+            <li>Hold BOOT on the device while connecting.</li>
+            <li>Try another cable or USB port.</li>
+          </ul>
+          <p><button class="btn" type="button" data-connect>Try again</button></p>
+        </div>
+
+        <div data-panel="failed-busy">
+          <h3 tabindex="-1">Couldn't open the USB port</h3>
+          <p data-untouched>Nothing was written, so the device is unchanged.</p>
+          <p data-partial hidden>The device from the last try may still hold incomplete firmware. Kinda might not start on it until it's written again.</p>
+          <ul>
+            <li>Close other programs and tabs that use the device.</li>
+            <li>Unplug the cable, plug it in again and reload the page.</li>
+            <li>On Linux, <a href="#linux">allow access to the port</a>.</li>
+          </ul>
+          <p><button class="btn" type="button" data-connect>Try again</button></p>
+        </div>
+
+        <div data-panel="failed-device">
+          <h3 tabindex="-1">This isn't a Metalio E-Ink 4 Plus</h3>
+          <p>The chip or its memory doesn't match, so nothing was written. Kinda works on that one device only.</p>
+          <p><button class="btn" type="button" data-connect>Pick another device</button></p>
+        </div>
+
+        <div data-panel="failed-file">
+          <h3 tabindex="-1">Couldn't get the firmware file</h3>
+          <p>The download failed or the file didn't pass its check.</p>
+          <p data-untouched>Nothing was written, so the device is unchanged.</p>
+          <p data-partial hidden>The device from the last try may still hold incomplete firmware. Kinda might not start on it until it's written again.</p>
+          <p>Reload the page and try again.</p>
+          <p><button class="btn" type="button" id="reload">Reload the page</button></p>
+        </div>
+
+        <div data-panel="failed-write">
+          <h3 tabindex="-1">Writing stopped at <span id="stopped">0%</span></h3>
+          <p>The firmware may be incomplete, so Kinda might not start until it's written again. The SD card isn't affected.</p>
+          <p>Check the cable, hold BOOT on the device, and start over.</p>
+          <p><button class="btn" type="button" data-connect>Start over</button></p>
+        </div>
+
+        <details id="tech" hidden><summary>Technical details</summary><code class="block" id="log" tabindex="0"></code></details>
+        <p class="gone" id="install-say" role="status"></p>
+      </div>
+
+      <div class="panel" id="download">
+        <h3>With a download</h3>
+        <ol>
+          <li><a href="https://github.com/k4ttitude/kinda/releases/download/{{version}}/{{file}}">Download {{file}}</a> ({{mb}} MB).</li>
+          <li>Check that its SHA-256 is
+            <code class="block">{{sha256}}</code></li>
+          <li>Install <a href="https://github.com/esp-rs/espflash/releases">espflash</a> 4.7 or newer, connect the device, and run
+            <code class="block" tabindex="0" id="cmd">espflash write-bin --chip esp32s31 0x0 <span>{{file}}</span></code>
+            <button type="button" class="txt" id="copy" hidden>Copy the command</button></li>
+        </ol>
+        <p class="fine"><a href="https://github.com/k4ttitude/kinda/releases">Older versions and release notes</a></p>
+      </div>
+    </div>
+
+    <div class="help" id="back">
+      <h3>A copy of the current firmware</h3>
+      <p>The maker's GitHub page has no firmware to download, so a copy made beforehand is the way back. It takes <a href="https://github.com/esp-rs/espflash/releases">espflash</a>.</p>
+      <dl>
+        <div><dt>Before installing Kinda, save the copy</dt><dd>It takes about a minute. The file is 16 MB and holds everything in the device's own memory, saved Wi-Fi passwords included, so it should stay private.
+          <code class="block" tabindex="0">espflash read-flash --chip esp32s31 0x0 0x1000000 before-kinda.bin</code></dd></div>
+        <div><dt>To go back, write it</dt><dd>
+          <code class="block" tabindex="0">espflash write-bin --chip esp32s31 0x0 before-kinda.bin</code></dd></div>
+      </dl>
+    </div>
+
+    <div class="help">
+      <h3>When the device doesn't connect</h3>
+      <dl>
+        <div><dt>It isn't in the list</dt><dd>Wake it, because USB turns off while it sleeps. Then try another cable: some only charge.</dd></div>
+        <div><dt>The port is busy</dt><dd>Close other programs and browser tabs that use the device, such as a serial monitor.</dd></div>
+        <div><dt>It still doesn't answer</dt><dd>Hold BOOT on the device while connecting.</dd></div>
+        <div id="linux"><dt>On Linux</dt><dd>The account needs access to the port, after each time the device is plugged in:
+          <code class="block" tabindex="0">sudo setfacl -m u:$USER:rw /dev/ttyACM0</code></dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p><a href="https://github.com/k4ttitude/kinda">Source code</a> <a href="https://github.com/k4ttitude/kinda/issues">Report a problem</a> <a href="https://github.com/k4ttitude/kinda/blob/main/CHANGELOG.md">Changelog</a></p>
+  <p>MIT license. Kinda is an independent project and isn't made by Metalio.</p>
+</footer>
+</body>
+</html>
