@@ -5,13 +5,11 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-/// The default config, in the format `Config` parses and prints. It matches
-/// the status bar in the design (`design/10-statusbar.html`), except for the
-/// design's progress line along the page edge: the format has no such line,
-/// and a bar can hold a `progress_bar(..)` item instead.
+/// The default config, in the format `Config` parses and prints. The owner's
+/// choice; the mockups in `design/` still show an earlier bottom bar.
 pub const DEFAULT: &str = "\
 top: left=book_title right=clock
-bottom: left=chapter_title center=page_in_chapter right=book_percent,battery
+bottom: left=progress_bar(normal/track/60%) center=chapter_title right=battery_icon,page_in_chapter
 ";
 
 /// Everything the status bar can show, as the reader knows it right now.

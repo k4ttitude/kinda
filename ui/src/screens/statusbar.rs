@@ -19,6 +19,8 @@ use crate::{
 
 #[cfg(test)]
 mod battery_tests;
+#[cfg(test)]
+mod center_tests;
 
 /// The status bar settings' pages: the top bar, then the bottom one.
 pub const PAGES: u8 = 2;
@@ -234,8 +236,28 @@ pub(super) fn bar_font(size: statusbar::TextSize) -> &'static Font {
     }
 }
 
+/// The room a side slot with a progress bar keeps for that bar when the
+/// center slot is long. A bar held to 60% of its slot still shows 72 px.
+const MIN_BAR_PX: i32 = 120;
+/// Between the center slot and each side slot.
+const SLOT_GAP_PX: i32 = 16;
+
+/// The center slot's width: its natural one, cut short where a long title
+/// would push the side slots out. Both sides keep room for the wider one,
+/// because the center stays centered, but at most a quarter of the bar: a
+/// long title at the side is cut instead of the center.
+fn center_width(font: &Font, bar: &statusbar::Bar, width: i32) -> i32 {
+    let need = |slot| {
+        let (natural, bars) = measure(font, slot);
+        natural.saturating_add(bars.saturating_mul(MIN_BAR_PX))
+    };
+    let side = need(&bar.left).max(need(&bar.right)).min(width / 4);
+    slot_width(font, &bar.center).min(width - 2 * (side + SLOT_GAP_PX)).max(0)
+}
+
 /// One status bar line, in the bar's own font: left and right slots share
-/// the room left by the center slot and are cut with an ellipsis;
+/// the room left by the center slot (`center_width`); every slot is cut with
+/// an ellipsis;
 /// separators between filled slots when the bar has them on.
 pub(super) fn draw_bar<D: DrawTarget<Color = Gray4>>(
     t: &mut D,
@@ -246,8 +268,8 @@ pub(super) fn draw_bar<D: DrawTarget<Color = Gray4>>(
 ) -> Result<(), D::Error> {
     let font = bar_font(bar.text_size);
     let baseline = top + font.baseline();
-    let center_w = slot_width(font, &bar.center);
-    let side = (width as i32 - center_w - 2 * 16) / 2;
+    let center_w = center_width(font, bar, width as i32);
+    let side = (width as i32 - center_w) / 2 - SLOT_GAP_PX;
     draw_slot(t, font, &bar.left, left, side, baseline, Align::Left)?;
     draw_slot(t, font, &bar.center, left + (width as i32 - center_w) / 2, center_w, baseline, Align::Left)?;
     draw_slot(t, font, &bar.right, left + width as i32 - side, side, baseline, Align::Right)?;

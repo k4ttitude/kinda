@@ -6,7 +6,7 @@
 use alloc::string::ToString;
 
 use super::*;
-use crate::statusbar::{Battery, Config, DEFAULT, Item, Piece, ReaderState, Thickness};
+use crate::statusbar::{Battery, Config, Item, Piece, ReaderState, Thickness};
 
 fn state() -> ReaderState<'static> {
     ReaderState { battery: Some(Battery { percent: 82, charging: false }), ..crate::placeholder::READER }
@@ -65,7 +65,6 @@ fn the_longest_item_loads_from_a_config() {
     let text = "top: left=progress_bar(normal/track/100%) right=progress_bar(normal/track/60%)";
     let config: Config = text.parse().expect("parses");
     assert_eq!(config.to_string(), "top: left=progress_bar(normal/track) right=progress_bar(normal/track/60%)\n");
-    assert!(!DEFAULT.contains("progress_bar"), "the default config has no bar to narrow");
 }
 
 #[test]

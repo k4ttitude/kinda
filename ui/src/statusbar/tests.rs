@@ -340,14 +340,14 @@ fn configs_with_a_progress_bar_survive_print_and_parse() {
 // ---------------------------------------------------------------- config
 
 #[test]
-fn the_default_config_renders_like_the_design() {
+fn the_default_config_renders_its_items() {
     let r = parse(DEFAULT).render(&state());
     let top = r.top.expect("top bar");
     let bottom = r.bottom.expect("bottom bar");
     assert_eq!([top.left.to_string(), top.center.to_string(), top.right.to_string()], ["Pride and Prejudice", "", "14:32"]);
     assert_eq!(
         [bottom.left.to_string(), bottom.center.to_string(), bottom.right.to_string()],
-        ["Chapter 1", "3/14", "1% · [battery] 82%"]
+        ["[progress]", "Chapter 1", "[battery] · 3/14"]
     );
     for bar in [&top, &bottom] {
         assert_eq!(bar.text_size, TextSize::Medium);

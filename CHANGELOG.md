@@ -5,6 +5,8 @@ Each release on GitHub uses its section from this file as its notes.
 ## Unreleased
 
 - A "Loading" popup shows while a book, a font or a new layout loads.
+- The default bottom status bar shows a progress bar, the chapter title, the battery and the page.
+- A long title in the center of a status bar no longer hides the other items.
 
 ## v0.5.0
 
