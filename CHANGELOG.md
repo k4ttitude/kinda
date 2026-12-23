@@ -2,7 +2,7 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
-## Unreleased
+## v0.5.1
 
 - A "Loading" popup shows while a book, a font or a new layout loads.
 - The default bottom status bar shows a progress bar, the chapter title, the battery and the page.
