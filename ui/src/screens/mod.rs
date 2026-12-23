@@ -24,6 +24,7 @@ pub use controls::PAGES as CONTROLS_PAGES;
 pub use library::loading;
 pub use power::Lock;
 pub use stats::{STATS_ROWS, StatsBook};
+pub use typography::{PAGES as TYPOGRAPHY_PAGES, Preview};
 pub use statusbar::{PAGES as STATUS_BAR_PAGES, add_pages as status_add_pages};
 
 use crate::{
@@ -78,6 +79,8 @@ pub struct Ctx<'a> {
     pub engine: Option<&'a FontEngine>,
     pub settings: &'a Settings,
     pub families: &'a [fonts::Family],
+    /// How the typography panel draws its sample.
+    pub preview: Preview,
     /// Whether the reader's page is drawn, or kept from the last frame.
     pub page: Page,
     pub power: Power,
@@ -203,12 +206,11 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::StatusItem { slot, index } => statusbar::item(frame, ctx.status_bar, slot, index),
         Screen::StatusWidth { slot, index } => statusbar::width(frame, ctx.status_bar, slot, index),
         Screen::StatusAdd { slot, page } => statusbar::add(frame, ctx.status_bar, slot, page),
-        Screen::Typography { page } => typography::panel(frame, ctx.engine, ctx.settings, page),
+        Screen::Typography { page, chosen } => typography::panel(frame, ctx.engine, ctx.settings, page, chosen, ctx.preview),
         Screen::Fonts { page } => typography::font_list(frame, ctx.families, ctx.engine.map_or(fonts::BUILTIN, FontEngine::family), page),
         Screen::Stats { page } => stats::screen(frame, ctx, page, ctx.stats_books),
         Screen::StatsGoal => stats::goal(frame, ctx.stats),
         Screen::RuledLines => typography::ruled_lines(frame, ctx.engine, ctx.settings, ctx.ruled),
-        Screen::Step(which) => typography::stepper(frame, ctx.engine, ctx.settings, which),
         Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
             (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx),
             (Screen::GoTo { mode, value }, Some(r)) => menu::go_to(frame, r, ctx, mode, value),
@@ -233,6 +235,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::RefreshEvery => display::refresh_every(frame, ctx.display),
         Screen::DateTime => datetime::screen(frame, ctx.clock_draft),
         Screen::Controls { page } => controls::settings(frame, ctx.controls, page),
+        Screen::ControlKey(key) => controls::key(frame, ctx.controls, key),
         Screen::ControlPick(setting) => controls::pick(frame, ctx.controls, setting),
         Screen::Lock => power::lock(frame, ctx.lock),
         Screen::Stub(stub) => self::stub(frame, stub),
@@ -328,7 +331,7 @@ fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     strip(frame, false);
     frame.header(s::READER_DEFAULTS, true);
     frame.rows(&[
-        Row::link(s::TYPOGRAPHY, open(Screen::Typography { page: 0 })),
+        Row::link(s::TYPOGRAPHY, open(Screen::typography(0))),
         Row::link(s::STATUS_BAR, open(Screen::StatusBar { page: 0 })),
     ]);
 }

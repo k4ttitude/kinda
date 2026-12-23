@@ -83,6 +83,7 @@ pub const ITEM_BOOK_TIME_LEFT: &str = "Time left in book";
 pub const ITEM_PROGRESS_BAR: &str = "Progress bar";
 
 // Typography (`09-typography*`) and the font list
+pub const TYPOGRAPHY_TABS: [&str; 3] = ["Style", "Layout", "Features"];
 pub const FONT: &str = "Font";
 pub const SIZE: &str = "Size";
 pub const LINE_SPACING: &str = "Line spacing";
@@ -92,17 +93,12 @@ pub const ANTI_ALIASING: &str = "Anti-aliasing";
 pub const TEXT_DARKNESS: &str = "Text darkness";
 pub const HYPHENATION: &str = "Hyphenation";
 pub const TEXT_WEIGHT: &str = "Text weight";
-pub const TEXT: &str = "Text";
-pub const LAYOUT: &str = "Layout";
-pub const FEATURES: &str = "Features";
 /// The fonts a book embeds, used instead of the reader font when on.
 pub const BOOK_FONTS: &str = "Book fonts";
 pub const FOCUS_READING: &str = "Focus reading";
 pub const HINTING: &str = "Hinting";
 pub const HINTINGS: [&str; 3] = ["Off", "Light", "Full"];
 pub const PERCENT_SIGN: &str = "%";
-pub const DARKNESS_NOTE: &str = "Darkens the gray edges of letters.";
-pub const WEIGHT_NOTE: &str = "Thinner or thicker, from -1 to +2 px.";
 pub const PARAGRAPH_SPACING: &str = "Paragraph spacing";
 pub const FIRST_LINE_INDENT: &str = "First-line indent";
 pub const TOP_MARGIN: &str = "Top margin";
@@ -118,13 +114,7 @@ pub const PREVIEW_PARAGRAPHS: [&str; 2] = [
     "Tiếng Việt có dấu: ệ, ẫ, ở, ựa.",
     "It is a truth universally ac\u{AD}knowl\u{AD}edged, that a single man in pos\u{AD}ses\u{AD}sion of a good fortune, must be in want of a wife.",
 ];
-pub const SIZE_NOTE: &str = "From 24 to 64 px. Changes apply as you go.";
-pub const LINE_SPACING_NOTE: &str = "From 1.2 to 2 times the size.";
-pub const END_MARGIN_NOTE: &str = "From 48 to 160 px. The status bar sits here.";
-pub const SIDE_MARGIN_NOTE: &str = "From 8 to 120 px.";
-pub const PARAGRAPH_SPACING_NOTE: &str = "Space between paragraphs, up to 1.5 lines.";
 pub const LINES: &str = "lines";
-pub const INDENT_NOTE: &str = "From 0 to 3 em, for paragraphs after the first.";
 pub const STYLES: &str = "styles";
 pub const BUILT_IN: &str = "Built in";
 pub const FONT_FAILED: &str = "This font didn't load. The file may be damaged, too large, or not a TTF or OTF font.";
@@ -295,8 +285,18 @@ pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
 pub const CANT_SAVE: &str = "Can't save to the card";
 
 // Controls (M7, `13-settings-controls.html`).
-pub const TOUCH_AREAS: &str = "Touch areas";
-pub const BUTTONS: &str = "Buttons";
+pub const CONTROLS_TABS: [&str; 2] = ["Touch", "Keys"];
+pub const KEY_PREV: &str = "PREV";
+pub const KEY_NEXT: &str = "NEXT";
+pub const KEY_VOLUME_UP: &str = "Volume up";
+pub const KEY_VOLUME_DOWN: &str = "Volume down";
+pub const KEY_BOOT: &str = "BOOT";
+pub const KEY_HOME: &str = "HOME";
+pub const KEY_POWER: &str = "POWER";
+pub const PRESS: &str = "Press";
+pub const HOLD: &str = "Hold";
+/// The value of a key with neither a press nor a hold.
+pub const NO_ACTION: &str = "–";
 pub const LAYOUT_ROW: &str = "Layout";
 pub const THREE_AREAS: &str = "3 areas";
 pub const TWO_AREAS: &str = "2 areas";

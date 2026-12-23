@@ -323,7 +323,7 @@ mod tests {
         let (stack, page) = (ui.stack.clone(), ui.reader().map(Reader::position));
         let center = Point::new(342, 600);
         let keys = Key::ALL.into_iter().flat_map(|k| [Event::Key(k), Event::KeyHold(k)]).filter(|&e| e != Event::KeyHold(Key::Power));
-        let touches = [Event::Tap(center), Event::LongPress(center), Event::Swipe(Swipe::Left), Event::PullDown, Event::PullUp];
+        let touches = [Event::Tap(center), Event::LongPress(center), Event::LongPressEnd, Event::Swipe(Swipe::Left), Event::PullDown, Event::PullUp];
         for event in keys.chain(touches) {
             ui.handle(event);
             assert_eq!((&ui.stack, ui.reader().map(Reader::position), ui.overlay(), ui.loading()), (&stack, page, None, Some(note)), "{event:?}");
@@ -529,25 +529,25 @@ mod tests {
     fn a_font_loads_behind_the_popup() {
         let mut ui = reading_with(&[("/.kinda/fonts/I.ttf", INTER)]);
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Open(Screen::Fonts { page: 0 }));
         let mut frame = frame_of(&mut ui);
         let at = |ui: &Ui, name: &str| ui.families.iter().position(|f| f.name == name).and_then(|i| u16::try_from(i).ok()).expect("listed");
         ui.act(Action::PickFont(at(&ui, "Inter")));
         assert_waits(&mut ui, &mut frame, s::CHANGING_FONT);
         finish(&mut ui, &mut frame);
-        assert_eq!((ui.screen(), ui.engine().family()), (Screen::Typography { page: 0 }, "Inter"));
+        assert_eq!((ui.screen(), ui.engine().family()), (Screen::typography(0), "Inter"));
         // The font in use: straight back.
         ui.act(Action::Open(Screen::Fonts { page: 0 }));
         ui.act(Action::PickFont(at(&ui, "Inter")));
-        assert_eq!((ui.screen(), ui.loading()), (Screen::Typography { page: 0 }, None));
+        assert_eq!((ui.screen(), ui.loading()), (Screen::typography(0), None));
         rendered(&mut ui);
-        // Back to the menu over the page: laid out in the new font.
+        // Back to the page: laid out in the new font.
         ui.handle(Event::Tap(Point::new(40, 90)));
         assert_waits(&mut ui, &mut frame, s::UPDATING_LAYOUT);
         assert_eq!(ui.reader().map(Reader::family), Some(fonts::BUILTIN));
         finish(&mut ui, &mut frame);
-        assert_eq!((ui.screen(), ui.reader().map(Reader::family)), (Screen::ReaderMenu, Some("Inter")));
+        assert_eq!((ui.screen(), ui.reader().map(Reader::family)), (Screen::Reader, Some("Inter")));
     }
 
     #[test]
@@ -568,14 +568,14 @@ mod tests {
     fn a_new_size_lays_the_book_out_behind_the_popup() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Step(Stepped::Size)));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Step(Stepped::Size, 8));
         assert_eq!(ui.loading(), None, "not while stepping");
         let mut frame = frame_of(&mut ui);
         ui.handle(Event::Tap(Point::new(40, 90)));
         assert_waits(&mut ui, &mut frame, s::UPDATING_LAYOUT);
         finish(&mut ui, &mut frame);
-        assert_eq!(ui.screen(), Screen::ReaderMenu);
+        assert_eq!(ui.screen(), Screen::Reader);
         // The same as a direct restyle of the same book.
         let mut direct = reading();
         let settings = ui.settings;

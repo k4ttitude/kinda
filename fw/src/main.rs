@@ -1021,7 +1021,7 @@ async fn ui_loop<S: Storage>(
 /// whether a popup was up.
 type Shown = (kinda_ui::nav::Screen, Option<kinda_ui::nav::Overlay>, bool);
 
-/// Runs a due step of the library's work, or the job behind the "Loading"
+/// Runs a due step of the library's work or of a held - or +, or the job behind the "Loading"
 /// popup. It runs here only, woken by the deadline, and the loop draws
 /// before taking more input (see `Ui::work`).
 fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
@@ -1034,7 +1034,8 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
                 log::info!("{job} took {ms} ms");
                 links.drop_presses.signal(Dropped::AllButPowerHold);
             }
-            None => log::info!("library step in {ms} ms"),
+            // The library's work, or a step of a held - or +.
+            None => log::info!("background step in {ms} ms"),
         }
     }
     if (ui.screen(), ui.overlay(), ui.modal()) == shown {

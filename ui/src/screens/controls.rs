@@ -1,41 +1,82 @@
-//! Controls settings (`13-settings-controls.html`), on three pages: the
-//! touch areas with their diagram, then the buttons. Each row is a "Value >"
-//! row that opens a check-mark picker (`13-settings-key.html`, design rule
-//! 8b), which lists only what that input may do.
+//! Controls settings (`13-settings-controls*.html`), in two tabs: the touch
+//! areas with their diagram, then a row for each key. A key's row shows its
+//! press and its hold and opens a screen with those two settings. Each
+//! setting is a "Value >" row that opens a check-mark picker
+//! (`13-settings-key.html`, design rule 8b), which lists only what that
+//! input may do.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
 use super::{foot_note, open, strip};
 use crate::{
-    SCREEN_SIZE,
+    Key, SCREEN_SIZE,
     controls::{Area, Button, Command, Controls, LAYOUTS, Layout, Setting, Side, Slot, TapCommand},
+    gfx::text::Buf,
     nav::{Action, Screen},
     strings as s,
     view::{Frame, Row},
 };
 
-/// The Controls screen's pages.
-pub const PAGES: u8 = 3;
+/// The Controls screen's tabs.
+pub const PAGES: u8 = s::CONTROLS_TABS.len() as u8;
 
-/// The rows of the buttons' two pages.
-const BUTTON_ROWS: [&[Setting]; 2] = [
-    &[
-        Setting::Bind(Slot::Press(Button::Prev)),
-        Setting::Bind(Slot::ButtonHold(Button::Prev)),
-        Setting::Bind(Slot::Press(Button::Next)),
-        Setting::Bind(Slot::ButtonHold(Button::Next)),
-        Setting::Bind(Slot::Press(Button::VolumeUp)),
-        Setting::Bind(Slot::ButtonHold(Button::VolumeUp)),
-        Setting::Bind(Slot::Press(Button::VolumeDown)),
-        Setting::Bind(Slot::ButtonHold(Button::VolumeDown)),
-    ],
-    &[
-        Setting::Bind(Slot::Press(Button::Boot)),
-        Setting::Bind(Slot::ButtonHold(Button::Boot)),
-        Setting::Bind(Slot::HomeHold),
-        Setting::Bind(Slot::PowerPress),
-    ],
-];
+/// The Keys tab's rows: the page keys, then the others.
+const KEYS: [Key; 7] = [Key::Prev, Key::Next, Key::VolumeUp, Key::VolumeDown, Key::Boot, Key::Home, Key::Power];
+
+/// What a key does when pressed, or when held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    /// The user sets it.
+    Slot(Slot),
+    /// The firmware does this whatever the settings say.
+    Fixed(Command),
+}
+
+impl Binding {
+    const fn command(self, controls: &Controls) -> Command {
+        match self {
+            Binding::Slot(slot) => controls.get(slot),
+            Binding::Fixed(command) => command,
+        }
+    }
+}
+
+/// `key`'s press and hold.
+const fn bindings(key: Key) -> [Binding; 2] {
+    match (key, Button::of(key)) {
+        (_, Some(button)) => [Binding::Slot(Slot::Press(button)), Binding::Slot(Slot::ButtonHold(button))],
+        (Key::Home, None) => [Binding::Fixed(Command::Home), Binding::Slot(Slot::HomeHold)],
+        // Only POWER is left: `Button::of` has the others.
+        (Key::Power | Key::Prev | Key::Next | Key::VolumeUp | Key::VolumeDown | Key::Boot, None) => [Binding::Slot(Slot::PowerPress), Binding::Fixed(Command::Sleep)],
+    }
+}
+
+const fn key_label(key: Key) -> &'static str {
+    match key {
+        Key::Prev => s::KEY_PREV,
+        Key::Next => s::KEY_NEXT,
+        Key::VolumeUp => s::KEY_VOLUME_UP,
+        Key::VolumeDown => s::KEY_VOLUME_DOWN,
+        Key::Boot => s::KEY_BOOT,
+        Key::Home => s::KEY_HOME,
+        Key::Power => s::KEY_POWER,
+    }
+}
+
+/// Bytes for "Hold: " and the longest command's name.
+type HoldLine = Buf<32>;
+
+/// The value of `key`'s row: its press, then "Hold: ...". An action set to
+/// Nothing is left out, and a key with neither shows "–".
+fn key_lines(controls: &Controls, key: Key) -> (Option<&'static str>, Option<HoldLine>) {
+    let [press, hold] = bindings(key).map(|binding| binding.command(controls)).map(|command| (command != Command::Nothing).then(|| command_label(command)));
+    let hold = hold.map(|label| {
+        let mut line = HoldLine::new();
+        line.write_cut(format_args!("{}: {label}", s::HOLD));
+        line
+    });
+    (press, hold)
+}
 
 /// The touch area rows for `layout`: the middle area only in three.
 fn area_rows(layout: Layout) -> &'static [Setting] {
@@ -124,9 +165,8 @@ fn setting_rows<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls
 pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Controls, page: u8) {
     strip(frame, false);
     frame.header(s::CONTROLS, true);
-    frame.pager(u16::from(page), u16::from(PAGES));
+    frame.tabs(&s::CONTROLS_TABS, page);
     if page == 0 {
-        frame.group(s::TOUCH_AREAS, None);
         // The diagram shows the chosen layout and what each tap does.
         let zones = controls.layout.zones(SCREEN_SIZE).map(|(rect, area)| {
             let label = match controls.tap(area) {
@@ -141,11 +181,33 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls
             foot_note(frame, s::TWO_AREAS_NOTE);
         }
     } else {
-        frame.group(s::BUTTONS, None);
-        let rows = BUTTON_ROWS.get(usize::from(page - 1)).copied().unwrap_or(&[]);
-        setting_rows(frame, &controls, rows);
-        foot_note(frame, s::HOLD_NOTE);
+        for (i, &key) in KEYS.iter().enumerate() {
+            let (press, hold) = key_lines(&controls, key);
+            let hold = hold.as_ref().map(Buf::as_str);
+            let row = Row::link(key_label(key), open(Screen::ControlKey(key)));
+            let row = match press {
+                Some(press) => row.values(press, hold),
+                None => row.values(hold.unwrap_or(s::NO_ACTION), None),
+            };
+            frame.row(&row, i + 1 < KEYS.len());
+        }
     }
+}
+
+/// One key's press and hold (`13-settings-controls-key.html`). One that the
+/// firmware fixes shows without a chevron and takes no tap.
+pub fn key<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Controls, key: Key) {
+    strip(frame, false);
+    frame.header(key_label(key), true);
+    let [press, hold] = bindings(key);
+    for (label, binding, divider) in [(s::PRESS, press, true), (s::HOLD, hold, false)] {
+        let row = match binding {
+            Binding::Slot(slot) => Row::link(label, open(Screen::ControlPick(Setting::Bind(slot)))),
+            Binding::Fixed(_) => Row { action: None, ..Row::act(label, Action::Nothing) },
+        };
+        frame.row(&row.value(command_label(binding.command(&controls))), divider);
+    }
+    foot_note(frame, s::HOLD_NOTE);
 }
 
 /// The choices of one Controls row, the current one checked. A pick saves
@@ -174,45 +236,114 @@ pub fn pick<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Co
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use alloc::{string::String, vec::Vec};
 
-    /// Every row and picker label fits the screen at once: a page's rows
-    /// plus its foot note and pager stay above the bottom.
+    use super::*;
+    use crate::{
+        gfx::{IconSize, text},
+        view::{CONTENT_WIDTH, NullTarget},
+    };
+
+    /// The slots the Keys tab leads to, in order.
+    fn key_slots() -> Vec<Slot> {
+        KEYS.into_iter()
+            .flat_map(bindings)
+            .filter_map(|binding| match binding {
+                Binding::Slot(slot) => Some(slot),
+                Binding::Fixed(_) => None,
+            })
+            .collect()
+    }
+
+    /// Every tab, key screen and picker fits the screen at once: its rows,
+    /// foot note and tabs don't meet.
     #[test]
-    fn every_page_and_picker_fits() {
-        use crate::view::NullTarget;
+    fn every_tab_key_and_picker_fits() {
+        let fits = |what: &dyn core::fmt::Debug, build: &dyn Fn(&mut Frame<'_, NullTarget>)| {
+            let mut target = NullTarget;
+            let mut frame = Frame::draw(&mut target);
+            build(&mut frame);
+            assert!(frame.rest().size.height > 0, "{what:?} overflows");
+        };
         for layout in [Layout::Three, Layout::Two] {
             let controls = Controls { layout, ..Controls::default() };
             for page in 0..PAGES {
-                let mut target = NullTarget;
-                let mut frame = Frame::draw(&mut target);
-                settings(&mut frame, controls, page);
-                assert!(frame.rest().size.height > 0, "{layout:?} page {page} overflows");
+                fits(&(layout, page), &|frame| settings(frame, controls, page));
             }
         }
-        let settings_all = area_rows(Layout::Three).iter().chain(BUTTON_ROWS.iter().flat_map(|r| r.iter()));
-        for &setting in settings_all {
-            let mut target = NullTarget;
-            let mut frame = Frame::draw(&mut target);
-            pick(&mut frame, Controls::default(), setting);
-            assert!(frame.rest().size.height > 0, "{setting:?} picker overflows");
+        for which in KEYS {
+            fits(&which, &|frame| key(frame, Controls::default(), which));
+        }
+        for setting in area_rows(Layout::Three).iter().copied().chain(key_slots().into_iter().map(Setting::Bind)) {
+            fits(&setting, &|frame| pick(frame, Controls::default(), setting));
         }
     }
 
     #[test]
     fn the_rows_cover_every_slot_once() {
-        let slots: alloc::vec::Vec<Slot> = area_rows(Layout::Three)
-            .iter()
-            .chain(BUTTON_ROWS.iter().flat_map(|r| r.iter()))
-            .filter_map(|&s| match s {
-                Setting::Bind(slot) => Some(slot),
-                Setting::Layout => None,
-            })
-            .collect();
+        let areas = area_rows(Layout::Three).iter().filter_map(|&s| match s {
+            Setting::Bind(slot) => Some(slot),
+            Setting::Layout => None,
+        });
+        let slots: Vec<Slot> = areas.chain(key_slots()).collect();
         assert_eq!(slots.len(), Slot::ALL.len());
         for (i, slot) in slots.iter().enumerate() {
             assert!(!slots[i + 1..].contains(slot), "{slot:?} twice");
         }
         assert!(!area_rows(Layout::Two).contains(&Setting::Bind(Slot::Hold(Area::Middle))), "no middle area in two");
+        assert!(Key::ALL.iter().all(|key| KEYS.contains(key)), "every key has a row");
+    }
+
+    fn lines(controls: &Controls, key: Key) -> (Option<&'static str>, Option<String>) {
+        let (press, hold) = key_lines(controls, key);
+        (press, hold.map(|line| String::from(line.as_str())))
+    }
+
+    #[test]
+    fn a_key_row_leaves_out_what_is_not_set() {
+        let hold = |text: &str| Some(String::from(text));
+        let c = Controls::default().with(Slot::ButtonHold(Button::Next), Command::NextChapter).with(Slot::Press(Button::VolumeDown), Command::Nothing).with(Slot::ButtonHold(Button::VolumeDown), Command::ReaderMenu);
+        assert_eq!(lines(&c, Key::Prev), (Some("Previous page"), None));
+        assert_eq!(lines(&c, Key::Next), (Some("Next page"), hold("Hold: Next chapter")));
+        assert_eq!(lines(&c, Key::VolumeDown), (None, hold("Hold: Reader menu")));
+        assert_eq!(lines(&c, Key::Boot), (None, None));
+        // The fixed halves show whatever is set beside them.
+        assert_eq!(lines(&c, Key::Home), (Some("Home"), hold("Hold: Frontlight")));
+        assert_eq!(lines(&c, Key::Power), (None, hold("Hold: Sleep")));
+        assert_eq!(lines(&c.with(Slot::HomeHold, Command::Nothing), Key::Home), (Some("Home"), None));
+    }
+
+    #[test]
+    fn every_key_line_fits_beside_the_longest_label() {
+        let label = KEYS.into_iter().map(|key| text::REGULAR_30.width(key_label(key))).max().expect("seven keys");
+        // The label, a 24 px gap, the value, a gap and the chevron.
+        let room = CONTENT_WIDTH as i32 - label - 24 - 24 - IconSize::M as i32;
+        for command in Command::ALL {
+            for key in KEYS {
+                let controls = key_slots().into_iter().fold(Controls::default(), |c, slot| c.with(slot, command));
+                let (press, hold) = lines(&controls, key);
+                let full = alloc::format!("Hold: {}", command_label(command));
+                // Whole, not cut to the buffer.
+                assert!(key == Key::Power || command == Command::Nothing || hold.as_ref() == Some(&full), "{hold:?}");
+                for line in press.into_iter().chain(hold.as_deref()) {
+                    let width = text::REGULAR_26.width(line);
+                    assert!(width <= room, "{line:?} is {width} px wide, room for {room}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fixed_action_takes_no_tap() {
+        // Rows of 96 px under the strip and the header.
+        let hit = |which, row: i32| {
+            let mut frame = Frame::hit_test(Point::new(300, 2 + 48 + 96 + row * 96 + 48));
+            key(&mut frame, Controls::default(), which);
+            frame.hit()
+        };
+        let pick = |slot| Some(open(Screen::ControlPick(Setting::Bind(slot))));
+        assert_eq!([hit(Key::Home, 0), hit(Key::Home, 1)], [None, pick(Slot::HomeHold)]);
+        assert_eq!([hit(Key::Power, 0), hit(Key::Power, 1)], [pick(Slot::PowerPress), None]);
+        assert_eq!([hit(Key::Next, 0), hit(Key::Next, 1)], [pick(Slot::Press(Button::Next)), pick(Slot::ButtonHold(Button::Next))]);
     }
 }

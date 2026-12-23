@@ -39,6 +39,8 @@ pub enum Event {
     KeyHold(Key),
     Tap(Point),
     LongPress(Point),
+    /// The finger of a `LongPress` left the screen: what it repeats stops.
+    LongPressEnd,
     Swipe(Swipe),
     /// A swipe down from the top edge: opens the frontlight pull-down.
     PullDown,
@@ -94,8 +96,10 @@ struct Touch {
     since: u64,
     /// Moved past the tap slop: it can't be a tap or a long press now.
     moved: bool,
-    /// The long press already fired.
+    /// The long press already fired, or must not fire (`drop_presses`).
     held: bool,
+    /// The long press was reported, so its end is too.
+    reported: bool,
 }
 
 /// The gesture recognizer. Keep one and call `update` with every sample.
@@ -165,6 +169,7 @@ impl Gestures {
         self.power_press = false;
         if let Some(touch) = &mut self.touch {
             touch.held = true;
+            touch.reported = false;
         }
     }
 
@@ -221,12 +226,13 @@ impl Gestures {
         }
 
         match (self.touch.as_mut(), now.touch) {
-            (None, Some(p)) => self.touch = Some(Touch { start: p, since: now_ms, moved: false, held: false }),
+            (None, Some(p)) => self.touch = Some(Touch { start: p, since: now_ms, moved: false, held: false, reported: false }),
             (Some(t), Some(p)) => {
                 let d = p - t.start;
                 t.moved |= d.x.abs() > TAP_SLOP || d.y.abs() > TAP_SLOP;
                 if !t.moved && !t.held && now_ms - t.since >= HOLD_MS {
                     t.held = true;
+                    t.reported = true;
                     emit(Event::LongPress(t.start));
                 }
             }
@@ -236,6 +242,9 @@ impl Gestures {
                 let d = end - t.start;
                 if t.held {
                     // The long press was the gesture.
+                    if t.reported {
+                        emit(Event::LongPressEnd);
+                    }
                 } else if d.x.abs().max(d.y.abs()) >= SWIPE_MIN {
                     let swipe = match (d.x.abs() >= d.y.abs(), d.x > 0, d.y > 0) {
                         (true, true, _) => Swipe::Right,
@@ -303,7 +312,10 @@ mod tests {
     #[test]
     fn a_held_touch_is_one_long_press_and_no_tap() {
         let events = run(&[(0, touch(100, 200)), (300, touch(100, 200)), (620, touch(101, 200)), (900, touch(101, 200)), (920, NONE)]);
-        assert_eq!(events, [Event::LongPress(Point::new(100, 200))]);
+        assert_eq!(events, [Event::LongPress(Point::new(100, 200)), Event::LongPressEnd]);
+        // It ends where the finger lifts, wherever that is by then.
+        let events = run(&[(0, touch(100, 200)), (620, touch(100, 200)), (700, touch(400, 200)), (900, NONE), (920, NONE)]);
+        assert_eq!(events, [Event::LongPress(Point::new(100, 200)), Event::LongPressEnd]);
     }
 
     #[test]

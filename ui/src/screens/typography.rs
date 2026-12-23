@@ -1,7 +1,7 @@
-//! The typography panel in three pages, Text, Layout and Features
-//! (`09-typography.html`, `09-typography-2.html`, rearranged), the font list,
-//! the stepper screen (`09-typography-size.html`) that sets each number on
-//! them, and Ruled Lines (`11-ruled-lines.html`). Only Focus reading still opens a stub.
+//! The typography panel in three tabs, Style, Layout and Features
+//! (`09-typography*.html`), whose numbers change in their row, the font
+//! list, and Ruled Lines (`11-ruled-lines.html`). Only Focus reading still
+//! opens a stub.
 
 use core::fmt::Write as _;
 
@@ -12,8 +12,7 @@ use crate::{
     SCREEN_SIZE,
     fonts::{self, Family},
     gfx::{
-        INK, Icon, IconSize,
-        text::{self, Align, Buf},
+        text::Buf,
     },
     nav::{Action, FONT_ROWS, Screen, Stepped, Stub},
     reader::{
@@ -23,57 +22,57 @@ use crate::{
     },
     ruled::{self, Darkness, Style},
     strings as s,
-    view::{self, Control, Frame, Row},
+    view::{Control, Frame, Row},
 };
 
-/// Height of the panel's preview box. 38 px under `view::PREVIEW` is what
-/// the Layout page's seven rows overflowed by: they now end exactly where
-/// the pager starts. At the default size the box shows three lines of sample
-/// text where the steppers' shows four. The same on all three pages, so the
-/// box doesn't change height as the pages turn.
-const PANEL_PREVIEW: u32 = view::PREVIEW - 38;
+/// The panel's tabs.
+pub const PAGES: u8 = s::TYPOGRAPHY_TABS.len() as u8;
 
-pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, page: u8) {
+/// Height of the panel's preview box (`.preview.short`): four lines of
+/// sample text at the default size. The Layout tab's seven rows then end
+/// 48 px above the tabs. The same on every tab, so the box keeps its height.
+const PANEL_PREVIEW: u32 = 228;
+
+/// The panel's tab `page`. `chosen` is the number whose row has - and +;
+/// `how` draws the sample.
+pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, page: u8, chosen: Option<Stepped>, how: Preview) {
     strip(frame, false);
     frame.header(s::TYPOGRAPHY, true);
     let inner = frame.preview_of(PANEL_PREVIEW);
-    // A new screen comes with a full update, so the preview may be gray.
-    preview(frame, inner, engine, settings, Preview::AsSet, None);
-    let other = open(Screen::Stub(Stub::TypographyOption));
+    preview(frame, inner, engine, settings, how, None);
+    frame.tabs(&s::TYPOGRAPHY_TABS, page);
     let render = engine.map_or(Render::default(), FontEngine::render);
+    let number = |frame: &mut Frame<'_, D>, which, divider| number_row(frame, which, chosen == Some(which), settings, render, divider);
     match page {
         0 => {
-            frame.group(s::TEXT, None);
             let family = engine.map_or(fonts::BUILTIN, FontEngine::family);
             frame.row(&Row::link(s::FONT, open(Screen::Fonts { page: 0 })).value(family), true);
-            value_row(frame, Stepped::Size, settings, render, true);
+            number(frame, Stepped::Size, true);
             // Line spacing stays here, not under Layout: it's the one I change often.
-            value_row(frame, Stepped::LineSpacing, settings, render, true);
-            value_row(frame, Stepped::Weight, settings, render, true);
+            number(frame, Stepped::LineSpacing, true);
+            number(frame, Stepped::Weight, true);
             // Darkness only shows in gray edges, so its row is there only
-            // while anti-aliasing is on; off, the toggle ends the page.
+            // while anti-aliasing is on; off, the toggle ends the tab.
             let row = frame.setting(s::ANTI_ALIASING, Control::Toggle(render.antialias), render.antialias);
             frame.tappable(row, Action::SetAntiAlias(!render.antialias));
             if render.antialias {
-                value_row(frame, Stepped::Darkness, settings, render, false);
+                number(frame, Stepped::Darkness, false);
             }
         }
         1 => {
-            frame.group(s::LAYOUT, None);
             // Alignment leads: it's the one of these changed most.
             frame.choice(s::ALIGNMENT, &s::ALIGNMENTS, usize::from(settings.justify), &[Action::SetJustify(false), Action::SetJustify(true)], true);
             let rows = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin));
             for (i, which) in rows.enumerate() {
-                value_row(frame, which, settings, render, i < 5);
+                number(frame, which, i < 5);
             }
         }
         _ => {
-            frame.group(s::FEATURES, None);
             // Focus reading isn't built yet: a tap opens the stub that says so.
             let toggles = [
                 (s::HYPHENATION, settings.hyphenate, Action::SetHyphenation(!settings.hyphenate)),
                 (s::BOOK_FONTS, settings.book_fonts, Action::SetBookFonts(!settings.book_fonts)),
-                (s::FOCUS_READING, false, other),
+                (s::FOCUS_READING, false, open(Screen::Stub(Stub::TypographyOption))),
             ];
             for (label, on, action) in toggles {
                 let row = frame.setting(label, Control::Toggle(on), true);
@@ -85,7 +84,6 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
             frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), false);
         }
     }
-    frame.pager(u16::from(page), 3);
 }
 
 /// Writes `v` sixteenths as a number with up to two decimals: "0.25", "1",
@@ -138,57 +136,46 @@ pub fn font_list<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, familie
     }
 }
 
-/// Width of the size field between - and + (`.field.num`).
-const FIELD: u32 = 260;
-/// The - and + buttons (`.iconbtn`).
-const BUTTON: u32 = 96;
-/// Space between them (`--sp-3`).
-const GAP: i32 = 24;
-
 /// How a stepped value reads and steps.
 struct Spec {
     title: &'static str,
     unit: &'static str,
-    note: &'static str,
     /// What one - or + changes, in the value's units.
     by: i8,
-    preview: Preview,
 }
 
-/// How a screen draws its sample text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Preview {
+/// How the panel draws its sample text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preview {
     /// As the Anti-aliasing setting says, so the sample looks like the
     /// book's page: grays when it's on, black and white when it's off.
     /// Darkness and weight need it, since they only show in the edges.
+    #[default]
     AsSet,
-    /// Black and white whatever the setting: the steppers that move text
-    /// update the panel the fast way, which shows no grays.
+    /// Black and white whatever the setting: steps that move text update
+    /// the panel the fast way, which shows no grays.
     Fast,
 }
 
-fn spec(which: Stepped) -> Spec {
-    let plain = |title, unit, note, by| Spec { title, unit, note, by, preview: Preview::Fast };
-    match which {
-        Stepped::Size => plain(s::SIZE, s::PX, s::SIZE_NOTE, 1),
-        Stepped::LineSpacing => plain(s::LINE_SPACING, "", s::LINE_SPACING_NOTE, 10),
-        Stepped::Margin(Side::Top) => plain(s::TOP_MARGIN, s::PX, s::END_MARGIN_NOTE, 4),
-        Stepped::Margin(Side::Bottom) => plain(s::BOTTOM_MARGIN, s::PX, s::END_MARGIN_NOTE, 4),
-        Stepped::Margin(Side::Left) => plain(s::LEFT_MARGIN, s::PX, s::SIDE_MARGIN_NOTE, 4),
-        Stepped::Margin(Side::Right) => plain(s::RIGHT_MARGIN, s::PX, s::SIDE_MARGIN_NOTE, 4),
-        Stepped::ParagraphSpacing => plain(s::PARAGRAPH_SPACING, s::LINES, s::PARAGRAPH_SPACING_NOTE, 4),
+const fn spec(which: Stepped) -> Spec {
+    let (title, unit, by) = match which {
+        Stepped::Size => (s::SIZE, s::PX, 1),
+        Stepped::LineSpacing => (s::LINE_SPACING, "", 10),
+        Stepped::Margin(Side::Top) => (s::TOP_MARGIN, s::PX, 4),
+        Stepped::Margin(Side::Bottom) => (s::BOTTOM_MARGIN, s::PX, 4),
+        Stepped::Margin(Side::Left) => (s::LEFT_MARGIN, s::PX, 4),
+        Stepped::Margin(Side::Right) => (s::RIGHT_MARGIN, s::PX, 4),
+        Stepped::ParagraphSpacing => (s::PARAGRAPH_SPACING, s::LINES, 4),
         // 0.2 em: tenths round-trip through `Settings::indent`'s 1/16 em.
-        Stepped::Indent => plain(s::FIRST_LINE_INDENT, s::EM, s::INDENT_NOTE, 2),
-        // Its row is only there while anti-aliasing is on, so "as set" is
-        // a gray preview.
+        Stepped::Indent => (s::FIRST_LINE_INDENT, s::EM, 2),
         // The step is 10: it fits an `i8`.
-        Stepped::Darkness => Spec { title: s::TEXT_DARKNESS, unit: s::PERCENT_SIGN, note: s::DARKNESS_NOTE, by: DARKNESS_STEP as i8, preview: Preview::AsSet },
-        Stepped::Weight => Spec { title: s::TEXT_WEIGHT, unit: s::PX, note: s::WEIGHT_NOTE, by: 4, preview: Preview::AsSet },
-    }
+        Stepped::Darkness => (s::TEXT_DARKNESS, s::PERCENT_SIGN, DARKNESS_STEP as i8),
+        Stepped::Weight => (s::TEXT_WEIGHT, s::PX, 4),
+    };
+    Spec { title, unit, by }
 }
 
-/// `which`'s current value as a number, without its unit: the one place
-/// each value is formatted, for its row and its stepper alike.
+/// `which`'s current value as a number, without its unit.
 fn number(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
     let mut b = Buf::new();
     // Short numbers: they fit.
@@ -210,11 +197,16 @@ fn unit_gap(unit: &str) -> &'static str {
     if unit.is_empty() || unit == s::PERCENT_SIGN { "" } else { " " }
 }
 
-/// A panel row for `which`, its value and unit on the right, opening its
-/// stepper.
-fn value_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, which: Stepped, settings: &Settings, render: Render, divider: bool) {
+/// The row of a number: its value, which a tap puts - and + around, or those
+/// if it's `chosen`.
+fn number_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, which: Stepped, chosen: bool, settings: &Settings, render: Render, divider: bool) {
     let value = row_value(which, settings, render);
-    frame.row(&Row::link(spec(which).title, open(Screen::Step(which))).value(value.as_str()), divider);
+    let Spec { title, by, .. } = spec(which);
+    if chosen {
+        frame.step_row(title, value.as_str(), [Action::Step(which, -by), Action::Step(which, by)], divider);
+    } else {
+        frame.row(&Row::act(title, Action::Choose(which)).value(value.as_str()), divider);
+    }
 }
 
 /// What `which`'s panel row shows on the right: "32 px", "50%".
@@ -224,43 +216,6 @@ fn row_value(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
     // Short: fits.
     value.write_cut(format_args!("{}{}", unit_gap(sp.unit), sp.unit));
     value
-}
-
-/// The stepper screen for `which`: the preview, its value with - and +, and
-/// a note. Changes apply as they're made.
-pub fn stepper<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, which: Stepped) {
-    let sp = spec(which);
-    let render = engine.map_or(Render::default(), FontEngine::render);
-    let number = number(which, settings, render);
-    let number = number.as_str();
-    strip(frame, false);
-    frame.header(sp.title, true);
-    let inner = frame.preview();
-    preview(frame, inner, engine, settings, sp.preview, None);
-    let area = frame.take(48 + BUTTON);
-    let y = area.top_left.y + 48;
-    let total = 2 * BUTTON as i32 + FIELD as i32 + 2 * GAP;
-    let left = (SCREEN_SIZE.width as i32 - total) / 2;
-    for (x, icon, step) in [(left, Icon::Minus, -sp.by), (left + total - BUTTON as i32, Icon::Plus, sp.by)] {
-        let button = Rectangle::new(Point::new(x, y), Size::new(BUTTON, BUTTON));
-        let side = IconSize::L as i32;
-        frame.icon(icon, IconSize::L, button.top_left + Point::new((BUTTON as i32 - side) / 2, (BUTTON as i32 - side) / 2), INK);
-        frame.tappable(button, Action::Step(which, step));
-    }
-    let field_x = left + BUTTON as i32 + GAP;
-    let (big, unit) = (&text::BOLD_38, &text::REGULAR_30);
-    let gap = if unit_gap(sp.unit).is_empty() { 0 } else { 10 };
-    let width = big.width(number) + gap + unit.width(sp.unit);
-    let x = field_x + (FIELD as i32 - width) / 2;
-    frame.text(big, number, Point::new(x, y + (BUTTON as i32 - big.line_height()) / 2), FIELD, Align::Left, INK);
-    let ux = x + big.width(number) + gap;
-    frame.text(unit, sp.unit, Point::new(ux, y + (BUTTON as i32 - unit.line_height()) / 2 + 4), FIELD, Align::Left, INK);
-    let underline = Rectangle::new(Point::new(field_x, y + BUTTON as i32 - 2), Size::new(FIELD, 2));
-    frame.paint(|t| t.fill_solid(&underline, INK));
-    let note = &text::REGULAR_26;
-    let note_area = frame.take(16 + note.line_height() as u32);
-    let width = SCREEN_SIZE.width - 64;
-    frame.text(note, sp.note, Point::new(32, note_area.top_left.y + 16), width, Align::Center, INK);
 }
 
 /// The Ruled Lines settings, from Typography and the reader menu: a sample
@@ -330,6 +285,7 @@ fn preview<D: DrawTarget<Color = Gray4>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{gfx::text, reader::engine, view};
 
     #[test]
     fn sixteenths_print_short() {
@@ -358,13 +314,34 @@ mod tests {
     }
 
     #[test]
-    fn every_stepper_note_fits_its_line() {
-        // The note is one centered line; a longer one would be cut.
-        let width = (SCREEN_SIZE.width - 64) as i32;
-        let all = [Stepped::Size, Stepped::LineSpacing, Stepped::ParagraphSpacing, Stepped::Indent, Stepped::Darkness, Stepped::Weight];
-        for which in all.into_iter().chain(Side::ALL.map(Stepped::Margin)) {
-            let note = spec(which).note;
-            assert!(text::REGULAR_26.width(note) <= width, "{note:?} is {} px wide", text::REGULAR_26.width(note));
+    fn every_value_fits_between_minus_and_plus() {
+        let room = view::STEP_VALUE as i32;
+        let render = |darkness, weight16| Render { darkness, weight16, ..Render::default() };
+        let mut texts = alloc::vec::Vec::new();
+        for size in engine::SIZES {
+            texts.push(row_value(Stepped::Size, &Settings { size, ..Settings::default() }, Render::default()));
+        }
+        for line_height in layout::LINE_HEIGHTS {
+            texts.push(row_value(Stepped::LineSpacing, &Settings { line_height, ..Settings::default() }, Render::default()));
+        }
+        for paragraph_space in layout::PARAGRAPH_SPACES {
+            texts.push(row_value(Stepped::ParagraphSpacing, &Settings { paragraph_space, ..Settings::default() }, Render::default()));
+        }
+        for tenths in layout::INDENT_TENTHS {
+            texts.push(row_value(Stepped::Indent, &Settings { indent: layout::sixteenths(tenths), ..Settings::default() }, Render::default()));
+        }
+        for px in 0..=200 {
+            let mut settings = Settings::default();
+            settings.margins.set(Side::Top, px);
+            texts.push(row_value(Stepped::Margin(Side::Top), &settings, Render::default()));
+        }
+        for weight16 in (-16..=32).step_by(4) {
+            texts.push(row_value(Stepped::Weight, &Settings::default(), render(100, weight16)));
+        }
+        texts.push(row_value(Stepped::Darkness, &Settings::default(), render(100, 0)));
+        for text in &texts {
+            let width = text::REGULAR_26.width(text.as_str());
+            assert!(width <= room, "{:?} is {width} px wide", text.as_str());
         }
     }
 
@@ -373,13 +350,19 @@ mod tests {
     /// What a tap at `x` does down panel page `page`: each action with the
     /// rows (y) it covers, top to bottom.
     fn page_taps(page: u8, x: i32, antialias: bool) -> Taps {
+        taps_with(page, x, antialias, None)
+    }
+
+    /// `page_taps` with `chosen`'s row chosen.
+    fn taps_with(page: u8, x: i32, antialias: bool, chosen: Option<Stepped>) -> Taps {
         let engine = FontEngine::builtin();
         engine.set_render(Render { antialias, ..Render::default() });
         let mut runs = Taps::new();
         for y in 0..SCREEN_SIZE.height as i32 {
             let mut frame = Frame::hit_test(Point::new(x, y));
-            panel(&mut frame, Some(&engine), &Settings::default(), page);
-            let Some(action) = frame.hit() else { continue };
+            panel(&mut frame, Some(&engine), &Settings::default(), page, chosen, Preview::AsSet);
+            // The tabs have their own tests.
+            let Some(action) = frame.hit().filter(|action| !matches!(action, Action::Tab(_))) else { continue };
             match runs.last_mut() {
                 Some((last, rows)) if *last == action && rows.end == y => rows.end = y + 1,
                 _ => runs.push((action, y..y + 1)),
@@ -393,13 +376,13 @@ mod tests {
         taps.iter().all(|(_, rows)| rows.len() == 96) && taps.windows(2).all(|w| w[0].1.end == w[1].1.start)
     }
 
-    /// Where the pager's 96 px start: rows must end by here.
-    const PAGER_TOP: i32 = view::SAFE.top_left.y + view::SAFE.size.height as i32 - 96;
+    /// Where the tabs' 96 px start: rows must end by here.
+    const TABS_TOP: i32 = view::SAFE.top_left.y + view::SAFE.size.height as i32 - 96;
     /// A column inside the row labels, left of every control.
     const LABELS: i32 = 200;
 
     fn step(which: Stepped) -> Action {
-        open(Screen::Step(which))
+        Action::Choose(which)
     }
 
     fn actions(taps: &[(Action, core::ops::Range<i32>)]) -> alloc::vec::Vec<Action> {
@@ -407,12 +390,12 @@ mod tests {
     }
 
     #[test]
-    fn the_text_page_ends_with_anti_aliasing_and_darkness() {
+    fn the_style_tab_ends_with_anti_aliasing_and_darkness() {
         let on = page_taps(0, LABELS, true);
         let above = [open(Screen::Fonts { page: 0 }), step(Stepped::Size), step(Stepped::LineSpacing), step(Stepped::Weight)];
         assert_eq!(actions(&on), [&above[..], &[Action::SetAntiAlias(false), step(Stepped::Darkness)]].concat());
         assert!(stacked(&on), "{on:?}");
-        assert!(on[5].1.end <= PAGER_TOP);
+        assert!(on[5].1.end <= TABS_TOP);
         // Off: the toggle is the last row, in the same place, and nothing
         // under it takes a tap.
         let off = page_taps(0, LABELS, false);
@@ -428,12 +411,41 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_page_starts_with_alignment_and_fits_seven_rows() {
+    fn a_chosen_row_has_minus_and_plus_and_the_others_stay() {
+        let layout = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin));
+        let style = [Stepped::Size, Stepped::LineSpacing, Stepped::Weight, Stepped::Darkness];
+        for (page, which) in layout.map(|w| (1, w)).chain(style.map(|w| (0, w))) {
+            let by = spec(which).by;
+            // The + is 88 px wide and ends 8 px from the safe area's edge,
+            // the - is as wide, left of the value's 120 px.
+            let plus = view::SAFE.top_left.x + view::SAFE.size.width as i32 - 8 - 88;
+            let minus = plus - 120 - 88;
+            let plain = page_taps(page, LABELS, true);
+            let row = plain.iter().find(|(action, _)| *action == Action::Choose(which)).map(|(_, rows)| rows.clone()).expect("listed");
+            for (left, delta) in [(minus, -by), (plus, by)] {
+                for x in [left, left + 87] {
+                    let taps = taps_with(page, x, true, Some(which));
+                    let steps: alloc::vec::Vec<_> = taps.iter().filter(|(action, _)| matches!(action, Action::Step(..))).collect();
+                    assert_eq!(steps, [&(Action::Step(which, delta), row.clone())], "{which:?} at {x}");
+                }
+            }
+            // Its label and value take no tap; every other row is where it was.
+            for x in [LABELS, minus - 1, minus + 88, plus - 1, plus + 88] {
+                assert!(!taps_with(page, x, true, Some(which)).iter().any(|(_, rows)| rows.start < row.end && row.start < rows.end), "{which:?} at {x}");
+            }
+            let others: Taps = plain.into_iter().filter(|(action, _)| *action != Action::Choose(which)).collect();
+            assert_eq!(taps_with(page, LABELS, true, Some(which)), others, "{which:?}");
+        }
+    }
+
+    #[test]
+    fn the_layout_tab_starts_with_alignment_and_fits_seven_rows() {
         let labels = page_taps(1, LABELS, true);
         let rows = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin)).map(step);
         assert_eq!(actions(&labels), rows.collect::<alloc::vec::Vec<_>>());
         assert!(stacked(&labels), "{labels:?}");
-        assert!(labels[5].1.end <= PAGER_TOP, "the seventh row ends above the pager: {:?}", labels[5].1);
+        assert_eq!(TABS_TOP - labels[5].1.end, 48, "room above the tabs");
+        assert!(labels[5].1.end <= TABS_TOP, "the seventh row ends above the tabs: {:?}", labels[5].1);
         // Alignment is the row right above them: its label takes no tap, its
         // two buttons do. The last button is at the right margin.
         let right = page_taps(1, view::LEFT + view::CONTENT_WIDTH as i32 - 40, true);
@@ -473,28 +485,26 @@ mod tests {
         }
     }
 
-    /// The ink in the sample text of `which`'s stepper screen.
-    fn preview_ink(which: Stepped, antialias: bool) -> Ink {
+    /// The ink in the panel's sample text, drawn as `how` says.
+    fn preview_ink(how: Preview, antialias: bool) -> Ink {
         let engine = FontEngine::builtin();
         engine.set_render(Render { antialias, ..Render::default() });
         let mut ink = Ink::default();
         let mut frame = Frame::draw(&mut ink);
         let area = Rectangle::new(Point::new(40, 200), Size::new(600, 240));
-        preview(&mut frame, area, Some(&engine), &Settings::default(), spec(which).preview, None);
+        preview(&mut frame, area, Some(&engine), &Settings::default(), how, None);
         ink
     }
 
     #[test]
     fn previews_follow_anti_aliasing_where_it_shows() {
-        // Darkness and weight show the sample as the book will look.
-        for which in [Stepped::Darkness, Stepped::Weight] {
-            let on = preview_ink(which, true);
-            assert!(on.black > 0 && on.gray > 0, "{which:?} on: grays");
-            let off = preview_ink(which, false);
-            assert!(off.black > 0 && off.gray == 0, "{which:?} off: black and white only");
-        }
-        // The others update the fast way: black and white even when it's on.
-        let size = preview_ink(Stepped::Size, true);
-        assert!(size.black > 0 && size.gray == 0);
+        let on = preview_ink(Preview::AsSet, true);
+        assert!(on.black > 0 && on.gray > 0, "on: grays");
+        let off = preview_ink(Preview::AsSet, false);
+        assert!(off.black > 0 && off.gray == 0, "off: black and white only");
+        // The fast way: black and white even when it's on. Which steps take
+        // it is `Ui`'s to say (`steps_draw_the_preview_fast_or_gray`).
+        let fast = preview_ink(Preview::Fast, true);
+        assert!(fast.black > 0 && fast.gray == 0);
     }
 }

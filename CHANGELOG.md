@@ -5,6 +5,7 @@ Each release on GitHub uses its section from this file as its notes.
 ## Unreleased
 
 - A short press of POWER can be set under Controls.
+- Settings screens have named tabs, and numbers change in their row.
 
 ## v0.5.2
 

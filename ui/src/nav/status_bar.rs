@@ -91,7 +91,7 @@ mod tests {
     type Ui = super::super::Ui<MemStorage>;
 
     const PATH: &str = "/.kinda/statusbar.conf";
-    /// The preview box ends here, and a slot's or an item's rows start.
+    /// The preview box ends here, and the rows start.
     const ROWS_Y: i32 = 2 + 48 + 96 + 274;
     const TOP_RIGHT: SlotId = SlotId { edge: Edge::Top, place: Place::Right };
 
@@ -119,8 +119,8 @@ mod tests {
                 if edge == Edge::Bottom {
                     ui.handle(Event::Key(Key::Next));
                 }
-                // Under the group title: Show, Text size, Separators, the slots.
-                tap_row(&mut ui, ROWS_Y + 64, 3 + place_row);
+                // The rows: Show, Text size, Separators, the slots.
+                tap_row(&mut ui, ROWS_Y, 3 + place_row);
                 assert_eq!(ui.screen(), Screen::StatusSlot(slot));
                 for held in 0..3 {
                     // The Add row sits under the items.
@@ -195,11 +195,11 @@ mod tests {
         let mut ui = new();
         ui.act(Action::Open(Screen::StatusBar { page: 0 }));
         rendered(&mut ui);
-        tap_row(&mut ui, ROWS_Y + 64, 0); // Show
+        tap_row(&mut ui, ROWS_Y, 0); // Show
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        tap(&mut ui, 600, ROWS_Y + 64 + 96 + 48); // L
+        tap(&mut ui, 600, ROWS_Y + 96 + 48); // L
         ui.handle(Event::Key(Key::Next));
-        tap_row(&mut ui, ROWS_Y + 64, 2); // Separators
+        tap_row(&mut ui, ROWS_Y, 2); // Separators
         let ui = restarted(&mut ui);
         let (top, bottom) = (ui.status_bar.bar(Edge::Top), ui.status_bar.bar(Edge::Bottom));
         assert_eq!((top.shown(), top.text_size(), top.separators()), (false, TextSize::Large, false));

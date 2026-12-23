@@ -53,6 +53,15 @@ pub const RADIUS: u32 = 12;
 pub const RADIUS_S: u32 = 6;
 /// A square icon button (`.iconbtn`, the row height).
 const ICON_BUTTON: u32 = 96;
+/// The active tab's bar, over the light line above the labels (`.tabs-b > .on`).
+const TAB_BAR: u32 = 5;
+/// The - and + of a chosen number's row, the value between them, and the
+/// space right of the + (`.row.step`).
+const STEP_BUTTON: u32 = 88;
+pub(crate) const STEP_VALUE: u32 = 120;
+const STEP_RIGHT: u32 = 8;
+/// From one line of a two-line value to the next (`.row.tall .value`).
+const VALUE_LINE: i32 = 36;
 /// Gap between a row's parts (`.row` gap).
 const ROW_GAP: i32 = 24;
 /// Indent per nesting level of a contents row (`.row.l1`).
@@ -401,6 +410,32 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
     }
 
+    /// A settings screen's tabs, at the bottom where a list has its pager
+    /// (`bottom_tabs`): the light line, and under it a label for each tab,
+    /// the one at `on` bold under a black bar. Each takes taps over its full
+    /// width and height.
+    pub fn tabs(&mut self, labels: &[&str], on: u8) {
+        let area = self.take_bottom(FOOTER);
+        let y = area.top_left.y;
+        let line = Rectangle::new(Point::new(LEFT, y), Size::new(CONTENT_WIDTH, LINE));
+        self.paint(|t| t.fill_solid(&line, STROKE));
+        // Fits: a screen has two or three tabs.
+        let count = labels.len() as u32;
+        for ((page, i), label) in (0u8..).zip(0u32..).zip(labels) {
+            // Fits: at most the content width (616 px). Rounded this way, the
+            // tabs meet with no gap whatever their number.
+            let (start, end) = (i * CONTENT_WIDTH / count, (i + 1) * CONTENT_WIDTH / count);
+            let tab = Rectangle::new(Point::new(LEFT + start as i32, y), Size::new(end - start, FOOTER));
+            let font = if page == on { &text::BOLD_30 } else { &text::REGULAR_30 };
+            if page == on {
+                self.paint(|t| t.fill_solid(&Rectangle::new(tab.top_left, Size::new(tab.size.width, TAB_BAR)), INK));
+            }
+            let top = y + (FOOTER as i32 - font.line_height()) / 2;
+            self.text(font, label, Point::new(tab.top_left.x, top), tab.size.width, Align::Center, INK);
+            self.tappable(tab, Action::Tab(page));
+        }
+    }
+
     /// Home's last row: Settings left, "..." right (`homebar`).
     pub fn homebar(&mut self, settings: Action, more: Action) {
         let area = self.take_bottom(FOOTER);
@@ -461,8 +496,13 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         if let Some(value) = row.value {
             let font = &text::REGULAR_26;
             let label_w = if row.cut_value { text::REGULAR_30.width(row.label) + ROW_GAP } else { 0 };
-            let w = font.width(value).min(right - left - label_w).max(0);
-            self.text(font, value, Point::new(right - w, y + (h - font.line_height()) / 2), w as u32, Align::Right, INK);
+            let w = font.width(value).max(row.value_2.map_or(0, |v| font.width(v))).min(right - left - label_w).max(0);
+            let middle = y + (h - font.line_height()) / 2;
+            let top = if row.value_2.is_some() { middle - VALUE_LINE / 2 } else { middle };
+            self.text(font, value, Point::new(right - w, top), w as u32, Align::Right, INK);
+            if let Some(second) = row.value_2 {
+                self.text(font, second, Point::new(right - w, top + VALUE_LINE), w as u32, Align::Right, INK);
+            }
             right -= w + ROW_GAP;
         }
         let label = if row.current || row.bold { &text::BOLD_30 } else { &text::REGULAR_30 };
@@ -481,6 +521,32 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         }
         if let Some(action) = row.action {
             self.tappable(area, action);
+        }
+    }
+
+    /// The row of a number while it's chosen: - and + around its value
+    /// (`.row.step`).
+    pub fn step_row(&mut self, label: &str, value: &str, [minus, plus]: [Action; 2], divider: bool) {
+        let area = self.take(RowKind::Plain.height());
+        let y = area.top_left.y;
+        let h = RowKind::Plain.height() as i32;
+        let button = Size::new(STEP_BUTTON, RowKind::Plain.height());
+        let right = SAFE.top_left.x + (SAFE.size.width - STEP_RIGHT) as i32;
+        let plus_x = right - STEP_BUTTON as i32;
+        let value_x = plus_x - STEP_VALUE as i32;
+        let minus_x = value_x - STEP_BUTTON as i32;
+        let font = &text::REGULAR_30;
+        // Fits: the - starts right of the margin.
+        self.text(font, label, Point::new(LEFT, y + (h - font.line_height()) / 2), (minus_x - LEFT) as u32, Align::Left, INK);
+        for (x, icon, action) in [(minus_x, Icon::Minus, minus), (plus_x, Icon::Plus, plus)] {
+            let target = Rectangle::new(Point::new(x, y), button);
+            self.icon_in(icon, IconSize::M, target);
+            self.tappable(target, action);
+        }
+        let font = &text::REGULAR_26;
+        self.text(font, value, Point::new(value_x, y + (h - font.line_height()) / 2), STEP_VALUE, Align::Center, INK);
+        if divider {
+            self.paint(|t| gfx::dotted_line(t, LEFT, y + h - 1, CONTENT_WIDTH, INK));
         }
     }
 
@@ -687,7 +753,7 @@ impl Frame<'static, NullTarget> {
 pub enum RowKind {
     /// 96 px: one line.
     Plain,
-    /// 120 px: a title and one line under it.
+    /// 120 px: a title and one line under it, or a value of two lines.
     Tall,
 }
 
@@ -707,6 +773,8 @@ pub struct Row<'a> {
     pub label: &'a str,
     pub sub: Option<&'a str>,
     pub value: Option<&'a str>,
+    /// A second line under `value`, in a tall row.
+    pub value_2: Option<&'a str>,
     /// Cut a long value, not the label, when both don't fit.
     pub cut_value: bool,
     pub lead: Option<Icon>,
@@ -727,7 +795,7 @@ pub struct Row<'a> {
 impl<'a> Row<'a> {
     /// A row that opens `action`, with a chevron.
     pub const fn link(label: &'a str, action: Action) -> Self {
-        Self { label, sub: None, value: None, cut_value: false, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
+        Self { label, sub: None, value: None, value_2: None, cut_value: false, lead: None, lead_slot: false, kind: RowKind::Plain, chevron: true, action: Some(action), level: 0, current: false, bold: false }
     }
 
     /// A row that does `action` in place, without a chevron.
@@ -749,6 +817,11 @@ impl<'a> Row<'a> {
     /// "Value >": the current value before the chevron.
     pub const fn value(self, value: &'a str) -> Self {
         Self { value: Some(value), ..self }
+    }
+
+    /// A tall row whose value has up to two lines.
+    pub const fn values(self, first: &'a str, second: Option<&'a str>) -> Self {
+        Self { value_2: second, kind: RowKind::Tall, ..self.value(first) }
     }
 
     /// `value`, cut to the room the label leaves: for a list of any length

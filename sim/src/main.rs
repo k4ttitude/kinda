@@ -344,6 +344,26 @@ fn copy_card(from: &Path, to: &Path) -> std::io::Result<()> {
 /// opened yet: under the strip (48 px) and the "Pick a book" area (560 px).
 const HOME_LIBRARY_NO_BOOK_Y: i32 = 48 + 560 + 32;
 
+/// The middle of row `row` on a Typography tab: under the strip, the header
+/// and the 252 px the preview takes.
+const fn panel_y(row: i32) -> i32 {
+    2 + 48 + 96 + 252 + row * 96 + 48
+}
+
+/// A tap on a Typography tab's row `row`.
+const fn panel(x: i32, row: i32) -> Event {
+    Event::Tap(Point::new(x, panel_y(row)))
+}
+
+/// The - and the + of a chosen Typography row.
+const MINUS_X: i32 = 422;
+const PLUS_X: i32 = 630;
+
+/// A tap on tab `i` of `count`, at the bottom of a settings screen.
+const fn tab(i: i32, count: i32) -> Event {
+    Event::Tap(Point::new(34 + (2 * i + 1) * 616 / (2 * count), 1166))
+}
+
 #[expect(clippy::too_many_lines, reason = "a flat script of screenshots, one after another")]
 fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
@@ -405,29 +425,26 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("reader-defaults-2", Some(tap(300, 2 + 48 + 96 + 120 + 60))),
         ("typography", Some(tap(300, 2 + 48 + 96 + 48))),
         ("typography-2", Some(Event::Key(Key::Next))),
-        ("typography-1", Some(Event::Key(Key::Prev))),
-        ("fonts", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 48))),
+        ("typography-1", Some(tab(0, 3))),
+        ("fonts", Some(panel(300, 0))),
         ("fonts-picked", Some(tap(300, 2 + 48 + 96 + 4 * 120 + 60))),
-        ("size", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 96 + 48))),
-        ("size-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("size-plus-2", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("size-minus", Some(tap(140, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("typography-after-size", Some(tap(40, 90))),
-        ("line-spacing", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 2 * 96 + 48))),
-        ("line-spacing-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("typography-after-line-spacing", Some(tap(40, 90))),
-        ("darkness", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48))),
-        ("darkness-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("typography-after-darkness", Some(tap(40, 90))),
-        ("anti-aliasing-off", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
-        ("anti-aliasing-on", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
-        ("typography-2-again", Some(Event::Key(Key::Next))),
-        ("left-margin", Some(tap(300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48))),
-        ("left-margin-plus", Some(tap(544, 2 + 48 + 96 + 274 + 48 + 48))),
-        ("layout-after-margin", Some(tap(40, 90))),
-        ("typography-3", Some(Event::Key(Key::Next))),
-        ("hinting-light", Some(tap(466, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
-        ("hinting-full", Some(tap(600, 2 + 48 + 96 + 236 + 64 + 4 * 96 + 48))),
+        ("size-plus", Some(panel(PLUS_X, 1))),
+        // A finger held on +, then lifted.
+        ("size-held", Some(Event::LongPress(Point::new(PLUS_X, panel_y(1))))),
+        ("size-lifted", Some(Event::LongPressEnd)),
+        ("size-minus", Some(panel(MINUS_X, 1))),
+        ("line-spacing", Some(panel(200, 2))),
+        ("line-spacing-plus", Some(panel(PLUS_X, 2))),
+        ("darkness", Some(panel(200, 5))),
+        ("darkness-plus", Some(panel(PLUS_X, 5))),
+        ("anti-aliasing-off", Some(panel(200, 4))),
+        ("anti-aliasing-on", Some(panel(200, 4))),
+        ("typography-2-again", Some(tab(1, 3))),
+        ("left-margin", Some(panel(200, 5))),
+        ("left-margin-plus", Some(panel(PLUS_X, 5))),
+        ("typography-3", Some(tab(2, 3))),
+        ("hinting-light", Some(panel(466, 4))),
+        ("hinting-full", Some(panel(600, 4))),
         ("home-after-typography", Some(Event::Key(Key::Home))),
         ("library-restyled", Some(tap(300, 820))),
         ("library-restyled-2", Some(Event::Key(Key::Next))),
@@ -482,26 +499,30 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.overlay(), panel::suffix(modeled.as_ref()));
     }
     // Display settings, the refresh picker, the pull-down from Display (after
-    // picking every 10 pages); Controls in both layouts, its pages and two
-    // pickers; power settings, then the lock screen for the book last read, then the
+    // picking every 10 pages); Controls in both layouts, its tabs, two keys
+    // and two pickers; power settings, then the lock screen for the book last read, then the
     // lock screen with the art (Power: Lock screen shows Art).
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let n = n + 3;
-    // Controls page 1: the group title (64 px) and the diagram (12 + 300 +
-    // 12 px) sit above the rows. The buttons' page starts under its title.
-    let controls_rows = 146 + 64 + 324;
-    let button_rows = 146 + 64;
-    let lock_steps: [(&str, &[Event]); 13] = [
+    // Controls, Touch: the diagram (12 + 300 + 12 px) sits above the rows.
+    let controls_rows = 146 + 324;
+    let key_row = |row: i32| tap(300, 146 + row * 120 + 60);
+    let lock_steps: [(&str, &[Event]); 17] = [
         ("display", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 60)]),
         ("refresh-every", &[tap(300, 146 + 48)]),
         ("display-pull-down", &[tap(300, 146 + 3 * 96 + 48), tap(300, 146 + 2 * 96 + 48)]),
         ("controls", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 2 * 120 + 60)]),
         ("controls-layout", &[tap(300, controls_rows + 48)]),
         ("controls-two-areas", &[tap(300, 146 + 96 + 48)]),
-        ("controls-buttons", &[Event::Key(Key::Next)]),
-        ("controls-prev-hold", &[tap(300, button_rows + 96 + 48)]),
-        ("controls-buttons-2", &[tap(40, 90), Event::Key(Key::Next)]),
-        ("controls-home-hold", &[tap(300, button_rows + 2 * 96 + 48)]),
+        ("controls-keys", &[tab(1, 2)]),
+        ("controls-next", &[key_row(1)]),
+        ("controls-next-hold", &[tap(300, 146 + 96 + 48)]),
+        ("controls-next-set", &[tap(300, 146 + 3 * 96 + 48)]),
+        // Volume down: no press, and the reader menu as its hold.
+        ("controls-keys-set", &[tap(40, 90), key_row(3), tap(300, 146 + 48), tap(300, 146 + 4 * 96 + 48), tap(300, 146 + 96 + 48), tap(300, 146 + 6 * 96 + 48), tap(40, 90)]),
+        ("controls-home-key", &[key_row(5)]),
+        ("controls-power-key", &[tap(40, 90), key_row(6)]),
+        ("controls-power-press", &[tap(300, 146 + 48)]),
         ("power", &[Event::Key(Key::Home), tap(150, 1165), tap(300, 146 + 3 * 120 + 60)]),
         ("lock-book", &[]),
         ("lock-art", &[Event::Key(Key::Next), tap(600, 146 + 96 + 48)]),
@@ -525,7 +546,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
     }
     // The library (the walk indexed it earlier): the list, the grid, the sort picker, a book's details and the delete confirm.
-    let n = n + 13;
+    let n = n + 17;
     let filters_y = 2 + 48 + 96 + 48;
     let library_steps: [(&str, &[Event]); 6] = [
         ("library-list", &[Event::Key(Key::Home), Event::Key(Key::Home), tap(300, 820)]),
@@ -579,7 +600,7 @@ fn loading_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
     let home = Event::Key(Key::Home);
     // The menu's Typography tool, then the font list (its first row).
-    let fonts = [tap(342, 600), tap(206, 1160), tap(300, 2 + 48 + 96 + 236 + 64 + 48)];
+    let fonts = [tap(342, 600), tap(206, 1160), panel(300, 0)];
     let steps: [(&str, &[Event]); 7] = [
         ("loading-library", &OPEN_FIRST_BOOK),
         // The first book is read by then; home's row holds the other.
@@ -628,14 +649,14 @@ fn loading_shots(dir: &Path, n: usize) -> Result<(), Box<dyn Error>> {
 /// book's fonts, then its long words hyphenated and with Hyphenation off.
 fn typography_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     let tap = |x, y| Event::Tap(Point::new(x, y));
-    let features_row = |row: i32| tap(300, 2 + 48 + 96 + 236 + 64 + row * 96 + 48);
-    let features = [tap(342, 600), tap(206, 1160), Event::Key(Key::Next), Event::Key(Key::Next)];
-    let hyphens_off = [features.as_slice(), &[features_row(0), tap(40, 90), tap(342, 600)]].concat();
+    let features = [tap(342, 600), tap(206, 1160), tab(2, 3)];
+    // Back from Typography goes straight to the page.
+    let hyphens_off = [features.as_slice(), &[panel(300, 0), tap(40, 90)]].concat();
     book_shots(dir, n, "kinda-sim-fonts-sd", &[
         ("fonts-reader", &OPEN_FIRST_BOOK),
         ("fonts-features", &features),
-        ("fonts-book-on", &[features_row(1)]),
-        ("fonts-book", &[tap(40, 90), tap(342, 600)]),
+        ("fonts-book-on", &[panel(300, 1)]),
+        ("fonts-book", &[tap(40, 90)]),
         ("fonts-book-2", &[Event::Key(Key::Next)]),
         ("hyphens-on", &[Event::Key(Key::Next), Event::Key(Key::Next)]),
         ("hyphens-off", &hyphens_off),
@@ -649,9 +670,9 @@ fn status_bar_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
     // The bars these taps were written for, so the walk doesn't depend on the default.
     const BARS: &str = "top: left=book_title right=clock\nbottom: left=chapter_title center=page_in_chapter right=book_percent,battery\n";
     let tap = |x, y| Event::Tap(Point::new(x, y));
-    // Rows under the preview box, and under a bar page's group title too.
+    // Rows under the preview box.
     let row = |row: i32| tap(300, 2 + 48 + 96 + 274 + row * 96 + 48);
-    let bar_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
+    let bar_row = row;
     let pick = |row: i32| tap(300, 2 + 48 + 96 + row * 96 + 48);
     let back = tap(40, 90);
     seeded_shots(dir, n, "kinda-sim-statusbar-sd", &[(".kinda/statusbar.conf", BARS)], None, &[
@@ -671,7 +692,7 @@ fn status_bar_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
         ("bars-progress-60", &[pick(1)]),
         ("bars-progress-first", &[row(3), row(3)]),
         ("bars-bottom-summary", &[back, back]),
-        ("bars-bottom-large", &[tap(600, 2 + 48 + 96 + 274 + 64 + 96 + 48), bar_row(2)]),
+        ("bars-bottom-large", &[tap(600, 2 + 48 + 96 + 274 + 96 + 48), bar_row(2)]),
         // A bar alone in its slot, where the max width shows: the chapter
         // title goes, the bar is the last of the 14 items offered.
         ("bars-left-alone", &[bar_row(3), row(0), row(0), row(0), Event::Key(Key::Next), pick(3), row(0)]),

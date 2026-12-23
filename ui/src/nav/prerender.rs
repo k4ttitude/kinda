@@ -233,13 +233,10 @@ mod tests {
         assert!(prerender(&mut ui, &mut spare));
         // Menu, typography, a size step, back to the page, then a turn.
         tap(&mut ui, 342, 600);
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::Size)));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Step(Stepped::Size, 1));
         rendered(&mut ui);
         ui.act(Action::Back);
-        ui.act(Action::Back);
-        ui.act(Action::Menu(false));
         rendered(&mut ui);
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.take_prerendered(), None);

@@ -185,7 +185,7 @@ impl Default for Render {
 
 /// The text darkness range, in %.
 pub const DARKNESS: core::ops::RangeInclusive<u8> = 0..=100;
-/// One step of the text darkness stepper, in %.
+/// One step of the text darkness, in %.
 pub const DARKNESS_STEP: u8 = 10;
 /// The weight range, in 1/16 px: from 1 px thinner to 2 px heavier.
 pub const WEIGHTS: core::ops::RangeInclusive<i8> = -16..=32;

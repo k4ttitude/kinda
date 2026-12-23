@@ -1,5 +1,5 @@
 //! Status bar settings (`10-statusbar*.html`), under a live preview drawn
-//! by exercise 1's engine: a page for each bar, a slot's list of items, one
+//! by exercise 1's engine: a tab for each bar, a slot's list of items, one
 //! item (moved, removed or restyled), and the items a slot can still take.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
@@ -22,8 +22,9 @@ mod battery_tests;
 #[cfg(test)]
 mod center_tests;
 
-/// The status bar settings' pages: the top bar, then the bottom one.
-pub const PAGES: u8 = 2;
+/// The status bar settings' tabs: the top bar, then the bottom one.
+const TABS: [&str; 2] = [s::TOP_BAR, s::BOTTOM_BAR];
+pub const PAGES: u8 = TABS.len() as u8;
 
 /// Rows on a page of the item picker (96 px rows between the header and the
 /// pager).
@@ -35,13 +36,12 @@ const SUMMARY_BYTES: usize = 192;
 
 /// One bar's settings and slots.
 pub fn bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, page: u8) {
-    let (edge, title) = if page == 0 { (Edge::Top, s::TOP_BAR) } else { (Edge::Bottom, s::BOTTOM_BAR) };
+    let edge = if page == 0 { Edge::Top } else { Edge::Bottom };
     let bar = config.bar(edge);
     strip(frame, false);
     frame.header(s::STATUS_BAR, true);
     preview(frame, config);
-    frame.pager(u16::from(page), u16::from(PAGES));
-    frame.group(title, None);
+    frame.tabs(&TABS, page);
     let row = frame.setting(s::SHOW_BAR, Control::Toggle(bar.shown()), true);
     frame.tappable(row, Action::EditBar(Edit::Shown(edge, !bar.shown())));
     let sizes = [TextSize::Small, TextSize::Medium, TextSize::Large];

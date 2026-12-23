@@ -37,7 +37,7 @@ use crate::{
     ruled, statusbar,
     stats::{Event as StatsEvent, Pace, Timestamp, Tracker},
     library::{Library, Sort, View},
-    screens::{self, Ctx, Details, LibraryPage, Lock, Page, Recent, RowState, Shelf},
+    screens::{self, Ctx, Details, LibraryPage, Lock, Page, Preview, Recent, RowState, Shelf},
     storage::{self, Storage, StorageError},
     strings as s,
     view::{Frame, Rows, Touched},
@@ -58,7 +58,7 @@ pub enum Screen {
     /// The firmware version and the device (`13-settings-about.html`).
     About,
     ReaderDefaults,
-    /// Status bar settings, a page for each bar (`10-statusbar.html`).
+    /// Status bar settings, a tab for each bar (`10-statusbar.html`).
     StatusBar { page: u8 },
     /// The items of one status bar slot (`10-statusbar-slot.html`).
     StatusSlot(statusbar::SlotId),
@@ -70,13 +70,14 @@ pub enum Screen {
     StatusWidth { slot: statusbar::SlotId, index: u8 },
     /// The items `slot` can still take (`10-statusbar-add.html`).
     StatusAdd { slot: statusbar::SlotId, page: u8 },
-    /// The typography panel with its preview; three pages: Text, Layout and
-    /// Features (`09-typography`, rearranged).
-    Typography { page: u8 },
+    /// The typography panel with its preview; three tabs: Style, Layout and
+    /// Features (`09-typography*.html`). `chosen` is the number whose row
+    /// has - and +. It's part of the screen, so a tap queued behind one that
+    /// chooses another row is dropped like any tap aimed at an old screen.
+    /// `Screen::typography` opens a tab.
+    Typography { page: u8, chosen: Option<Stepped> },
     /// Pick the reader's font family, `FONT_ROWS` a page.
     Fonts { page: u16 },
-    /// A typography value stepped with - and + (`09-typography-size`).
-    Step(Stepped),
     /// The Ruled Lines settings (`11-ruled-lines.html`).
     RuledLines,
     /// The open book.
@@ -115,9 +116,11 @@ pub enum Screen {
     RefreshEvery,
     /// Set the clock by hand (`13-settings-datetime.html`).
     DateTime,
-    /// Controls settings (`13-settings-controls.html`), on three pages:
-    /// touch areas, then buttons.
+    /// Controls settings (`13-settings-controls*.html`), in two tabs: the
+    /// touch areas, then the keys.
     Controls { page: u8 },
+    /// One key's press and hold (`13-settings-controls-key.html`).
+    ControlKey(Key),
     /// Pick the value of one Controls row (`13-settings-key.html`).
     ControlPick(Setting),
     /// The lock screen, drawn before power-off (`01-lock-*.html`).
@@ -126,7 +129,7 @@ pub enum Screen {
     Stub(Stub),
 }
 
-/// The typography values a stepper screen sets.
+/// The typography values set with - and + in their row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stepped {
     /// The body size in px.
@@ -174,29 +177,35 @@ pub enum Stub {
 }
 
 impl Screen {
+    /// Tab `page` of Typography as it opens: Size is chosen already, since
+    /// it's changed the most.
+    pub const fn typography(page: u8) -> Self {
+        Screen::Typography { page, chosen: if page == 0 { Some(Stepped::Size) } else { None } }
+    }
+
     /// How many pages the screen has.
     pub const fn pages(self) -> u8 {
         match self {
             Screen::StatusBar { .. } => screens::STATUS_BAR_PAGES,
-            Screen::Typography { .. } => 3,
+            Screen::Typography { .. } => screens::TYPOGRAPHY_PAGES,
             Screen::Controls { .. } => screens::CONTROLS_PAGES,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
-            Screen::StatusBar { page } | Screen::Typography { page } | Screen::Controls { page } => page,
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::StatusBar { page } | Screen::Typography { page, .. } | Screen::Controls { page } => page,
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
     const fn with_page(self, page: u8) -> Self {
         match self {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
-            Screen::Typography { .. } => Screen::Typography { page },
+            Screen::Typography { .. } => Screen::typography(page),
             Screen::Controls { .. } => Screen::Controls { page },
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -209,6 +218,8 @@ pub enum Action {
     Back,
     PrevPage,
     NextPage,
+    /// A settings screen: show this tab.
+    Tab(u8),
     /// Open the library's book at this index.
     OpenBook(u16),
     /// Show the details of the library's book at this index.
@@ -242,7 +253,9 @@ pub enum Action {
     TocEntry(u16),
     /// Font list: use the family at this index.
     PickFont(u16),
-    /// A stepper: change its value by this many of its units.
+    /// Typography: put - and + around this number.
+    Choose(Stepped),
+    /// Typography: change a number by this many of its units.
     Step(Stepped, i8),
     /// Typography: justify the text (true) or align it left.
     SetJustify(bool),
@@ -323,6 +336,21 @@ const _: () = assert!(SCREEN_W as u32 == SCREEN_SIZE.width && SCREEN_H as u32 ==
 /// How long a toast shows.
 pub const TOAST_MS: u64 = 3000;
 
+/// How long after a step the next one comes while - or + is held. A step
+/// takes about 0.4 s on the device: 334 ms of panel update (a tap's, measured
+/// 2026-12-09) and the draw. The rest is time to see the value and let go. A
+/// step whose update takes longer delays the next one (`Ui::repeat_at`).
+const REPEAT_MS: u64 = 500;
+
+/// A - or + that's held down, and when it steps again.
+#[derive(Clone, Copy, Debug)]
+struct Repeat {
+    which: Stepped,
+    delta: i8,
+    /// On the `tick` clock.
+    due_ms: u64,
+}
+
 /// How the panel should show a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
@@ -366,7 +394,7 @@ fn clamp<T: Ord + Copy>(v: T, range: &core::ops::RangeInclusive<T>) -> T {
 }
 
 /// The typography settings saved in `state`, the design's where unset. Each
-/// value is clamped to its range and snapped to its stepper's grid, so a
+/// value is clamped to its range and snapped to its steps, so a
 /// hand-edited file still steps cleanly.
 fn restored(state: &progress::State) -> Settings {
     let mut s = Settings::default();
@@ -468,8 +496,13 @@ pub struct Ui<S: Storage> {
     /// toggle makes appear on its own screen needs the same.
     darkness_row_drawn: bool,
     /// The size, `render` or `ruled` changed since they were saved. `persist`
-    /// saves them, but not while a stepper is up.
+    /// saves them, but not while Typography is up.
     typography_unsaved: bool,
+    /// How the typography panel draws its sample: in black and white from a
+    /// step that moves text until the next whole-screen update.
+    preview: Preview,
+    /// The step a held - or + repeats, until the finger lifts.
+    repeating: Option<Repeat>,
     reader: Option<Reader>,
     /// The books on the card, read when the library first opens.
     library: Option<Result<Library, StorageError>>,
@@ -713,6 +746,8 @@ impl<S: Storage> Ui<S> {
             render: Render::default(),
             darkness_row_drawn: Render::default().antialias,
             typography_unsaved: false,
+            preview: Preview::default(),
+            repeating: None,
             reader: None,
             library: None,
             library_page: LibraryPage::default(),
@@ -851,8 +886,8 @@ impl<S: Storage> Ui<S> {
         let reading = self.screen() == Screen::Reader;
         self.record_turns();
         self.save(!reading);
-        // Each step would cost a card write: save once the stepper is left.
-        if !matches!(self.screen(), Screen::Step(_)) {
+        // Each step would cost a card write: save once Typography is left.
+        if !matches!(self.screen(), Screen::Typography { .. }) {
             self.save_typography();
         }
         // Moving an item steps too. An unread file waits for `edit_bar` or
@@ -879,10 +914,10 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// A stepper's - or +: changes `which` by `delta` of its units, within
-    /// its range. Darkness and weight change how text inks; the others lay
-    /// the book out again when its page next shows.
-    fn step(&mut self, which: Stepped, delta: i8) {
+    /// A - or +: changes `which` by `delta` of its units, within its range,
+    /// and returns whether that changed it. Darkness and weight change how
+    /// text inks; the others lay the book out again when its page next shows.
+    fn step(&mut self, which: Stepped, delta: i8) -> bool {
         let d = i32::from(delta);
         let mut s = self.settings;
         match which {
@@ -895,20 +930,67 @@ impl<S: Storage> Ui<S> {
             Stepped::ParagraphSpacing => s.paragraph_space = clamp(s.paragraph_space.saturating_add_signed(i16::from(delta)), &layout::PARAGRAPH_SPACES),
             Stepped::Indent => s.indent = layout::sixteenths(clamp(layout::tenths(s.indent) + i16::from(delta), &layout::INDENT_TENTHS)),
         }
-        if s != self.settings {
-            self.settings = s;
-            self.typography_unsaved = true;
-            self.restyle = true;
-            // A step redraws only the preview's region: the tap update
-            // (design rule 1).
-            self.mark(Refresh::Partial);
+        if s == self.settings {
+            return false;
+        }
+        self.settings = s;
+        self.typography_unsaved = true;
+        self.restyle = true;
+        self.preview = Preview::Fast;
+        // A step redraws only the row's value and the preview: the tap
+        // update (design rule 1).
+        self.mark(Refresh::Partial);
+        true
+    }
+
+    /// Puts - and + around `which`'s value on the typography panel.
+    fn choose(&mut self, which: Stepped) {
+        let Screen::Typography { page, chosen } = self.screen() else { return };
+        // Darkness only shows in gray edges: no row while anti-aliasing is off.
+        if chosen == Some(which) || which == Stepped::Darkness && !self.render.antialias {
+            return;
+        }
+        *self.stack.last_mut().expect("never empty") = Screen::Typography { page, chosen: Some(which) };
+        // Weight and darkness show in the sample's grays: bring those back
+        // before the first step, if steps of another number took them away.
+        let needs_grays = matches!(which, Stepped::Darkness | Stepped::Weight) && self.preview == Preview::Fast;
+        self.mark(if needs_grays { Refresh::Screen } else { Refresh::Partial });
+    }
+
+    /// When a held - or + steps again. Not while a change waits to be drawn:
+    /// the panel shows every step before the next one, so none queue up and
+    /// lifting the finger stops at the value shown, or one after it.
+    fn repeat_at(&self) -> Option<u64> {
+        self.repeating.filter(|_| self.dirty.is_none() && !self.sleep_wanted).map(|r| r.due_ms)
+    }
+
+    /// Steps again if it's time to; returns whether it was.
+    fn repeat_step(&mut self) -> bool {
+        if self.repeat_at().is_none_or(|due_ms| due_ms > self.clock_ms) {
+            return false;
+        }
+        if let Some(Repeat { which, delta, .. }) = self.repeating.take() {
+            self.step_held(which, delta);
+        }
+        true
+    }
+
+    /// A step of a - or + that's held: more follow unless it changed
+    /// nothing, at the end of the range.
+    fn step_held(&mut self, which: Stepped, delta: i8) {
+        if self.step(which, delta) {
+            // A finger on the screen puts off sleep.
+            self.input_ms = self.clock_ms;
+            self.repeating = Some(Repeat { which, delta, due_ms: self.clock_ms.saturating_add(REPEAT_MS) });
         }
     }
 
     /// Uses `render` for the reader's text, from now on and after restarts.
-    fn set_render(&mut self, render: Render) {
+    /// Returns whether it changed.
+    fn set_render(&mut self, render: Render) -> bool {
         let render = render.clamped();
-        if render != self.render {
+        let changed = render != self.render;
+        if changed {
             self.render = render;
             self.typography_unsaved = true;
             if let Some(engine) = &self.engine {
@@ -920,6 +1002,18 @@ impl<S: Storage> Ui<S> {
             // what the other mode left (taps don't count).
             self.mark(Refresh::Screen);
         }
+        changed
+    }
+
+    /// Text darkness's row goes with anti-aliasing, and its - and + too.
+    fn set_antialias(&mut self, antialias: bool) {
+        if let Some(Screen::Typography { chosen, .. }) = self.stack.last_mut()
+            && !antialias
+            && *chosen == Some(Stepped::Darkness)
+        {
+            *chosen = None;
+        }
+        self.set_render(Render { antialias, ..self.render });
     }
 
     /// Uses `ruled` for the reader's page, from now on and after restarts.
@@ -973,14 +1067,17 @@ impl<S: Storage> Ui<S> {
         self.waiting.is_some() || self.library_page.popup && matches!(self.screen(), Screen::Library { .. } | Screen::LibraryPick(_))
     }
 
-    /// Runs the job behind the "Loading" popup, once that's drawn, or one
-    /// step of background work (the library indexing new books or making
-    /// covers); returns whether there was any. Call it only when woken by
+    /// Runs the job behind the "Loading" popup, once that's drawn, or the
+    /// next step of a held - or +, or one step of background work (the
+    /// library indexing new books or making covers); returns whether there was any. Call it only when woken by
     /// the deadline, then draw before taking more input: a step can reorder
     /// the list, and a tap must hit what the user saw.
     pub fn work(&mut self) -> bool {
         if self.job_due() {
             self.run_job();
+            return true;
+        }
+        if self.repeat_step() {
             return true;
         }
         let busy = self.library_work();
@@ -996,7 +1093,7 @@ impl<S: Storage> Ui<S> {
     /// inputs), that's now.
     pub fn deadline(&self) -> Option<u64> {
         let work = (self.job_due() || self.library_work()).then_some(self.clock_ms);
-        [self.overlay_until, self.sleep_at(), work, self.bar_clock_deadline()].into_iter().flatten().min()
+        [self.overlay_until, self.sleep_at(), work, self.repeat_at(), self.bar_clock_deadline()].into_iter().flatten().min()
     }
 
     /// When Kinda sleeps if nothing happens, unless it never does.
@@ -1020,6 +1117,7 @@ impl<S: Storage> Ui<S> {
         self.sleep_wanted = false;
         // The user chose to sleep over what was loading.
         self.waiting = None;
+        self.repeating = None;
         let lock = self.lock_view();
         self.lock = Some(lock);
         self.close_overlay();
@@ -1090,6 +1188,8 @@ impl<S: Storage> Ui<S> {
     }
 
     fn show(&mut self, overlay: Overlay, until: Option<u64>) {
+        // A held - or + doesn't step on under a dialog or a toast.
+        self.repeating = None;
         // A toast doesn't take the pull-down from under a finger. The
         // charging toast does replace the low battery dialog: plugged in,
         // it's no longer true.
@@ -1251,6 +1351,7 @@ impl<S: Storage> Ui<S> {
             engine: self.engine.as_deref(),
             settings: &self.settings,
             families: &self.families,
+            preview: self.preview,
             page: Page::Draw,
             power: self.device.power,
             display: self.device.display,
@@ -1273,6 +1374,11 @@ impl<S: Storage> Ui<S> {
             return;
         }
         self.input_ms = self.clock_ms;
+        // Any input ends a held - or +, also if the lift itself got lost.
+        self.repeating = None;
+        if event == Event::LongPressEnd {
+            return;
+        }
         if self.screen() == Screen::Lock {
             // Still awake after the lock screen (the power switch didn't
             // cut power): any input goes back to where Kinda was.
@@ -1299,7 +1405,7 @@ impl<S: Storage> Ui<S> {
             let command = match event {
                 Event::KeyHold(key) => self.device.controls.hold(key),
                 Event::Key(Key::Power) => self.device.controls.press(Key::Power),
-                Event::Key(_) | Event::Tap(_) | Event::LongPress(_) | Event::Swipe(_) | Event::PullDown | Event::PullUp => None,
+                Event::Key(_) | Event::Tap(_) | Event::LongPress(_) | Event::LongPressEnd | Event::Swipe(_) | Event::PullDown | Event::PullUp => None,
             };
             match (overlay, event) {
                 (Overlay::LowBattery(_) | Overlay::Frontlight, Event::Tap(point)) => {
@@ -1362,13 +1468,7 @@ impl<S: Storage> Ui<S> {
             Event::Key(Key::Prev | Key::VolumeUp) | Event::Swipe(Swipe::Right | Swipe::Down) => self.turn(-1),
             Event::Key(Key::Next | Key::VolumeDown) | Event::Swipe(Swipe::Left | Swipe::Up) | Event::PullUp => self.turn(1),
             Event::Tap(point) => {
-                let mut frame = Frame::hit_test(point).with_battery(self.battery());
-                screens::build(self.screen(), &self.ctx(), &mut frame);
-                // The Text darkness row appears when anti-aliasing turns on.
-                // Until a frame has shown it, a tap there is one the user
-                // aimed at blank space: dropped.
-                let unseen = Action::Open(Screen::Step(Stepped::Darkness));
-                if let Some(action) = frame.hit().filter(|&action| action != unseen || self.darkness_row_drawn) {
+                if let Some(action) = self.action_at(point) {
                     self.act(action);
                 }
             }
@@ -1398,8 +1498,25 @@ impl<S: Storage> Ui<S> {
                     self.act(Action::Details(i));
                 }
             }
-            Event::LongPress(_) => {}
+            // Holding - or + steps now, and again until the finger lifts.
+            Event::LongPress(point) if matches!(self.screen(), Screen::Typography { .. }) => {
+                if let Some(Action::Step(which, delta)) = self.action_at(point) {
+                    self.step_held(which, delta);
+                }
+            }
+            // `handle` took the end of a long press.
+            Event::LongPress(_) | Event::LongPressEnd => {}
         }
+    }
+
+    /// What a tap at `point` does on the screen shown.
+    fn action_at(&self, point: Point) -> Option<Action> {
+        let mut frame = Frame::hit_test(point).with_battery(self.battery());
+        screens::build(self.screen(), &self.ctx(), &mut frame);
+        // The Text darkness row appears when anti-aliasing turns on. Until a
+        // frame has shown it, a tap there is one the user aimed at blank
+        // space: dropped.
+        frame.hit().filter(|action| self.darkness_row_drawn || !matches!(action, Action::Choose(Stepped::Darkness) | Action::Step(Stepped::Darkness, _)))
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per Action; splitting it is a change of its own")]
@@ -1412,11 +1529,16 @@ impl<S: Storage> Ui<S> {
                     // closing a picker or a dialog over what stays.
                     let closing = self.screen();
                     self.stack.pop();
+                    // Typography opened from the reader menu goes straight
+                    // back to the page.
+                    if matches!(closing, Screen::Typography { .. }) && self.screen() == Screen::ReaderMenu {
+                        self.stack.pop();
+                    }
                     self.arrived();
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1464,6 +1586,7 @@ impl<S: Storage> Ui<S> {
             Action::Run(command) => self.run(command),
             Action::PrevPage => self.turn(-1),
             Action::NextPage => self.turn(1),
+            Action::Tab(page) => self.show_tab(page),
             Action::OpenBook(i) => {
                 if let Some(path) = self.library_path(i) {
                     self.ask_book(path);
@@ -1532,12 +1655,17 @@ impl<S: Storage> Ui<S> {
                 }
             }
             Action::PickFont(i) => self.ask_font(i),
-            Action::Step(which, delta) => self.step(which, delta),
+            Action::Choose(which) => self.choose(which),
+            Action::Step(which, delta) => {
+                self.step(which, delta);
+            }
             Action::SetJustify(justify) => self.toggle_setting(Settings { justify, ..self.settings }),
             Action::SetBookFonts(book_fonts) => self.toggle_setting(Settings { book_fonts, ..self.settings }),
             Action::SetHyphenation(hyphenate) => self.toggle_setting(Settings { hyphenate, ..self.settings }),
-            Action::SetHinting(hinting) => self.set_render(Render { hinting, ..self.render }),
-            Action::SetAntiAlias(antialias) => self.set_render(Render { antialias, ..self.render }),
+            Action::SetHinting(hinting) => {
+                self.set_render(Render { hinting, ..self.render });
+            }
+            Action::SetAntiAlias(antialias) => self.set_antialias(antialias),
             Action::SetRuled(ruled) => self.set_ruled(ruled),
             Action::SetGoal(minutes) => self.set_goal(minutes),
             Action::TocEntry(i) => self.move_in_book(Job::Toc(i), |r| r.toc_is_slow(usize::from(i)), |ui| ui.go_to_toc(i)),
@@ -1655,12 +1783,6 @@ impl<S: Storage> Ui<S> {
     }
 
     fn open(&mut self, screen: Screen) {
-        // Darkness only shows in gray edges, and its row is gone while
-        // anti-aliasing is off: a tap that still asks for its stepper (one
-        // queued before the toggle) opens nothing.
-        if screen == Screen::Step(Stepped::Darkness) && !self.render.antialias {
-            return;
-        }
         // Go to and the contents start where the reader is; go to appears
         // over the menu with a fast update.
         let screen = match screen {
@@ -1673,7 +1795,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1691,7 +1813,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         if screen == Screen::DateTime {
             self.start_clock_draft();
@@ -1701,7 +1823,7 @@ impl<S: Storage> Ui<S> {
             self.load_status_bar();
         }
         let screen = match screen {
-            Screen::Typography { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal => {
+            Screen::Typography { .. } | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal => {
                 self.engine();
                 screen
             }
@@ -1713,7 +1835,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlKey(_) | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1790,7 +1912,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -1826,7 +1948,7 @@ impl<S: Storage> Ui<S> {
             Command::ReaderMenu => match self.screen() {
                 Screen::Reader => self.act(Action::Menu(true)),
                 Screen::ReaderMenu => self.act(Action::Menu(false)),
-                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::Step(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+                Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
             },
             Command::Frontlight => self.show(Overlay::Frontlight, None),
             Command::Sleep => self.sleep_wanted = true,
@@ -1954,9 +2076,15 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::Step(_) | Screen::RuledLines | Screen::StatsGoal | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::StatsGoal | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
-        let page = screen.page().saturating_add_signed(delta).min(screen.pages() - 1);
+        self.show_tab(screen.page().saturating_add_signed(delta));
+    }
+
+    /// Shows tab `page` of a settings screen, or its last one.
+    fn show_tab(&mut self, page: u8) {
+        let screen = self.screen();
+        let page = page.min(screen.pages() - 1);
         if page != screen.page() {
             *self.stack.last_mut().expect("never empty") = screen.with_page(page);
             // A new page is a new screen: pages differ in gray chrome (home's
@@ -1969,6 +2097,10 @@ impl<S: Storage> Ui<S> {
     /// reader page looks, so a page drawn ahead is stale (see `style`).
     fn mark(&mut self, refresh: Refresh) {
         self.style = self.style.wrapping_add(1);
+        if refresh != Refresh::Partial {
+            // A whole-screen update brings grays, so the sample may have them.
+            self.preview = Preview::AsSet;
+        }
         self.mark_same_style(refresh);
     }
 
@@ -2390,8 +2522,8 @@ pub(super) mod tests {
         let mut ui = reading();
         let pages = ui.reader().unwrap().page_in_chapter().1;
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::Size)));
+        ui.act(Action::Open(Screen::typography(0)));
+        ui.act(Action::Choose(Stepped::Size));
         rendered(&mut ui);
         for _ in 0..8 {
             ui.act(Action::Step(Stepped::Size, 1));
@@ -2401,10 +2533,10 @@ pub(super) mod tests {
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).size, None, "not saved while stepping");
         assert_eq!(ui.reader().unwrap().page_in_chapter().1, pages, "not laid out while stepping");
-        ui.act(Action::Back);
+        ui.act(Action::Back); // straight to the page
+        assert_eq!(ui.screen(), Screen::Reader);
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).size, Some(40));
-        ui.act(Action::Back); // the menu over the page
         rendered(&mut ui);
         assert!(ui.reader().unwrap().page_in_chapter().1 > pages, "laid out at 40 px");
         // The size stays within 24 to 64 px.
@@ -2422,8 +2554,8 @@ pub(super) mod tests {
         let mut ui = reading();
         let pages = ui.reader().unwrap().page_in_chapter().1;
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::LineSpacing)));
+        ui.act(Action::Open(Screen::typography(0)));
+        ui.act(Action::Choose(Stepped::LineSpacing));
         rendered(&mut ui);
         for _ in 0..3 {
             ui.act(Action::Step(Stepped::LineSpacing, 10));
@@ -2432,10 +2564,9 @@ pub(super) mod tests {
         assert_eq!(ui.settings.line_height, 180);
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).line_height, None, "not saved while stepping");
-        ui.act(Action::Back);
+        ui.act(Action::Back); // straight to the page
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).line_height, Some(180));
-        ui.act(Action::Back); // the menu over the page
         rendered(&mut ui);
         assert!(ui.reader().unwrap().page_in_chapter().1 > pages, "laid out with taller lines");
         // It stays within 1.2 to 2.
@@ -2451,14 +2582,14 @@ pub(super) mod tests {
     fn alignment_is_set_saved_and_lays_out_again() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        ui.act(Action::Open(Screen::typography(1)));
         rendered(&mut ui);
-        // The Left button: the first row of the Layout page, under the
-        // preview and the heading.
-        tap(&mut ui, 466, 2 + 48 + 96 + 236 + 64 + 48);
+        // The Left button: the first row of the Layout tab, under the preview.
+        tap(&mut ui, 466, panel_row(0));
         assert!(!ui.settings.justify);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         assert!(ui.restyle, "the book is laid out again when it shows");
+        ui.act(Action::Back);
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).justify, Some(false));
         let storage = core::mem::take(&mut ui.storage);
@@ -2472,15 +2603,15 @@ pub(super) mod tests {
         rendered(&mut ui);
         assert_eq!(ui.reader().unwrap().font_bytes(), 0, "off by default");
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        ui.act(Action::Open(Screen::typography(2)));
         rendered(&mut ui);
-        // Book fonts: row 2 of the Features page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 96 + 48);
+        // Book fonts: row 2 of the Features tab.
+        tap(&mut ui, 300, panel_row(1));
         assert!(ui.settings.book_fonts);
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        ui.act(Action::Back);
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).book_fonts, Some(true));
-        ui.act(Action::Back);
         rendered(&mut ui);
         assert!(ui.reader().unwrap().font_bytes() > 0, "laid out in the book's fonts once its page shows");
         let storage = core::mem::take(&mut ui.storage);
@@ -2504,12 +2635,13 @@ pub(super) mod tests {
         let mut ui = reading();
         assert!(ui.settings.hyphenate, "on by default");
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        ui.act(Action::Open(Screen::typography(2)));
         rendered(&mut ui);
-        // Hyphenation: row 1 of the Features page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 48);
+        // Hyphenation: row 1 of the Features tab.
+        tap(&mut ui, 300, panel_row(0));
         assert!(!ui.settings.hyphenate);
         assert!(ui.restyle);
+        ui.act(Action::Back);
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).hyphenation, Some(false));
         let storage = core::mem::take(&mut ui.storage);
@@ -2576,11 +2708,11 @@ pub(super) mod tests {
         let mut ui = reading();
         let area = ui.reader().unwrap().area();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        ui.act(Action::Open(Screen::typography(1)));
         rendered(&mut ui);
-        // The Left margin row: row 6 of the Layout page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 5 * 96 + 48);
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(Side::Left)));
+        // The Left margin row: row 6 of the Layout tab.
+        tap(&mut ui, 300, panel_row(5));
+        assert_eq!(ui.screen(), Screen::Typography { page: 1, chosen: Some(Stepped::Margin(Side::Left)) });
         rendered(&mut ui);
         for _ in 0..5 {
             ui.act(Action::Step(Stepped::Margin(Side::Left), 4));
@@ -2591,10 +2723,9 @@ pub(super) mod tests {
             ui.act(Action::Step(Stepped::Margin(Side::Top), -4));
         }
         assert_eq!(ui.settings.margins.top, 48, "the status bar keeps its room");
-        ui.act(Action::Back);
+        ui.act(Action::Back); // straight to the page
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).margins, Some([48, 56, 60, 40]));
-        ui.act(Action::Back); // the menu over the page
         rendered(&mut ui);
         let moved = ui.reader().unwrap().area();
         assert_eq!((moved.top_left.x, moved.size.width), (area.top_left.x + 20, area.size.width - 20), "laid out in the new area");
@@ -2606,11 +2737,11 @@ pub(super) mod tests {
     fn paragraph_spacing_steps_by_quarter_lines_and_is_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        ui.act(Action::Open(Screen::typography(1)));
         rendered(&mut ui);
-        // The second row of the Layout page, under Alignment.
-        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 96 + 48);
-        assert_eq!(ui.screen(), Screen::Step(Stepped::ParagraphSpacing));
+        // The second row of the Layout tab, under Alignment.
+        tap(&mut ui, 300, panel_row(1));
+        assert_eq!(ui.screen(), Screen::Typography { page: 1, chosen: Some(Stepped::ParagraphSpacing) });
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
         ui.act(Action::Step(Stepped::ParagraphSpacing, 4));
@@ -2636,11 +2767,11 @@ pub(super) mod tests {
     fn indent_steps_by_a_fifth_of_an_em_and_is_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 1 }));
+        ui.act(Action::Open(Screen::typography(1)));
         rendered(&mut ui);
-        // The third row of the Layout page.
-        tap(&mut ui, 300, 2 + 48 + 96 + 236 + 64 + 2 * 96 + 48);
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Indent));
+        // The third row of the Layout tab.
+        tap(&mut ui, 300, panel_row(2));
+        assert_eq!(ui.screen(), Screen::Typography { page: 1, chosen: Some(Stepped::Indent) });
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::Indent, 2));
         assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
@@ -2662,68 +2793,348 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn panel_rows_and_cells_open_and_set_what_they_show() {
-        /// The center of row `i` under the panel's preview (38 px shorter
-        /// than a stepper's 274) and the page heading.
-        const fn row(i: i32) -> i32 {
-            2 + 48 + 96 + 236 + 64 + i * 96 + 48
-        }
+    fn panel_rows_and_cells_choose_and_set_what_they_show() {
+        let style = |chosen| Screen::Typography { page: 0, chosen: Some(chosen) };
         let mut ui = Ui::new(MemStorage::default());
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::typography(0)));
         // The last three rows: Text weight, Anti-aliasing, Text darkness.
         rendered(&mut ui);
-        tap(&mut ui, 300, row(5));
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
-        ui.act(Action::Back);
+        tap(&mut ui, 200, panel_row(5));
+        assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 300, row(4));
-        assert_eq!((ui.screen(), ui.render.antialias), (Screen::Typography { page: 0 }, false), "the toggle's whole row takes the tap");
-        // Off: the darkness row is gone, and a tap where it was does nothing.
+        tap(&mut ui, 200, panel_row(4));
+        assert!(!ui.render.antialias, "the toggle's whole row takes the tap");
+        // Off: the darkness row is gone with its - and +, and a tap where it
+        // was does nothing.
+        let none = Screen::Typography { page: 0, chosen: None };
+        assert_eq!(ui.screen(), none);
         rendered(&mut ui);
-        tap(&mut ui, 300, row(5));
-        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        for x in [200, MINUS_X, PLUS_X] {
+            tap(&mut ui, x, panel_row(5));
+            assert_eq!((ui.screen(), ui.render.darkness), (none, Render::default().darkness));
+        }
         // Back on, with a second tap queued before the redraw, where the
         // darkness row is about to appear: the panel hasn't shown that row,
         // so the tap is dropped. After the redraw the row takes taps.
-        tap(&mut ui, 300, row(4));
+        tap(&mut ui, 200, panel_row(4));
         assert!(ui.render.antialias);
-        tap(&mut ui, 300, row(5));
-        assert_eq!(ui.screen(), Screen::Typography { page: 0 }, "a tap on a row not yet drawn");
+        tap(&mut ui, 200, panel_row(5));
+        assert_eq!(ui.screen(), none, "a tap on a row not yet drawn");
         rendered(&mut ui);
-        tap(&mut ui, 300, row(5));
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
-        ui.act(Action::Back);
+        tap(&mut ui, 200, panel_row(5));
+        assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 300, row(3));
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Weight));
+        tap(&mut ui, 200, panel_row(3));
+        assert_eq!(ui.screen(), style(Stepped::Weight));
         rendered(&mut ui);
-        tap(&mut ui, 544, 2 + 48 + 96 + 274 + 48 + 48); // +
+        tap(&mut ui, PLUS_X, panel_row(3));
         assert_eq!(ui.render.weight16, 4);
-        ui.act(Action::Back);
-        ui.act(Action::Open(Screen::Typography { page: 1 }));
-        // Alignment leads the Layout page: its Left button, then the rows.
+        ui.act(Action::Open(Screen::typography(1)));
+        // Alignment leads the Layout tab: its Left button, then the rows.
         rendered(&mut ui);
-        tap(&mut ui, 466, row(0));
+        tap(&mut ui, 466, panel_row(0));
         assert!(!ui.settings.justify);
         for (i, side) in [(4, Side::Bottom), (6, Side::Right)] {
             rendered(&mut ui);
-            tap(&mut ui, 300, row(i));
-            assert_eq!(ui.screen(), Screen::Step(Stepped::Margin(side)));
-            ui.act(Action::Back);
+            tap(&mut ui, 200, panel_row(i));
+            assert_eq!(ui.screen(), Screen::Typography { page: 1, chosen: Some(Stepped::Margin(side)) });
         }
-        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        ui.act(Action::Open(Screen::typography(2)));
         for (x, hinting) in [(466, Hinting::Light), (342, Hinting::Off), (590, Hinting::Full)] {
             rendered(&mut ui);
-            tap(&mut ui, x, row(4));
+            tap(&mut ui, x, panel_row(4));
             assert_eq!(ui.render.hinting, hinting);
         }
     }
 
+    /// The - and the + of a chosen row: 88 px wide each, around 120 px of
+    /// value, the + 8 px from the safe area's edge.
+    const PLUS_X: i32 = 682 - 8 - 44;
+    const MINUS_X: i32 = PLUS_X - 88 - 120;
+
+    /// The middle of row `i` on a Typography tab, under the preview.
+    const fn panel_row(i: i32) -> i32 {
+        2 + 48 + 96 + 252 + i * 96 + 48
+    }
+
+    /// The middle of tab `i` of `n`, at the bottom.
+    const fn tab_point(i: i32, n: i32) -> Point {
+        Point::new(34 + (2 * i + 1) * 616 / (2 * n), 1214 - 48)
+    }
+
     #[test]
-    fn sleeping_on_a_stepper_saves_its_value() {
+    fn tabs_and_page_keys_show_the_same_pages() {
+        type AtTab = fn(u8) -> Screen;
+        let kinds: [(AtTab, i32); 3] = [(Screen::typography, 3), (|page| Screen::StatusBar { page }, 2), (|page| Screen::Controls { page }, 2)];
+        for (screen, count) in kinds {
+            let mut ui = new();
+            ui.act(Action::Open(screen(0)));
+            assert_eq!(i32::from(screen(0).pages()), count);
+            rendered(&mut ui);
+            for i in (0..count).rev() {
+                ui.handle(Event::Tap(tab_point(i, count)));
+                assert_eq!(ui.screen(), screen(i as u8));
+                assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+                // The tab shown already changes nothing.
+                ui.handle(Event::Tap(tab_point(i, count)));
+                assert_eq!(rendered(&mut ui), None);
+            }
+            for (forward, back) in [(Key::Next, Key::Prev), (Key::VolumeDown, Key::VolumeUp)] {
+                for i in (1..count).chain([count - 1]) {
+                    ui.handle(Event::Key(forward));
+                    assert_eq!(ui.screen(), screen(i as u8), "stops at the last");
+                }
+                for i in (0..count - 1).rev().chain([0]) {
+                    ui.handle(Event::Key(back));
+                    assert_eq!(ui.screen(), screen(i as u8), "and at the first");
+                }
+            }
+        }
+    }
+
+    /// A tab must never scroll or page (design rule 8c): on every tab of the
+    /// three screens nothing is drawn, and nothing takes a tap, between its
+    /// last row and the tabs, and the rows end above them.
+    #[test]
+    fn every_tab_ends_above_the_tabs() {
+        const TABS_TOP: i32 = 1214 - 96;
+        let two = Controls { layout: Layout::Two, ..Controls::default() };
+        let full = [Slot::ButtonHold(Button::Prev), Slot::ButtonHold(Button::Next), Slot::PowerPress].into_iter().fold(Controls::default(), |c, slot| c.with(slot, Command::PrevChapter));
+        let screens = (0..3).map(Screen::typography).chain((0..2).map(|page| Screen::StatusBar { page })).chain((0..2).map(|page| Screen::Controls { page }));
+        for screen in screens {
+            for controls in [Controls::default(), two, full] {
+                let mut ui = new();
+                ui.device.controls = controls;
+                ui.act(Action::Open(screen));
+                // What's left after a layout pass: 0 if the rows reach the
+                // tabs, or go past them.
+                let mut target = NullTarget;
+                let mut frame = Frame::draw(&mut target);
+                screens::build(screen, &ui.ctx(), &mut frame);
+                let rest = frame.rest();
+                assert!(rest.size.height > 0, "{screen:?}: the rows reach the tabs");
+                // The tabs' light line is the first thing drawn from their top on.
+                let mut touched = Touched::default();
+                screens::build(screen, &ui.ctx(), &mut Frame::over(&mut touched));
+                assert!(touched.0.contains(TABS_TOP), "{screen:?}: the tabs' line");
+                assert!(!touched.0.contains(TABS_TOP - 1), "{screen:?}: nothing right above the tabs");
+                for x in (0..684).step_by(6) {
+                    let hit = |y| {
+                        let mut frame = Frame::hit_test(Point::new(x, y));
+                        screens::build(screen, &ui.ctx(), &mut frame);
+                        frame.hit()
+                    };
+                    assert_eq!(hit(TABS_TOP - 1), None, "{screen:?} at {x}");
+                    // Inside the margins every column of the tabs takes taps,
+                    // from their top row to their bottom one.
+                    let tab = matches!((hit(TABS_TOP), hit(1213)), (Some(Action::Tab(a)), Some(Action::Tab(b))) if a == b);
+                    assert_eq!(tab, (34..650).contains(&x), "{screen:?} at {x}");
+                }
+            }
+        }
+    }
+
+    /// Typography opened from the reader menu, drawn, with a finger held on
+    /// the + of `which` (its row `row` on tab `page`).
+    fn holding_plus(page: u8, row: i32, which: Stepped) -> Ui {
+        let mut ui = reading();
+        ui.act(Action::Menu(true));
+        ui.act(Action::Open(Screen::typography(page)));
+        rendered(&mut ui);
+        ui.act(Action::Choose(which));
+        rendered(&mut ui);
+        ui.tick(1000);
+        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(row))));
+        ui
+    }
+
+    /// `tick`, and `work` if the deadline passed, as the firmware's loop does.
+    fn wake(ui: &mut Ui, ms: u64) -> bool {
+        ui.tick(ms);
+        ui.deadline().is_some_and(|d| d <= ms) && ui.work()
+    }
+
+    #[test]
+    fn holding_plus_steps_until_the_finger_lifts() {
+        let mut ui = holding_plus(0, 1, Stepped::Size);
+        assert_eq!(ui.settings.size, 33, "the hold itself steps once");
+        // Not before the panel showed that step, however late it is.
+        assert!(!wake(&mut ui, 5000));
+        assert_eq!(ui.settings.size, 33);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert!(wake(&mut ui, 5000), "then at once: its time has passed");
+        assert_eq!(ui.settings.size, 34, "one step for the wait, not several");
+        rendered(&mut ui);
+        assert_eq!(ui.deadline(), Some(5000 + REPEAT_MS));
+        assert!(!wake(&mut ui, 5000 + REPEAT_MS - 1));
+        assert!(wake(&mut ui, 5000 + REPEAT_MS));
+        assert_eq!(ui.settings.size, 35);
+        rendered(&mut ui);
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).size, None, "not saved while stepping");
+        ui.handle(Event::LongPressEnd);
+        assert_eq!((ui.repeat_at(), rendered(&mut ui)), (None, None));
+        assert!(!wake(&mut ui, 9000));
+        assert_eq!(ui.settings.size, 35);
+    }
+
+    #[test]
+    fn holding_plus_stops_at_the_limit() {
+        // Text weight goes to +2 px in steps of a quarter, on a gray update.
+        let mut ui = holding_plus(0, 3, Stepped::Weight);
+        let mut ms = 1000;
+        while rendered(&mut ui).is_some() {
+            ms += REPEAT_MS;
+            assert!(wake(&mut ui, ms));
+            assert!(ms < 20_000, "it ends");
+        }
+        assert_eq!(ui.render.weight16, 32);
+        assert_eq!((ui.repeat_at(), wake(&mut ui, ms + 5000)), (None, false));
+    }
+
+    #[test]
+    fn anything_else_ends_a_held_step() {
+        type Input = fn(&mut Ui);
+        let inputs: [(&str, Input); 6] = [
+            ("a tap on another row", |ui| tap(ui, 200, panel_row(2))),
+            ("a page key", |ui| ui.handle(Event::Key(Key::Next))),
+            ("HOME", |ui| ui.handle(Event::Key(Key::Home))),
+            ("the low battery dialog", |ui| {
+                ui.set_battery(battery(5, false));
+            }),
+            ("the pull-down", |ui| ui.handle(Event::PullDown)),
+            ("the lock screen", |ui| ui.lock()),
+        ];
+        for (what, input) in inputs {
+            let mut ui = holding_plus(0, 1, Stepped::Size);
+            rendered(&mut ui);
+            input(&mut ui);
+            rendered(&mut ui);
+            assert_eq!(ui.repeat_at(), None, "{what}");
+            wake(&mut ui, 3000);
+            assert_eq!(ui.settings.size, 33, "{what}");
+        }
+        // The finger lifting after that is no input of its own: it doesn't
+        // close the dialog or wake the lock screen.
+        let mut ui = holding_plus(0, 1, Stepped::Size);
+        ui.set_battery(battery(5, false));
+        ui.handle(Event::LongPressEnd);
+        assert_eq!(ui.overlay(), Some(Overlay::LowBattery(5)));
+        ui.lock();
+        ui.handle(Event::LongPressEnd);
+        assert_eq!(ui.screen(), Screen::Lock);
+    }
+
+    /// Rule 1.7: a hold that began where another row had its + chooses
+    /// nothing and steps nothing.
+    #[test]
+    fn a_hold_steps_only_the_row_that_shows_plus() {
+        let mut ui = reading();
+        ui.act(Action::Open(Screen::typography(0)));
+        let before = ui.screen();
+        rendered(&mut ui);
+        tap(&mut ui, 200, panel_row(2)); // Line spacing
+        assert_ne!(ui.screen(), before, "the firmware drops taps queued before this shows");
+        rendered(&mut ui);
+        let (settings, shown) = (ui.settings, ui.screen());
+        for x in [200, MINUS_X, PLUS_X] {
+            ui.handle(Event::LongPress(Point::new(x, panel_row(1))));
+            assert_eq!((ui.settings, ui.screen(), ui.repeat_at()), (settings, shown, None), "Size's row at {x}");
+        }
+        ui.handle(Event::LongPress(Point::new(MINUS_X, panel_row(2))));
+        assert_eq!((ui.settings.line_height, ui.settings.size), (140, 32));
+        // Text darkness before it shows takes no hold either.
+        ui.handle(Event::LongPressEnd);
+        ui.act(Action::SetAntiAlias(false));
+        rendered(&mut ui);
+        ui.act(Action::SetAntiAlias(true));
+        ui.act(Action::Choose(Stepped::Darkness));
+        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(5))));
+        assert_eq!(ui.render.darkness, Render::default().darkness);
+    }
+
+    /// The black and the gray pixels in the preview box's middle.
+    fn preview_pixels(ui: &Ui) -> (usize, usize) {
+        let frame = full_frame(ui);
+        let width = SCREEN_SIZE.width as usize;
+        // Inside the box's outline: x 60 to 620, y 180 to 370.
+        let rows = frame.0.chunks(width).skip(180).take(190).flat_map(|row| &row[60..620]);
+        rows.fold((0, 0), |(black, gray), &color| match color {
+            0 => (black + 1, gray),
+            15 => (black, gray),
+            _ => (black, gray + 1),
+        })
+    }
+
+    #[test]
+    fn steps_draw_the_preview_fast_or_gray() {
+        let mut ui = reading();
+        ui.act(Action::Open(Screen::typography(0)));
+        rendered(&mut ui);
+        let grays = |ui: &Ui| {
+            let (black, gray) = preview_pixels(ui);
+            assert!(black > 0);
+            gray > 0
+        };
+        assert!(grays(&ui), "it opens looking like the page");
+        ui.act(Action::Step(Stepped::Size, 1));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert!(!grays(&ui), "black and white for the fast update");
+        // Another row that moves text: only the rows change.
+        ui.act(Action::Choose(Stepped::LineSpacing));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert!(!grays(&ui));
+        // Weight and darkness need the grays, from before the first step.
+        ui.act(Action::Choose(Stepped::Weight));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert!(grays(&ui));
+        for (which, by) in [(Stepped::Weight, 4), (Stepped::Darkness, 10)] {
+            ui.act(Action::Choose(which));
+            rendered(&mut ui);
+            ui.act(Action::Step(which, by));
+            assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+            assert!(grays(&ui), "{which:?}");
+        }
+        // A toggle after a step shows as the page will look.
+        ui.act(Action::Step(Stepped::Size, 1));
+        rendered(&mut ui);
+        ui.act(Action::SetHyphenation(false));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert!(grays(&ui));
+    }
+
+    #[test]
+    fn back_from_typography_goes_where_it_came_from() {
+        let mut ui = reading();
+        ui.act(Action::Menu(true));
+        ui.act(Action::Open(Screen::typography(0)));
+        // Through the font list and back: still from the menu.
+        ui.act(Action::Open(Screen::Fonts { page: 0 }));
+        ui.act(Action::Back);
+        assert_eq!(ui.screen(), Screen::typography(0));
+        ui.act(Action::Tab(1));
+        rendered(&mut ui);
+        tap(&mut ui, 40, 90);
+        assert_eq!(ui.stack, [Screen::Home, Screen::Reader]);
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        // The menu's other screens still go back to it.
+        ui.act(Action::Menu(true));
+        ui.act(Action::Open(Screen::RuledLines));
+        ui.act(Action::Back);
+        assert_eq!(ui.screen(), Screen::ReaderMenu);
+        let mut ui = new();
+        for screen in [Screen::Settings, Screen::ReaderDefaults, Screen::typography(0)] {
+            ui.act(Action::Open(screen));
+        }
+        ui.act(Action::Back);
+        assert_eq!(ui.screen(), Screen::ReaderDefaults);
+    }
+
+    #[test]
+    fn sleeping_on_typography_saves_its_values() {
         let mut ui = Ui::new(MemStorage::default());
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::LineSpacing)));
+        ui.act(Action::Open(Screen::typography(0)));
+        ui.act(Action::Choose(Stepped::LineSpacing));
         ui.act(Action::Step(Stepped::LineSpacing, 10));
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).line_height, None);
@@ -2792,8 +3203,8 @@ pub(super) mod tests {
     fn darkness_weight_and_hinting_apply_and_are_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        ui.act(Action::Open(Screen::typography(0)));
+        ui.act(Action::Choose(Stepped::Darkness));
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::Darkness, 10));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
@@ -2815,11 +3226,13 @@ pub(super) mod tests {
         assert_eq!((ui.render.darkness, rendered(&mut ui)), (0, None));
         ui.persist();
         assert_eq!(progress::load_state(&mut ui.storage).render, None, "not saved while stepping");
-        ui.act(Action::Back);
-        ui.act(Action::Open(Screen::Typography { page: 2 }));
+        ui.act(Action::Tab(2));
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).render, None, "nor on another tab");
         // The hinting group's first cell (Off) and +weight steps.
         ui.act(Action::SetHinting(Hinting::Off));
         ui.act(Action::Step(Stepped::Weight, 4));
+        ui.act(Action::Back);
         ui.persist();
         let saved = progress::load_state(&mut ui.storage).render.unwrap();
         assert_eq!(saved, Render { antialias: true, darkness: 0, weight16: 4, hinting: Hinting::Off });
@@ -2832,10 +3245,9 @@ pub(super) mod tests {
     fn anti_aliasing_toggles_and_keeps_the_darkness() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
-        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
+        ui.act(Action::Open(Screen::typography(0)));
+        ui.act(Action::Choose(Stepped::Darkness));
         ui.act(Action::Step(Stepped::Darkness, 20));
-        ui.act(Action::Back);
         rendered(&mut ui);
         // Off: the engine follows at once, and the screen takes a gray
         // update, since it was drawn with gray edges.
@@ -2845,10 +3257,11 @@ pub(super) mod tests {
         // The same value again changes and redraws nothing.
         ui.act(Action::SetAntiAlias(false));
         assert_eq!(rendered(&mut ui), None);
-        // Its stepper doesn't open while off: the row isn't there.
-        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
-        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        // It can't be chosen while off: the row isn't there.
+        ui.act(Action::Choose(Stepped::Darkness));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0, chosen: None });
         // Saved off with its darkness, and restored so.
+        ui.act(Action::Back);
         ui.persist();
         let saved = progress::load_state(&mut ui.storage).render.unwrap();
         assert_eq!(saved, Render { antialias: false, darkness: 70, ..Render::default() });
@@ -2856,13 +3269,13 @@ pub(super) mod tests {
         let mut ui = Ui::new(storage);
         assert_eq!(ui.engine().render(), saved);
         // Back on: a gray update again, at the darkness from before.
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::typography(0)));
         rendered(&mut ui);
         ui.act(Action::SetAntiAlias(true));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
         assert_eq!(ui.engine().render(), Render { darkness: 70, ..Render::default() });
-        ui.act(Action::Open(Screen::Step(Stepped::Darkness)));
-        assert_eq!(ui.screen(), Screen::Step(Stepped::Darkness));
+        ui.act(Action::Choose(Stepped::Darkness));
+        assert_eq!(ui.screen(), Screen::Typography { page: 0, chosen: Some(Stepped::Darkness) });
     }
 
     #[test]
@@ -2884,7 +3297,7 @@ pub(super) mod tests {
     fn the_font_list_checks_the_current_family_and_picks_another() {
         let inter: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
         let mut ui = Ui::new(MemStorage::with(&[("/.kinda/fonts/I.ttf", inter), ("/.kinda/fonts/bad.ttf", b"nope")]));
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Open(Screen::Fonts { page: 0 }));
         let names: Vec<&str> = ui.families.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, [fonts::BUILTIN, "Inter"]);
@@ -2892,7 +3305,7 @@ pub(super) mod tests {
         // Rows start below the strip and header; the second row is Inter.
         tap(&mut ui, 300, 2 + 48 + 96 + 120 + 60);
         rendered(&mut ui);
-        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
+        assert_eq!(ui.screen(), Screen::typography(0));
         assert_eq!(ui.engine().family(), "Inter");
         let state = progress::load_state(&mut ui.storage);
         assert_eq!(state.font.as_deref(), Some("Inter"));
@@ -2911,7 +3324,7 @@ pub(super) mod tests {
     fn picking_a_font_while_reading_lays_the_book_out_with_it() {
         let mut ui = reading_with(&[("/.kinda/fonts/I.ttf", INTER), ("/.kinda/fonts/bad.ttf", b"nope")]);
         tap(&mut ui, 342, 600); // menu
-        ui.act(Action::Open(Screen::Typography { page: 0 }));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Open(Screen::Fonts { page: 0 }));
         // A broken family: a notice, and the book keeps its fonts and pages.
         let broken = fonts::Family { name: String::from("Broken"), faces: [Some(fonts::Source::Card(String::from("/.kinda/fonts/bad.ttf"))), None, None, None] };
@@ -2923,17 +3336,17 @@ pub(super) mod tests {
         let inter = ui.families.iter().position(|f| f.name == "Inter").unwrap();
         ui.act(Action::PickFont(inter as u16));
         rendered(&mut ui);
-        assert_eq!(ui.screen(), Screen::Typography { page: 0 });
-        ui.act(Action::Back); // the menu over the page
+        assert_eq!(ui.screen(), Screen::typography(0));
+        ui.act(Action::Back); // straight to the page
         assert!(rendered(&mut ui).is_some());
         assert_eq!(ui.reader().unwrap().family(), "Inter");
         assert!(!ui.restyle);
     }
 
     #[test]
-    fn home_from_the_size_screen_saves_the_size() {
+    fn home_from_typography_saves_the_size() {
         let mut ui = new();
-        ui.act(Action::Open(Screen::Step(Stepped::Size)));
+        ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Step(Stepped::Size, -1));
         ui.handle(Event::Key(Key::Home));
         assert_eq!(progress::load_state(&mut ui.storage).size, Some(31));
@@ -3179,18 +3592,21 @@ pub(super) mod tests {
             Screen::Toc { page: 0 },
             Screen::Library { page: 0 },
             Screen::Notice,
-            Screen::Typography { page: 0 },
-            Screen::Typography { page: 1 },
-            Screen::Typography { page: 2 },
+            Screen::typography(0),
+            Screen::typography(1),
+            Screen::typography(2),
+            Screen::Controls { page: 0 },
+            Screen::Controls { page: 1 },
+            Screen::ControlKey(Key::Home),
             Screen::Fonts { page: 0 },
-            Screen::Step(Stepped::Size),
-            Screen::Step(Stepped::LineSpacing),
-            Screen::Step(Stepped::Margin(Side::Top)),
-            Screen::Step(Stepped::Margin(Side::Left)),
-            Screen::Step(Stepped::ParagraphSpacing),
-            Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::Darkness),
-            Screen::Step(Stepped::Weight),
+            Screen::Typography { page: 0, chosen: Some(Stepped::Size) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::LineSpacing) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::Margin(Side::Top)) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::Margin(Side::Left)) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::ParagraphSpacing) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::Indent) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::Darkness) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::Weight) },
             Screen::RuledLines,
             Screen::Stats { page: 0 },
             Screen::StatsGoal,
@@ -3216,15 +3632,18 @@ pub(super) mod tests {
             Screen::About,
             Screen::DateTime,
             Screen::Stub(Stub::WiFi),
-            Screen::Typography { page: 1 },
+            Screen::Controls { page: 1 },
+            Screen::ControlKey(Key::Next),
+            Screen::ControlKey(Key::Power),
+            Screen::typography(1),
             Screen::Fonts { page: 0 },
-            Screen::Step(Stepped::Size),
-            Screen::Step(Stepped::LineSpacing),
-            Screen::Step(Stepped::Margin(Side::Bottom)),
-            Screen::Step(Stepped::ParagraphSpacing),
-            Screen::Step(Stepped::Indent),
-            Screen::Step(Stepped::Darkness),
-            Screen::Step(Stepped::Weight),
+            Screen::Typography { page: 0, chosen: Some(Stepped::Size) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::LineSpacing) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::Margin(Side::Bottom)) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::ParagraphSpacing) },
+            Screen::Typography { page: 1, chosen: Some(Stepped::Indent) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::Darkness) },
+            Screen::Typography { page: 0, chosen: Some(Stepped::Weight) },
             Screen::RuledLines,
             Screen::Stats { page: 0 },
             Screen::StatsGoal,
@@ -4237,22 +4656,37 @@ pub(super) mod tests {
         }
         ui.handle(Event::Key(Key::Next));
         assert_eq!(ui.screen(), Screen::Controls { page: 1 });
-        for button in [Button::Prev, Button::Next, Button::VolumeUp, Button::VolumeDown] {
-            assert!(find_tap(&ui, open(Setting::Bind(Slot::Press(button)))).is_some(), "{button:?}");
-            assert!(find_tap(&ui, open(Setting::Bind(Slot::ButtonHold(button)))).is_some(), "{button:?}");
+        // Each key's row opens its screen, whose rows open the pickers of
+        // what the user sets.
+        let keys: [(Key, &[Slot]); 7] = [
+            (Key::Prev, &[Slot::Press(Button::Prev), Slot::ButtonHold(Button::Prev)]),
+            (Key::Next, &[Slot::Press(Button::Next), Slot::ButtonHold(Button::Next)]),
+            (Key::VolumeUp, &[Slot::Press(Button::VolumeUp), Slot::ButtonHold(Button::VolumeUp)]),
+            (Key::VolumeDown, &[Slot::Press(Button::VolumeDown), Slot::ButtonHold(Button::VolumeDown)]),
+            (Key::Home, &[Slot::HomeHold]),
+            (Key::Power, &[Slot::PowerPress]),
+            (Key::Boot, &[Slot::Press(Button::Boot), Slot::ButtonHold(Button::Boot)]),
+        ];
+        for (key, slots) in keys {
+            assert_eq!(ui.screen(), Screen::Controls { page: 1 });
+            ui.handle(Event::Tap(find_tap(&ui, Action::Open(Screen::ControlKey(key))).unwrap_or_else(|| panic!("{key:?}"))));
+            assert_eq!(ui.screen(), Screen::ControlKey(key));
+            for &slot in slots {
+                assert!(find_tap(&ui, open(Setting::Bind(slot))).is_some(), "{slot:?}");
+            }
+            if key != Key::Boot {
+                ui.act(Action::Back);
+            }
         }
-        ui.handle(Event::Key(Key::Next));
-        for setting in [Setting::Bind(Slot::Press(Button::Boot)), Setting::Bind(Slot::ButtonHold(Button::Boot)), Setting::Bind(Slot::HomeHold), Setting::Bind(Slot::PowerPress)] {
-            assert!(find_tap(&ui, open(setting)).is_some(), "{setting:?}");
-        }
-        // A button picker offers every command; a pick saves and goes back.
+        // A button picker offers every command; a pick saves and goes back
+        // to the key.
         let pick = Screen::ControlPick(Setting::Bind(Slot::ButtonHold(Button::Boot)));
         ui.handle(Event::Tap(find_tap(&ui, Action::Open(pick)).unwrap()));
         assert_eq!(ui.screen(), pick);
         rendered(&mut ui);
         let home = controls(&[(Slot::ButtonHold(Button::Boot), Command::Home)]);
         ui.handle(Event::Tap(find_tap(&ui, Action::SetControls(home)).unwrap()));
-        assert_eq!(ui.screen(), Screen::Controls { page: 2 });
+        assert_eq!(ui.screen(), Screen::ControlKey(Key::Boot));
         assert_eq!(Device::load(&mut ui.storage).unwrap().controls, home);
         // A touch area picker offers navigation only.
         ui.act(Action::Open(Screen::ControlPick(Setting::Bind(Slot::Tap(AreaSide::Right)))));
