@@ -124,13 +124,9 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
-    // Expect 0x19 IMU, 0x20 expander, 0x38 touch, 0x51 RTC, 0x55 gauge, 0x6B charger.
-    // The TPS65185 (0x68) stays silent until its WAKEUP pin goes high.
-    i2c_scan(&mut bus, "after rails");
-
-    if let Err(e) = board::touch_init(&mut bus) {
-        log::warn!("touch init failed: {e:?}");
-    }
+    // The touch controller starts while the card, the UI and Home load: the
+    // input loop sets it up.
+    let settled_at = expander.settled_at();
 
     let boot_key = Input::new(peripherals.GPIO61, InputConfig::default().with_pull(Pull::Up));
 
@@ -178,7 +174,7 @@ async fn main(_spawner: Spawner) {
         .with_data1(peripherals.GPIO21)
         .with_data2(peripherals.GPIO22)
         .with_data3(peripherals.GPIO23);
-    let storage = mount_card(slot);
+    let storage = mount_card(slot, settled_at);
 
     // The frontlight: cool on GPIO6, warm on GPIO7, RMT channels 0 and 2
     // (1 is the panel's CKV).
@@ -294,12 +290,12 @@ impl Storage for Card<'_> {
 }
 
 /// Identifies the card, finds its FAT volume and mounts it.
-fn mount_card(slot: esp_hal::sdmmc::Slot<'_, 0, esp_hal::Blocking>) -> Card<'_> {
+fn mount_card(slot: esp_hal::sdmmc::Slot<'_, 0, esp_hal::Blocking>, settled_at: Instant) -> Card<'_> {
     // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
     static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
     let bounce = BOUNCE.take();
     let started = Instant::now();
-    let mut card = match sd::Card::init(slot, bounce) {
+    let mut card = match sd::Card::init(slot, bounce, || Instant::now() >= settled_at) {
         Ok(card) => card,
         Err(e) => {
             log::warn!("sd: no card ({e:?})");
@@ -715,6 +711,19 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
 /// and asks the UI loop to power off when POWER is held for 2 s.
 async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) -> ! {
     let Links { events, power, battery, updating, .. } = links;
+    // Usually past by now. The lock isn't held for the wait, so the UI loop
+    // can draw.
+    let settled_at = board.lock().await.expander.settled_at();
+    Timer::at(settled_at).await;
+    {
+        let mut b = board.lock().await;
+        // Expect 0x19 IMU, 0x20 expander, 0x38 touch, 0x51 RTC, 0x55 gauge, 0x6B charger.
+        // The TPS65185 (0x68) stays silent until its WAKEUP pin goes high.
+        i2c_scan(&mut b.bus, "after rails");
+        if let Err(e) = board::touch_init(&mut b.bus) {
+            log::warn!("touch init failed: {e:?}");
+        }
+    }
     let mut gestures = Gestures::new();
     let mut inputs = Inputs::default();
     // When the charger and the gauge were last read; `None`: read now.

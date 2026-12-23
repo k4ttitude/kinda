@@ -2,7 +2,7 @@
 //! Ported from freeink-sdk `MetalioEInk4PlusBoard.h` (MIT); pins follow the
 //! vendor's `config.h` for board rev 1.3/1.4.
 
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::{
     Blocking,
     i2c::master::{Error as I2cError, I2c},
@@ -54,11 +54,15 @@ pub type Bus = I2c<'static, Blocking>;
 /// The TCA9555. Keeps a copy of the output latch so changes don't need a read.
 pub struct Expander {
     latch: u16,
+    settled_at: Instant,
 }
 
+/// What the FT6336U needs after its reset before it answers (vendor `Trsi`).
+const TOUCH_START: Duration = Duration::from_millis(300);
+
 impl Expander {
-    /// Powers the screen and radio rails, pulses touch reset, leaves the
-    /// TPS65185 asleep, then waits the 300 ms the FT6336U needs.
+    /// Powers the screen and radio rails, pulses touch reset and leaves the
+    /// TPS65185 asleep. Doesn't wait for the FT6336U: see `settled_at`.
     pub async fn boot(bus: &mut Bus) -> Result<Self, I2cError> {
         // Levels before directions, so nothing glitches when pins become outputs.
         let mut latch = SCREEN_POWER | RADIO_POWER;
@@ -68,8 +72,13 @@ impl Expander {
         Timer::after(Duration::from_millis(10)).await;
         latch |= TOUCH_RESET;
         write16(bus, REG_OUTPUT, latch)?;
-        Timer::after(Duration::from_millis(300)).await;
-        Ok(Self { latch })
+        Ok(Self { latch, settled_at: Instant::now() + TOUCH_START })
+    }
+
+    /// When the touch controller answers, and what the rails feed has had
+    /// time to start. Boot does other work until then.
+    pub fn settled_at(&self) -> Instant {
+        self.settled_at
     }
 
     /// Drives the outputs in `mask` to the matching bits of `value`, and leaves

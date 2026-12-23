@@ -10,6 +10,7 @@
 
 use esp_hal::{
     Blocking,
+    delay::Delay,
     dma::aligned::DmaAlignedMut,
     sdmmc::{BlockingError, BusWidth, CommandFlags, Error, ResponseLen, Slot},
     time::{Duration, Instant},
@@ -27,6 +28,8 @@ pub struct Bounce(pub [u8; BOUNCE_BLOCKS * BLOCK]);
 const INIT_HZ: u32 = 400_000;
 /// Clock for transfers: default speed, the most every card supports.
 const DATA_HZ: u32 = 25_000_000;
+/// Between tries to identify a card that may still be powering up.
+const RETRY_MS: u32 = 10;
 /// How long a card may stay busy in ACMD41 (the spec allows 1 s).
 const INIT_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -126,8 +129,21 @@ fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<(bool, u32), SdError> {
 
 impl<'d> Card<'d> {
     /// Identifies the card and switches it to 4-bit transfers at 25 MHz.
-    pub fn init(mut slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce) -> Result<Self, SdError> {
-        let (block_addressed, rca) = identify(&mut slot)?;
+    /// A try that began before `settled` (the card may still have been
+    /// powering up) is repeated if it fails, so with no card this blocks
+    /// until then, 300 ms after the rails came up.
+    pub fn init(mut slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce, settled: impl Fn() -> bool) -> Result<Self, SdError> {
+        let (block_addressed, rca) = loop {
+            let last_try = settled();
+            match identify(&mut slot) {
+                Ok(card) => break card,
+                Err(e) if last_try => return Err(e),
+                Err(e) => {
+                    log::info!("sd: not ready ({e:?}), trying again");
+                    Delay::new().delay_millis(RETRY_MS);
+                }
+            }
+        };
         Ok(Self { slot, block_addressed, rca, bounce })
     }
 
