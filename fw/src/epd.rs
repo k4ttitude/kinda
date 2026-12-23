@@ -21,7 +21,10 @@ use esp_hal::{
 };
 
 pub use kinda_panel::{DARKEN, FRAME_BYTES, FrameRow, GATE_ROWS, LIGHTEN, NOOP, ROW_BYTES};
-use kinda_panel::schedule::RowQueue;
+use kinda_panel::{
+    drive::{CLEAR_REST_SCANS, CLEAR_SCANS},
+    schedule::RowQueue,
+};
 
 /// Why the frame buffer always casts to word rows.
 const ALIGNED: &str = "esp-hal aligns DMA buffers to 4 bytes and the frame is FRAME_BYTES";
@@ -113,17 +116,15 @@ impl<'d> Epd<'d> {
         kinda_panel::frame_rows(self.frame_mut()).expect(ALIGNED)
     }
 
-    /// EPDiy's clear: 3 cycles of 10 darken, 10 lighten and 3 no-op frames.
+    /// The clear before `Drive::Full` (see `CLEAR_SCANS`), one flash.
     /// Leaves the screen white and the frame all no-ops. Needs the gate
     /// driver on. Yields between frames so other tasks (input polling) run.
     pub async fn clear(&mut self) {
-        for _ in 0..3 {
-            for (byte, frames) in [(DARKEN, 10), (LIGHTEN, 10), (NOOP, 3)] {
-                self.frame_mut().fill(byte);
-                for _ in 0..frames {
-                    self.scan().await;
-                    embassy_futures::yield_now().await;
-                }
+        for (byte, scans) in [(DARKEN, CLEAR_SCANS), (LIGHTEN, CLEAR_SCANS), (NOOP, CLEAR_REST_SCANS)] {
+            self.frame_mut().fill(byte);
+            for _ in 0..scans {
+                self.scan().await;
+                embassy_futures::yield_now().await;
             }
         }
     }

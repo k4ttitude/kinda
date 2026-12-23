@@ -43,7 +43,7 @@ const NEVER: fn(u32) -> bool = |_| false;
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Screen, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -51,14 +51,18 @@ fn the_first_update_clears_the_whole_panel_with_gc16() {
         }
     }
     let update = Update::whole(Drive::Full);
-    assert_eq!(update.phases(&white, &black), 0..waveform::GC16.len());
-    assert_eq!(Drive::Full.waveform().1, Skip::White);
+    let (table, skip) = update.drive().waveform();
+    assert_eq!(skip, Skip::White);
+    // White after the clear: the phases it skips drive no gray from white.
+    let phases = update.phases(&white, &black);
+    assert_eq!(phases, 18..table.len());
+    assert!((0..15).all(|to| (0..phases.start).all(|p| waveform::code_of(table, 15, to, p) == 0)));
 }
 
 #[test]
 fn nothing_changed_means_no_update() {
     let image = with_rect(100, 100, 40, 30, 0);
-    for change in [Change::Partial, Change::Screen, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
         assert_eq!(after_boot().plan(&image, &image, change, |_| true), None, "{change:?}");
     }
 }
@@ -100,10 +104,6 @@ fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
     let phases = turn.phases(&black, &white);
     assert_eq!(phases.start, 16 - PAGE_LEAD_PHASES);
     assert!(phases.end <= waveform::STRONG_BLACK.len());
-    // The lock screen runs the trimmed GC16, from the same phase.
-    let lock = Update::whole(Drive::Fast);
-    assert!(core::ptr::eq(lock.drive().waveform().0, &waveform::GC16_FAST[..]));
-    assert_eq!(lock.phases(&black, &white).start, 16 - PAGE_LEAD_PHASES);
 }
 
 #[test]
@@ -120,7 +120,8 @@ fn a_screen_change_drives_aligned_from_its_first_phase() {
     let phases = screen.phases(&row, &inverted);
     assert_eq!(phases.start, 12 - PAGE_LEAD_PHASES);
     assert!(phases.end <= table.len());
-    assert!(phases.len() < Update::whole(Drive::Fast).phases(&row, &inverted).len());
+    let trimmed = image::driven_phases(&waveform::GC16_FAST, &row, &inverted, screen.rows(), screen.chunks(), PAGE_LEAD_PHASES);
+    assert!(phases.len() < trimmed.len());
     // Anti-aliased text giving way to white: its edges' erase starts at 12.
     let cleared = drives.plan(&row, &Gray::new(), Change::Screen, NEVER).expect("changed");
     assert_eq!(cleared.phases(&row, &Gray::new()).start, 12 - PAGE_LEAD_PHASES);
@@ -165,6 +166,20 @@ fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
 }
 
 #[test]
+fn leaving_a_book_gets_the_full_refresh_and_the_lock_screen_a_clear_too() {
+    let mut drives = after_boot();
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    drives.shown(Drive::StrongBlack);
+    // Not due, and still full; the count starts over.
+    let clean = drives.plan(&black, &white, Change::Clean, NEVER).expect("changed");
+    assert_eq!(clean, Update::whole(Drive::Gc16));
+    drives.shown(clean.drive());
+    assert_eq!(drives.since_full(), 0);
+    assert_eq!(drives.plan(&white, &white, Change::Clean, NEVER), None);
+    assert_eq!(Update::lock_screen(), Update::whole(Drive::Full));
+}
+
+#[test]
 fn screen_changes_count_toward_the_next_full_refresh() {
     // A full GC16 every third screen, as `Display::full_due` with 3.
     let every_3 = |since: u32| since + 1 >= 3;
@@ -190,8 +205,6 @@ fn screen_changes_count_toward_the_next_full_refresh() {
             assert_eq!(step(&mut drives, change, next_black), shown);
         }
     }
-    // The lock screen counts too.
-    assert_eq!(Drive::Fast.since_full(1), 2);
 }
 
 #[test]

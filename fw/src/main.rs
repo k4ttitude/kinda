@@ -922,6 +922,7 @@ async fn ui_loop<S: Storage>(
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
+                Refresh::Clean => Change::Clean,
                 Refresh::Turn => Change::Turn(match ui.display().turn_table {
                     device::TurnTable::Standard => TurnTable::Standard,
                     device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
@@ -1089,13 +1090,9 @@ async fn power_off<S: Storage>(
 ) -> ! {
     let Links { light: wanted_light, updating, .. } = links;
     // Save the place first: the lock screen may decode a cover.
-    // Then the lock screen, with the trimmed GC16 rather than the
-    // `ALIGNED` that new screens use. The lock screen is a
-    // big change that then stays up for hours, and `ALIGNED` cuts the
-    // erase drive and worsens DC balance (see `waveform::ALIGNED`);
-    // nobody has tried it on a lock screen yet. The full GC16 took
-    // 1230 ms against 710 and showed the lock screen about 0.5 s
-    // later. Then the stats, the light out, and the power cut: the
+    // Then the lock screen, with a one-flash clear before the full GC16
+    // (69 scans, about 0.9 s): faster updates left a ghost of the page (see
+    // `Update::lock_screen`). Then the stats, the light out, and the power cut: the
     // switch takes up to 3 s of pulses. A critical battery skips the
     // draw: the cell may not last it.
     ui.flush();
@@ -1106,7 +1103,7 @@ async fn power_off<S: Storage>(
         let drawn = Instant::now();
         let Ok(_) = ui.render(&mut screen.next);
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
-        screen.update(panel, board, updating, Update::whole(Drive::Fast)).await;
+        screen.update(panel, board, updating, Update::lock_screen()).await;
     }
     ui.sleep();
     wanted_light.signal(Light { on: false, ..light });

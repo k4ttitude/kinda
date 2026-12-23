@@ -50,7 +50,7 @@ use sdl2::{
 };
 
 use framebuffer::Framebuffer;
-use kinda_panel::drive::{Drive, Update};
+use kinda_panel::drive::Update;
 use panel::Panel;
 use storage::DirStorage;
 
@@ -183,7 +183,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // later redraws (B, C) never reach its panel.
                 (!lock_shown).then(|| {
                     lock_shown = true;
-                    model.update_with(&framebuffer, &Update::whole(Drive::Fast))
+                    model.update_with(&framebuffer, &Update::lock_screen())
                 })
             } else {
                 model.update(&framebuffer, refresh, panel::turns(ui.display()), |since| ui.display().full_due(since))
@@ -513,8 +513,8 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ui.lock();
         }
         let Ok(refresh) = ui.render(&mut fb);
-        // The firmware shows the lock screen with the trimmed GC16 on every pixel.
-        let modeled = if lock { Some(model.update_with(&fb, &Update::whole(Drive::Fast))) } else { show(&mut model, &fb, &ui, refresh).or(step_update) };
+        // The firmware shows the lock screen with a clear and the full GC16.
+        let modeled = if lock { Some(model.update_with(&fb, &Update::lock_screen())) } else { show(&mut model, &fb, &ui, refresh).or(step_update) };
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));
         std::fs::write(&path, fb.pgm())?;
         println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));

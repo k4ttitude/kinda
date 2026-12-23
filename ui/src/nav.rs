@@ -341,6 +341,10 @@ pub enum Refresh {
     /// the full GC16. `max` merges it with a partial change into a turn,
     /// where a screen change takes over whatever it merges with.
     Turn,
+    /// Leaving a book for another screen: always the full GC16. The page's
+    /// text leaves a ghost on the mostly white screen after it, which
+    /// `Screen` is too weak to erase.
+    Clean,
 }
 
 impl Refresh {
@@ -351,6 +355,7 @@ impl Refresh {
         match (self, other) {
             (Refresh::Partial, Refresh::Partial) => Refresh::Partial,
             (Refresh::Turn | Refresh::Partial, Refresh::Turn) | (Refresh::Turn, Refresh::Partial) => Refresh::Turn,
+            (Refresh::Clean, _) | (_, Refresh::Clean) => Refresh::Clean,
             (Refresh::Screen, _) | (_, Refresh::Screen) => Refresh::Screen,
         }
     }
@@ -1483,7 +1488,7 @@ impl<S: Storage> Ui<S> {
                     self.stack.pop();
                 }
                 self.arrived();
-                self.mark(Refresh::Screen);
+                self.mark(Refresh::Clean);
             }
             Action::GoMode(mode) => {
                 if let Screen::GoTo { mode: old, .. } = self.screen()
@@ -1783,10 +1788,12 @@ impl<S: Storage> Ui<S> {
     fn home(&mut self) {
         let home = Screen::Home;
         if self.stack != [home] {
+            // Also from a screen opened over the page: its ghost is still there.
+            let from_book = self.stack.contains(&Screen::Reader);
             self.stack.clear();
             self.stack.push(home);
             self.arrived();
-            self.mark(Refresh::Screen);
+            self.mark(if from_book { Refresh::Clean } else { Refresh::Screen });
         }
     }
 
@@ -3583,6 +3590,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn leaving_a_book_clears_its_ghost() {
+        let open = || {
+            let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED)]));
+            ui.open_book("/a.epub");
+            assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+            ui
+        };
+        // From the page, and from a screen opened over it.
+        let mut ui = open();
+        ui.handle(Event::Key(Key::Home));
+        assert_eq!((ui.screen(), rendered(&mut ui)), (Screen::Home, Some(Refresh::Clean)));
+        let mut ui = open();
+        ui.act(Action::Open(Screen::Settings));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        ui.handle(Event::Key(Key::Home));
+        assert_eq!((ui.screen(), rendered(&mut ui)), (Screen::Home, Some(Refresh::Clean)));
+        // The menu's close button.
+        let mut ui = open();
+        ui.act(Action::Menu(true));
+        ui.act(Action::CloseBook);
+        assert_eq!((ui.screen(), rendered(&mut ui)), (Screen::Home, Some(Refresh::Clean)));
+        // No book open: the faster refresh.
+        ui.act(Action::Open(Screen::Settings));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        ui.handle(Event::Key(Key::Home));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+    }
+
+    #[test]
     fn the_lock_screen_shows_the_book_then_a_picture_then_the_art() {
         let mut ui = Ui::new(MemStorage::with(&[("/a.epub", COVERED)]));
         ui.open_book("/a.epub");
@@ -3693,6 +3729,9 @@ pub(super) mod tests {
         assert_eq!(Refresh::Turn.max(Refresh::Screen), Refresh::Screen);
         assert_eq!(Refresh::Screen.max(Refresh::Turn), Refresh::Screen);
         assert_eq!(Refresh::Partial.max(Refresh::Partial), Refresh::Partial);
+        for other in [Refresh::Partial, Refresh::Screen, Refresh::Turn, Refresh::Clean] {
+            assert_eq!((Refresh::Clean.max(other), other.max(Refresh::Clean)), (Refresh::Clean, Refresh::Clean));
+        }
     }
 
     #[test]

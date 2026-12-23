@@ -11,6 +11,16 @@ use crate::{
     waveform::{self, Phase},
 };
 
+/// The clear before `Drive::Full`: this many whole-panel scans that darken,
+/// then as many that lighten, so it nets no charge. One flash, which brings
+/// every pixel to white whatever it showed. 18 is what full GC16 gives a
+/// pixel that stays white. `EPDiy`'s clear, 3 times 10 each way, left no
+/// ghost either, but its three flashes were annoying at every wake and sleep.
+pub const CLEAR_SCANS: usize = 18;
+
+/// Scans that do nothing after the clear, as in `EPDiy`'s.
+pub const CLEAR_REST_SCANS: usize = 3;
+
 /// How an update drives the panel. Every update drives every pixel of its
 /// region, as `CrossPoint` does on this panel: driving only the changed ones
 /// leaves traces of earlier pages (DU and the trimmed `GC16` on changed
@@ -23,13 +33,12 @@ use crate::{
 /// erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
-    /// Clear to white, then GC16 from white: the first update after boot.
+    /// Clear to white (`CLEAR_SCANS`), then GC16 from white: the first
+    /// update after boot, and the lock screen.
     Full,
-    /// GC16 on every pixel: the cleanest update, with a full flash.
+    /// GC16 on every pixel: the cleanest update, with a full flash:
+    /// leaving a book, and every few screens and turns.
     Gc16,
-    /// Trimmed GC16 on every pixel: the lock screen. Its full erase drive
-    /// suits a big change that then stays up for hours.
-    Fast,
     /// `waveform::TAP` (`ALIGNED`) on every pixel of the changed region,
     /// from the first phase a pixel there needs: taps and overlays. Phases
     /// 16 to 35 for a change from black to white, 21 to 35 for white to
@@ -53,12 +62,12 @@ pub enum Drive {
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
     /// `before`. New screens (`Aligned`), page turns (`StrongBlack`,
-    /// `RedriveBlack`) and the lock screen (`Fast`) count; taps don't.
+    /// `RedriveBlack`) count; taps don't.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Fast | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => before.saturating_add(1),
+            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => before.saturating_add(1),
             Drive::Tap => before,
         }
     }
@@ -70,7 +79,6 @@ impl Drive {
             // The panel is white after the clear: no need to flash white again.
             Drive::Full => (&waveform::GC16, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
-            Drive::Fast => (&waveform::GC16_FAST, Skip::Nothing),
             Drive::Tap => (waveform::TAP, Skip::Nothing),
             Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
             Drive::StrongBlack => (&waveform::STRONG_BLACK, Skip::Nothing),
@@ -102,9 +110,11 @@ pub enum Change {
     Screen,
     /// A reader page turn, and the table to drive it with.
     Turn(TurnTable),
+    /// Leaving a book: always the full GC16, which clears the page's ghost.
+    Clean,
 }
 
-/// No-op phases a page drive (`Fast`, `Aligned`, `StrongBlack`, `RedriveBlack`) scans before the first
+/// No-op phases a page drive (`Aligned`, `StrongBlack`, `RedriveBlack`) scans before the first
 /// phase that drives a pixel. Each costs one phase period, 12 ms at the floor. A
 /// guess from the page turn plan, with no datasheet reason behind it: taps
 /// start at the first driven phase and look right. Set it to 0 once a
@@ -127,6 +137,16 @@ impl Update {
     #[must_use]
     pub const fn whole(drive: Drive) -> Self {
         Self { drive, rows: 0..GATE_ROWS, chunks: 0..CHUNKS }
+    }
+
+    /// The lock screen: a clear, then the full GC16, since it goes over a
+    /// page of text and then stays up for hours. The GC16 alone left gray
+    /// text around the built-in logo (on the panel, by eye). It drives a
+    /// pixel by its old gray: to white, old text only lightens, while the
+    /// paper around it darkens first. The clear drives every pixel alike.
+    #[must_use]
+    pub const fn lock_screen() -> Self {
+        Self::whole(Drive::Full)
     }
 
     #[must_use]
@@ -155,7 +175,7 @@ impl Update {
     /// The phases of `self.drive`'s waveform this update scans, from
     /// `shown` to `next`. The phases before them leave each pixel of the
     /// region alone, and so do those after them for the page drives
-    /// (`Fast`, `Aligned`, `StrongBlack`, `RedriveBlack`), which also scan `PAGE_LEAD_PHASES` no-op phases
+    /// (`Aligned`, `StrongBlack`, `RedriveBlack`), which also scan `PAGE_LEAD_PHASES` no-op phases
     /// first. A tap starts at the first phase a pixel in its region needs.
     /// Empty when no phase drives any pixel of the region.
     ///
@@ -167,8 +187,10 @@ impl Update {
         let (rows, chunks) = (self.rows.clone(), self.chunks.clone());
         match self.drive {
             Drive::Tap => image::first_phase(table, shown, next, rows, chunks)..table.len(),
-            Drive::Fast | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
-            Drive::Full | Drive::Gc16 => 0..table.len(),
+            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
+            // White after its clear: straight to the first phase that drives.
+            Drive::Full => waveform::GC16_FROM_WHITE..table.len(),
+            Drive::Gc16 => 0..table.len(),
         }
     }
 }
@@ -222,6 +244,7 @@ impl Drives {
         match (change, changed) {
             _ if self.first => Some(Update::whole(Drive::Full)),
             (_, None) => None,
+            (Change::Clean, Some(_)) => Some(Update::whole(Drive::Gc16)),
             (Change::Screen | Change::Turn(_), Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
             (Change::Turn(TurnTable::Standard), Some(_)) => Some(Update::whole(Drive::StrongBlack)),
             (Change::Turn(TurnTable::RedriveBlack), Some(_)) => Some(Update::whole(Drive::RedriveBlack)),

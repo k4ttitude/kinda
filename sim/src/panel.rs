@@ -37,7 +37,7 @@ impl fmt::Display for Modeled {
         let Self { drive, phases, min_us } = self;
         let clear = match drive {
             Drive::Full => ", plus the clear",
-            Drive::Gc16 | Drive::Fast | Drive::Tap | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => "",
+            Drive::Gc16 | Drive::Tap | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => "",
         };
         write!(f, "update: {drive:?}, phases {phases:?} ({}) >= {} ms (lower bound{clear})", phases.len(), min_us / 1000)
     }
@@ -64,6 +64,7 @@ impl Panel {
             Refresh::Partial => Change::Partial,
             Refresh::Screen => Change::Screen,
             Refresh::Turn => Change::Turn(turns),
+            Refresh::Clean => Change::Clean,
         };
         fb.draw_panel(&mut self.next);
         let update = self.drives.plan(&self.shown, &self.next, change, full_due)?;
@@ -73,7 +74,7 @@ impl Panel {
     }
 
     /// Shows `fb` with `update`, outside the UI loop's choice: the lock
-    /// screen, which the firmware shows with `Update::whole(Drive::Fast)`.
+    /// screen, which the firmware shows with `Update::lock_screen()`.
     pub fn update_with(&mut self, fb: &Framebuffer, update: &Update) -> Modeled {
         fb.draw_panel(&mut self.next);
         self.drive(update)
@@ -127,8 +128,8 @@ mod tests {
         rect(&mut fb, 10, 10, 200, 100, 0);
         let first = panel.update(&fb, Refresh::Screen, STANDARD, never).expect("the first update always drives");
         assert_eq!(first.drive, Drive::Full);
-        assert_eq!(first.phases, 0..waveform::GC16.len());
-        assert_eq!(first.min_us, 48 * 12_000);
+        assert_eq!(first.phases, waveform::GC16_FROM_WHITE..waveform::GC16.len());
+        assert_eq!(first.min_us, 30 * 12_000);
         // The same image again: nothing to drive.
         assert_eq!(panel.update(&fb, Refresh::Screen, STANDARD, never), None);
         // A tap turns black to white: from phase 16 to the tap table's end.
@@ -149,10 +150,11 @@ mod tests {
         rect(&mut fb, 10, 10, 50, 50, 0);
         // A new screen stays on `Aligned` whatever the turn table is.
         assert_eq!(panel.update(&fb, Refresh::Screen, TurnTable::RedriveBlack, never).map(|m| m.drive), Some(Drive::Aligned));
-        // The lock screen clears to white: from one lead phase before 16.
-        let lock = Framebuffer::new(SCREEN_SIZE);
-        let locked = panel.update_with(&lock, &Update::whole(Drive::Fast));
-        assert_eq!((locked.drive, locked.phases.start), (Drive::Fast, 15));
+        // Leaving a book: the full GC16. The lock screen: a clear before it.
+        rect(&mut fb, 10, 10, 50, 50, 15);
+        assert_eq!(panel.update(&fb, Refresh::Clean, STANDARD, never).map(|m| m.drive), Some(Drive::Gc16));
+        let locked = panel.update_with(&Framebuffer::new(SCREEN_SIZE), &Update::lock_screen());
+        assert_eq!((locked.drive, locked.phases), (Drive::Full, waveform::GC16_FROM_WHITE..waveform::GC16.len()));
     }
 
     #[test]
