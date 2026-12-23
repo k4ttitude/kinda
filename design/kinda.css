@@ -76,9 +76,14 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 .row .stack { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .row .stack > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .sub { font-size: var(--fs-s); }
-.row .value { font-size: var(--fs-s); white-space: nowrap; }
+.row .value { font-size: var(--fs-s); white-space: nowrap; text-align: right; }
+.row.tall .value { line-height: 36px; }  /* up to two lines */
 .row .trail { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .row .trail .progress { width: 160px; }
+/* A stepped number while its row is chosen: 88 px targets, the + icon near the right margin. */
+.row.step { gap: 0; padding-right: 8px; background-position: left var(--margin) bottom; }
+.row.step .iconbtn { width: 88px; }
+.row.step .value { width: 120px; text-align: center; }
 .row.l1 { padding-left: calc(var(--margin) + 40px); }   /* nested level in Contents */
 .row.current { font-weight: var(--fw-bold); }
 .row.current::before { content: ""; position: absolute; left: var(--margin); top: 24px; bottom: 24px; width: 8px;
@@ -125,7 +130,6 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 /* Text input: an underline only. */
 .field { height: var(--control); display: flex; align-items: center; gap: var(--sp-2); padding: 0 4px;
   border-bottom: var(--line) solid var(--ink); font-size: var(--fs-m); }
-.field.num { width: 260px; height: 96px; justify-content: center; gap: 0; font-size: var(--fs-xl); font-weight: var(--fw-bold); }
 .field .unit { font-size: var(--fs-m); font-weight: var(--fw-regular); margin-left: 10px; }
 .caret { display: inline-block; width: 3px; height: 1.1em; background: var(--ink); margin-left: 3px; }
 .form { padding: var(--sp-4) var(--margin); display: flex; flex-direction: column; gap: var(--sp-2); flex: none; }
@@ -134,7 +138,6 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 .steps { display: flex; gap: var(--sp-1); }
 .steps > * { flex: 1; padding: 0; }
 .steps .field { flex: 1.4; justify-content: center; }
-.value-edit { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); margin-top: var(--sp-6); }
 
 /* Button group: at most 3 options in 3 even columns, right-aligned. Light separators;
    the chosen item is a black block from separator to separator. Separators never change. */
@@ -151,6 +154,13 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 .tabs-u > div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--fs-m); }
 .tabs-u > .on { font-weight: var(--fw-bold); box-shadow: inset 0 -5px 0 var(--ink); }
 
+/* A settings screen's tabs, at the bottom: the line is above the labels, and the active
+   tab's black bar hangs from it. Same height as the pager, so both sit in the same place. */
+.tabs-b { display: flex; height: var(--footer); flex: none; margin: auto var(--margin) 0;
+  box-shadow: inset 0 2px 0 var(--stroke); }
+.tabs-b > div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--fs-m); }
+.tabs-b > .on { font-weight: var(--fw-bold); box-shadow: inset 0 5px 0 var(--ink); }
+.note.foot + .tabs-b { margin-top: 0; }
 /* Toggle: off is a black knob in a white box with a black border; on is the opposite.
    The one control with an outline. */
 .toggle { display: flex; align-items: center; }
@@ -191,8 +201,8 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
   border: var(--line) solid var(--stroke); border-radius: var(--radius); overflow: hidden;
   font-family: var(--font-read); font-size: var(--read-size); line-height: calc(var(--read-size) * var(--read-lh));
   text-align: justify; }
-/* The typography panel's box: one line shorter, so the Layout page's seven rows fit above the pager. */
-.preview.short { height: 212px; }
+/* The typography panel's box: four lines, so the Layout tab's seven rows leave 48 px above the tabs. */
+.preview.short { height: 228px; overflow: clip; overflow-clip-margin: content-box; }
 .preview.ruled .txt { background: var(--rule-dashed); padding-bottom: 96px; text-align: left; }
 .preview .sbar { position: static; margin-top: var(--sp-2); }
 .preview .sbar:first-child { margin-top: 0; }

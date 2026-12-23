@@ -12,7 +12,7 @@ Every shared component is defined once: its look in [kinda.css](kinda.css), its 
 |---|---|
 | `strip`, `header`, `group`, `pager`, `homebar` | System strip, title bar, section heading (with optional chevron link), pager, home's last row |
 | `row`, `rows`, `pick_rows`, `setting` | The one row in four heights (96, `tall` 120, `book` 108, `x3` 150); a pick-one list with a check slot; a row with an in-row control |
-| `seg`, `toggle`, `tabs`, `slider` | Button group (3 options or fewer), toggle, tabs, slider (pull-down only) |
+| `seg`, `toggle`, `tabs`, `bottom_tabs`, `slider` | Button group (3 options or fewer), toggle, tabs, a settings screen's tabs, slider (pull-down only) |
 | `btn`, `actions`, `field`, `progress`, `status` | Buttons (primary or text), button rows, underlined input, progress bar, status word with optional check |
 | `kv`, `stat`, `empty`, `note`, `preview` | Key and value list, big number with caption, empty state, note, preview box |
 | `dialog`, `toast`, `menu`, `keyboard` | Overlays |
@@ -38,7 +38,12 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 6. **Buttons: the primary action is filled black; every other button is text only.** No outlined buttons.
 7. **Button groups have no outline.** Light vertical separators sit between the items. The chosen item is a black block that runs from separator to separator and is exactly as tall as them (48 px). Use a button group only for 3 options or fewer, laid out in 3 even columns in the control column, right-aligned (a 2-option group takes the right two columns). Anything with more options, or labels that don't fit a column, is a dropdown. Reason: groups line up in the same columns on every screen.
 8. **Tabs** are labels on a light baseline; the active tab is bold with a black underline.
-8b. **Settings show "Value >".** A setting that picks from a list or holds a number or text is a row: label left, current value and a chevron right. Tapping it opens the setting's own screen: a list with a check mark for a choice (`13-settings-key`), or an underlined input for a number or text, with - and + buttons on both sides when the value steps (`09-typography-size`). Button groups (3 options or fewer) and toggles stay in the row because they change with one tap.
+8a. **A settings screen with more than one page uses tabs at the bottom, never a pager.** Each tab has a name. The tabs sit where a list's pager sits, with the line above the labels. Reason: with a pager, a setting on page 3 took two extra taps and nothing said it was there. At the bottom the tabs keep one place on every screen, with or without a preview.
+8b. **Settings show "Value >".** A setting that picks from a list or holds text is a row: label left, current value and a chevron right. Tapping it opens the setting's own screen: a list with a check mark for a choice (`13-settings-key`), or an underlined input for text. Button groups (3 options or fewer) and toggles stay in the row because they change with one tap.
+8c. **A settings tab always fits its page.** Tabs and a pager never share the bottom of a screen. The rows have 972 px without a preview (10 rows), 720 px under Typography's preview (7 rows) and 698 px under the status bar's (7 rows). A setting that doesn't fit goes to another tab or to a screen of its own. A list that grows with the user's data (books, fonts, networks) keeps the pager, and its tabs, if any, stay at the top.
+8d. **A key is one row with up to two lines:** its press, then "Hold: ..." under it. An action that isn't set is left out, and a key with neither shows "–". Every row stays 120 px tall, so setting an action moves nothing. Tapping the row opens the key's screen, with Press and Hold. HOME's press and POWER's hold are fixed, so they have no chevron there.
+8e. **A number changes in its row.** The row shows the value with no chevron. Tapping the row puts - and + around the value, on one row at a time (`09-typography`, `09-typography-2`). Reason: with a screen for each number, changing four margins took 13 taps besides - and +. One row at a time keeps the page calm. Size is already chosen when Typography opens, because it is the value people change most. Holding - or + repeats the step.
+8f. **Back from Typography returns to the book page** when the reader menu opened it, not to the menu. From Settings, back returns to Settings.
 9. **Toggles have no On/Off text.** On is a black box with a white knob on the right. Off is the opposite: a white box with a 2 px black border and a black knob on the left. This is the one control with an outline. Knob radius 4 px.
 10. **Sliders exist only in the frontlight pull-down.** Settings use "Value >" rows instead. A slider has no outline: a dotted line shows the full range and a black bar shows the value, with plain - and + icons.
 11. **Corners are a small squircle** (continuous curvature, like Apple's): 12 px on controls and dialogs, 6 px on covers and small cells. In CSS this is `corner-shape: squircle`. The firmware draws corners from a precomputed superellipse mask with n = 4.
@@ -126,12 +131,12 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `06-reader-page`, `06-reader-ruled`, `06-reader-statusbar-hidden` | Reader page with status bars, with dashed Ruled Lines, with no status bar |
 | `07-reader-menu`, `07-reader-goto` | Reader menu over the page (icon-only tools); go to by percent or chapter |
 | `08-toc` | Contents, current chapter marked with a bar and "Reading" |
-| `09-typography`, `09-typography-2`, `09-typography-size` | Typography panel, two pages, with a preview. Settings, Reader defaults opens the same panel |
-| `10-statusbar`, `10-statusbar-2` | Status bar settings with a live preview, a page for the top bar and one for the bottom |
+| `09-typography`, `09-typography-2`, `09-typography-3` | Typography panel with a preview, in three tabs: Style, Layout, Features. Settings, Reader defaults opens the same panel |
+| `10-statusbar`, `10-statusbar-2` | Status bar settings with a live preview, a tab for the top bar and one for the bottom |
 | `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item`, `10-statusbar-width` | A slot's items in order; the items it can still take; one item, to move, remove or restyle; the most a progress bar takes of its slot |
 | `11-ruled-lines` | Ruled Lines settings with a preview |
 | `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
-| `13-settings*` | Settings home, display, date and time (`13-settings-datetime`), controls (tap zones and keys), a pick-one setting screen (`13-settings-key`), power, about |
+| `13-settings*` | Settings home, display, date and time (`13-settings-datetime`), controls in two tabs, Touch and Keys (`13-settings-controls`, `-2`), one key's press and hold (`13-settings-controls-key`), a pick-one setting screen (`13-settings-key`), power, about |
 | `14-fonts*` | Installed, get fonts with a download running, offline, download failed |
 | `15-wifi*` | Networks, connected network, password entry, wrong password |
 | `16-keyboard-*` | Keyboard: letters (library search), shift on, numbers and symbols. Keys are 63 px wide |
@@ -142,7 +147,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 ## Notes for the firmware
 
 - The system strip shows the time at the moment the screen was drawn, and nothing while the clock is unset. A new minute alone doesn't redraw it: that would cost a panel update a minute on a menu. The reader's status bar does follow the minute.
-- `13-settings-datetime` steps five values in place instead of opening a screen for each (rule 8b), because they only mean something together, and only Set applies them.
+- `13-settings-datetime` keeps - and + on all five values, not only on a chosen row (rule 8e), because they only mean something together, and only Set applies them.
 - The sample data stays consistent within a screen and across home and stats: 214 books, 3 h 10 min this week, a 6-day streak. The reader page shows chapter 1 so it can use public-domain text, while home says chapter 22.
 - The QR code on `17-transfer` is a placeholder pattern and does not scan. Draw a real one.
 - The typography preview should draw 1-bit (no anti-aliasing) while the user steps a value, then refresh fully when the panel closes.

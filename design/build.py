@@ -120,6 +120,14 @@ def setting(label, control):
     return f'<div class="row set"><div class="label">{label}</div><div class="ctl">{control}</div></div>'
 
 
+def step_row(label, value, on=False):
+    """A stepped number. A tap on the row puts - and + around its value, on one row at a time."""
+    if not on:
+        return row(label, value=value, chev=False)
+    return (f'<div class="row step"><div class="label">{label}</div><div class="iconbtn">{icon("minus")}</div>'
+            f'<div class="value">{value}</div><div class="iconbtn">{icon("plus")}</div></div>')
+
+
 def seg(options, on):
     """Button group: at most 3 options, in 3 even columns (right-aligned)."""
     assert len(options) <= 3, "more than 3 options: use a Value > row"
@@ -133,6 +141,11 @@ def toggle(on):
 
 def tabs(options, on):
     return '<div class="tabs-u">' + "".join(f'<div class="{"on" if o == on else ""}">{o}</div>' for o in options) + "</div>"
+
+
+def bottom_tabs(options, on):
+    """A settings screen's tabs, where a list's pager goes. Never with a pager: every tab fits one page."""
+    return '<div class="tabs-b">' + "".join(f'<div class="{"on" if o == on else ""}">{o}</div>' for o in options) + "</div>"
 
 
 def btn(text, primary=False, ic=None, full=False, cls=""):
@@ -523,31 +536,35 @@ def toc():
 
 
 # ================================================================ 09 typography
-@page("09-typography.html", "Typography panel")
+TYPOGRAPHY_TABS = ["Style", "Layout", "Features"]
+
+
+@page("09-typography.html", "Typography, Style tab")
 def typography():
     return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
-                  rows(row("Font", value="Literata"), row("Size", value="32 px"), row("Line spacing", value="1.5"),
-                       row("Text weight", value="0 px"), setting("Anti-aliasing", toggle(True)),
-                       row("Text darkness", value="50%")),
-                  pager(1, 2))
+                  rows(row("Font", value="Literata"), step_row("Size", "32 px", on=True), step_row("Line spacing", "1.5"),
+                       step_row("Text weight", "0 px"), setting("Anti-aliasing", toggle(True)),
+                       step_row("Text darkness", "50%")),
+                  bottom_tabs(TYPOGRAPHY_TABS, "Style"))
 
 
-@page("09-typography-2.html", "Typography panel, page 2")
+@page("09-typography-2.html", "Typography, Layout tab")
 def typography2():
     return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
-                  rows(setting("Alignment", seg(["Left", "Justified"], "Justified")), row("Paragraph spacing", value="0"), row("First-line indent", value="1.4 em"),
-                       row("Top margin", value="52 px"), row("Bottom margin", value="56 px"),
-                       row("Left margin", value="40 px"), row("Right margin", value="40 px")),
-                  pager(2, 2))
+                  rows(setting("Alignment", seg(["Left", "Justified"], "Justified")), step_row("Paragraph spacing", "0 lines"),
+                       step_row("First-line indent", "1.4 em"),
+                       step_row("Top margin", "52 px"), step_row("Bottom margin", "56 px"),
+                       step_row("Left margin", "40 px", on=True), step_row("Right margin", "40 px")),
+                  bottom_tabs(TYPOGRAPHY_TABS, "Layout"))
 
 
-@page("09-typography-size.html", "Setting screen: a number with - and +")
-def typography_size():
-    return screen(strip(), header("Size"), preview(SAMPLE),
-                  f'<div class="value-edit"><div class="iconbtn">{icon("minus", "i-l")}</div>'
-                  f'<div class="field num">32<span class="caret"></span><span class="unit">px</span></div>'
-                  f'<div class="iconbtn">{icon("plus", "i-l")}</div></div>',
-                  note("From 24 to 64 px. Changes apply as you go.", center=True))
+@page("09-typography-3.html", "Typography, Features tab")
+def typography3():
+    return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
+                  rows(setting("Hyphenation", toggle(True)), setting("Book fonts", toggle(False)),
+                       setting("Focus reading", toggle(False)), row("Ruled Lines"),
+                       setting("Hinting", seg(["Off", "Light", "Full"], "Light"))),
+                  bottom_tabs(TYPOGRAPHY_TABS, "Features"))
 
 
 # ================================================================ 10 status bar, 11 ruled lines
@@ -572,14 +589,14 @@ SB_PROGRESS = f'<div class="sr fill"><div class="pbar"><i style="width:38%"></i>
 
 @page("10-statusbar.html", "Status bar settings, top bar")
 def statusbar():
-    return screen(strip(), header("Status bar"), sb_preview(), group("Top bar"),
-                  bar_rows("M", "Book title", "None", "Clock"), pager(1, 2))
+    return screen(strip(), header("Status bar"), sb_preview(),
+                  bar_rows("M", "Book title", "None", "Clock"), bottom_tabs(["Top bar", "Bottom bar"], "Top bar"))
 
 
 @page("10-statusbar-2.html", "Status bar settings, bottom bar")
 def statusbar2():
-    return screen(strip(), header("Status bar"), sb_preview(), group("Bottom bar"),
-                  bar_rows("M", "Chapter title", "Page in chapter", "Book %, Battery icon and %"), pager(2, 2))
+    return screen(strip(), header("Status bar"), sb_preview(),
+                  bar_rows("M", "Chapter title", "Page in chapter", "Book %, Battery icon and %"), bottom_tabs(["Top bar", "Bottom bar"], "Bottom bar"))
 
 
 @page("10-statusbar-slot.html", "Status bar, a slot's items in order")
@@ -691,23 +708,47 @@ def settings_datetime():
 .set-clock { padding: 50px var(--margin) 0; flex: none; }""")
 
 
-@page("13-settings-controls.html", "Settings, controls")
+CONTROL_TABS = ["Touch", "Keys"]
+HOLD_NOTE = "A button with a hold acts when you let go of it, not when you press it."
+
+
+@page("13-settings-controls.html", "Controls, Touch tab")
 def settings_controls():
     return screen(strip(), header("Controls"),
-                  '<div class="zones"><div>Previous</div><div class="zm">Menu</div><div>Next</div></div>',
-                  rows(row("Tap zones", value="Left and right"), row("PREV key", value="Previous page"),
-                       row("NEXT key", value="Next page"), row("Volume up", value="Previous page"),
-                       row("Volume down", value="Next page"), row("Hold HOME", value="Frontlight"),
-                       row("POWER press", value="Nothing")),
+                  '<div class="zones"><div>Previous page</div><div class="zm">Menu</div><div>Next page</div></div>',
+                  rows(row("Layout", value="3 areas"), row("Left tap", value="Previous page"), row("Left hold", value="Nothing"),
+                       row("Middle hold", value="Nothing"), row("Right tap", value="Next page"), row("Right hold", value="Nothing")),
+                  bottom_tabs(CONTROL_TABS, "Touch"),
                   css="""
-.zones { margin: 20px auto 12px; width: 300px; height: 300px; border: 2px solid var(--stroke); border-radius: var(--radius); display: flex; flex: none; }
-.zones > div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--fs-xs); }
+.zones { margin: 12px auto; width: 300px; height: 300px; border: 2px solid var(--stroke); border-radius: var(--radius); display: flex; flex: none; }
+.zones > div { flex: 1; padding: 0 6px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 20px; }
 .zones .zm { background: var(--divider-v) left / 1px 100% no-repeat, var(--divider-v) right / 1px 100% no-repeat; }""")
+
+
+def key_row(name, press=None, hold=None):
+    """A key's row: its press, then its hold on a second line. An action that isn't set is left out; a dash if neither is."""
+    lines = ([press] if press else []) + ([f"Hold: {hold}"] if hold else [])
+    return row(name, value="<br>".join(lines) or "–", kind="tall")
+
+
+@page("13-settings-controls-2.html", "Controls, Keys tab")
+def settings_controls2():
+    return screen(strip(), header("Controls"),
+                  rows(key_row("PREV", "Previous page"), key_row("NEXT", "Next page", "Next chapter"),
+                       key_row("Volume up", "Previous page"), key_row("Volume down", hold="Reader menu"),
+                       key_row("BOOT"), key_row("HOME", "Home", "Frontlight"), key_row("POWER", hold="Sleep")),
+                  bottom_tabs(CONTROL_TABS, "Keys"))
+
+
+@page("13-settings-controls-key.html", "Controls, one key's press and hold")
+def settings_controls_key():
+    return screen(strip(), header("NEXT"), rows(row("Press", value="Next page"), row("Hold", value="Next chapter")),
+                  note(HOLD_NOTE, foot=True))
 
 
 @page("13-settings-key.html", "Setting screen: pick one value")
 def settings_key():
-    return screen(strip(), header("PREV key"),
+    return screen(strip(), header("PREV press"),
                   rows(pick_rows(["Previous page", "Next page", "Previous chapter", "Next chapter", "Nothing"], "Previous page")))
 
 
