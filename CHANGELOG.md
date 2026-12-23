@@ -2,6 +2,11 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## Unreleased
+
+- The default bottom status bar shows a progress bar, the chapter title, the battery and the page.
+- A long title in the center of a status bar no longer hides the other items.
+
 ## v0.5.0
 
 - Ruled Lines draws a line under each line of text.

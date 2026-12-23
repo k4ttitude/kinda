@@ -587,13 +587,15 @@ fn typography_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
 /// the other walks keep the default bars: a slot gets a progress bar, which
 /// is restyled and moved, then the reader page shows it all.
 fn status_bar_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    // The bars these taps were written for, so the walk doesn't depend on the default.
+    const BARS: &str = "top: left=book_title right=clock\nbottom: left=chapter_title center=page_in_chapter right=book_percent,battery\n";
     let tap = |x, y| Event::Tap(Point::new(x, y));
     // Rows under the preview box, and under a bar page's group title too.
     let row = |row: i32| tap(300, 2 + 48 + 96 + 274 + row * 96 + 48);
     let bar_row = |row: i32| tap(300, 2 + 48 + 96 + 274 + 64 + row * 96 + 48);
     let pick = |row: i32| tap(300, 2 + 48 + 96 + row * 96 + 48);
     let back = tap(40, 90);
-    book_shots(dir, n, "kinda-sim-statusbar-sd", &[
+    seeded_shots(dir, n, "kinda-sim-statusbar-sd", &[(".kinda/statusbar.conf", BARS)], None, &[
         ("bars-reader", &OPEN_FIRST_BOOK),
         // The menu's Status tool is its last.
         ("bars-top", &[tap(342, 600), tap(614, 1160)]),
