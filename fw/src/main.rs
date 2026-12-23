@@ -338,9 +338,19 @@ type Events = Channel<NoopRawMutex, Event, 16>;
 type PowerOff = Signal<NoopRawMutex, ()>;
 /// The latest battery reading, `None` if the gauge didn't answer.
 type BatterySignal = Signal<NoopRawMutex, Option<gauge::Reading>>;
-/// The keys with a press and a hold set in Controls (`Ui::hold_keys`): the latest set
-/// wins, as a `Signal` keeps only the last value.
+/// The keys with a press and a hold set in Controls (`Ui::hold_keys`): the
+/// latest set wins, as a `Signal` keeps only the last value.
 type HoldKeys = Signal<NoopRawMutex, KeySet>;
+
+/// Which presses the input loop drops after a stretch with no polls.
+#[derive(Clone, Copy, Debug)]
+enum Dropped {
+    /// A job behind the "Loading" popup ran: what's pressed was aimed at the
+    /// popup, but holding POWER still sleeps.
+    AllButPowerHold,
+    /// A power cut failed: even POWER's hold would restart the device.
+    All,
+}
 
 /// What the loops tell each other.
 struct Links {
@@ -356,10 +366,8 @@ struct Links {
     holds: HoldKeys,
     /// UI loop to input loop: a panel update is running.
     updating: Updating,
-    /// UI loop to input loop: a job behind the "Loading" popup or a power
-    /// cut that failed just ran, with no polls in it. What's pressed was
-    /// aimed at the popup or the lock screen.
-    drop_presses: Signal<NoopRawMutex, ()>,
+    /// UI loop to input loop: something just ran with no polls in it.
+    drop_presses: Signal<NoopRawMutex, Dropped>,
 }
 
 /// Whether a panel update is running. While it is, the input loop leaves the
@@ -726,7 +734,10 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
         }
     }
     let mut gestures = Gestures::new();
+    // POWER counts as down until a read says otherwise: if the first read
+    // fails, the hold that woke the device mustn't look like a new press.
     let mut inputs = Inputs::default();
+    inputs.set_pressed(Key::Power, true);
     // When the charger and the gauge were last read; `None`: read now.
     let mut usb_read: Option<Instant> = None;
     // Read once before the first draw.
@@ -817,10 +828,10 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
         };
         let now_ms = Instant::now().as_millis();
         gestures.set_updating(updating.running());
-        if links.drop_presses.try_take().is_some() {
-            gestures.drop_presses(inputs, now_ms, emit);
-        } else {
-            gestures.update(inputs, now_ms, emit);
+        match links.drop_presses.try_take() {
+            Some(Dropped::AllButPowerHold) => gestures.drop_presses(inputs, now_ms, emit),
+            Some(Dropped::All) => gestures.drop_all(inputs, now_ms),
+            None => gestures.update(inputs, now_ms, emit),
         }
         Timer::after(POLL).await;
     }
@@ -1021,7 +1032,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
         match loading {
             Some(job) => {
                 log::info!("{job} took {ms} ms");
-                links.drop_presses.signal(());
+                links.drop_presses.signal(Dropped::AllButPowerHold);
             }
             None => log::info!("library step in {ms} ms"),
         }
@@ -1121,27 +1132,30 @@ async fn power_off<S: Storage>(
     yield_now().await;
     log::info!("power off");
     Timer::after(Duration::from_millis(50)).await;
-    let mut b = board.lock().await;
-    let Board { bus, expander } = &mut *b;
-    expander.power_off(bus).await;
-    drop(b);
-    // On USB the switch may not cut. The card is unmounted and the state
-    // saved, so keep the lock screen until an input, then restart rather
-    // than run on with no storage. Inputs from before the cut was tried or
-    // during it don't count, nor does letting go of a key later: a second
-    // press of POWER, set to sleep, would restart into Home. Off USB, a cut that failed is tried again every
-    // `RETRY_OFF`, so the cell isn't drained behind a screen that looks off.
-    log::error!("power switch did not cut power: restarting at the next input");
-    links.drop_presses.signal(());
-    while links.events.try_receive().is_ok() {}
+    let mut failed = false;
     loop {
-        match select(links.events.receive(), Timer::after(RETRY_OFF)).await {
-            Either::First(_) => esp_hal::system::software_reset(),
-            Either::Second(()) => {
-                let mut b = board.lock().await;
-                let Board { bus, expander } = &mut *b;
-                expander.power_off(bus).await;
-            }
+        {
+            let mut b = board.lock().await;
+            let Board { bus, expander } = &mut *b;
+            expander.power_off(bus).await;
+        }
+        // On USB the switch may not cut. The card is unmounted and the state
+        // saved, so keep the lock screen until an input, then restart rather
+        // than run on with no storage. Off USB, a cut that failed is tried
+        // again every `RETRY_OFF`, so the cell isn't drained behind a screen
+        // that looks off.
+        if !failed {
+            log::error!("power switch did not cut power: restarting at the next input");
+            failed = true;
+        }
+        // Inputs from before the cut or during it don't count, nor does a key
+        // still down: a second press of POWER, set to sleep, would restart
+        // into Home. No await since the board's lock went, so the input loop
+        // hasn't polled yet.
+        links.drop_presses.signal(Dropped::All);
+        while links.events.try_receive().is_ok() {}
+        if let Either::First(_) = select(links.events.receive(), Timer::after(RETRY_OFF)).await {
+            esp_hal::system::software_reset();
         }
     }
 }

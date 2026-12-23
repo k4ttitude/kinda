@@ -168,6 +168,15 @@ impl Gestures {
         }
     }
 
+    /// As `drop_presses`, with POWER's hold dropped too: whatever is down
+    /// does nothing until it's lifted.
+    pub fn drop_all(&mut self, now: Inputs, now_ms: u64) {
+        self.drop_presses(now, now_ms, |_| {});
+        if now.is_pressed(Key::Power) {
+            self.held |= 1 << Key::Power as usize;
+        }
+    }
+
     /// Takes the inputs at `now_ms` and reports each event to `emit`.
     pub fn update(&mut self, now: Inputs, now_ms: u64, mut emit: impl FnMut(Event)) {
         if !self.started {
@@ -185,6 +194,10 @@ impl Gestures {
             let (was, is) = (self.last.is_pressed(key), now.is_pressed(key));
             let i = key as usize;
             let bit = 1 << i;
+            let down_ms = now_ms.saturating_sub(self.down_since[i]);
+            // Down for a hold's time with no sample to fire it (a slow job
+            // stopped the polls): meant as a hold, so not a press either.
+            let is_press = key != Key::Power || self.power_press && down_ms < POWER_HOLD_MS;
             match (was, is) {
                 (false, true) => {
                     self.down_since[i] = now_ms;
@@ -198,11 +211,11 @@ impl Gestures {
                         emit(Event::Key(key));
                     }
                 }
-                (true, true) if self.down_with_hold.contains(key) && self.held & bit == 0 && now_ms.saturating_sub(self.down_since[i]) >= hold_ms(key) => {
+                (true, true) if self.down_with_hold.contains(key) && self.held & bit == 0 && down_ms >= hold_ms(key) => {
                     self.held |= bit;
                     emit(Event::KeyHold(key));
                 }
-                (true, false) if self.down_with_hold.contains(key) && self.held & bit == 0 && (key != Key::Power || self.power_press) => emit(Event::Key(key)),
+                (true, false) if self.down_with_hold.contains(key) && self.held & bit == 0 && is_press => emit(Event::Key(key)),
                 _ => {}
             }
         }
@@ -480,6 +493,28 @@ mod tests {
         assert_eq!(step(&mut g, 10, key(Key::Power)), []);
         g.drop_presses(key(Key::Power), 500, |e| panic!("{e:?}"));
         assert_eq!(step(&mut g, 1010, key(Key::Power)), [Event::KeyHold(Key::Power)]);
+    }
+
+    #[test]
+    fn drop_all_drops_the_power_hold_too() {
+        // Released in the gap, held across it, and first seen after it.
+        for (before, at_gap) in [(key(Key::Power), NONE), (key(Key::Power), key(Key::Power)), (NONE, key(Key::Power)), (touch(1, 2), touch(1, 2)), (key(Key::Home), key(Key::Home))] {
+            let mut g = with_power_press();
+            assert_eq!(step(&mut g, 10, before), []);
+            g.drop_all(at_gap, 3000);
+            assert_eq!(step(&mut g, 4500, at_gap), [], "{before:?} then {at_gap:?}");
+            assert_eq!(step(&mut g, 4520, NONE), [], "{before:?} then {at_gap:?}");
+            // The next press counts.
+            assert_eq!(step(&mut g, 5000, key(Key::Power)), []);
+            assert_eq!(step(&mut g, 5100, NONE), [Event::Key(Key::Power)]);
+        }
+    }
+
+    #[test]
+    fn a_power_hold_no_sample_saw_is_no_press() {
+        let mut g = with_power_press();
+        assert_eq!(step(&mut g, 10, key(Key::Power)), []);
+        assert_eq!(step(&mut g, 1500, NONE), []);
     }
 
     #[test]
