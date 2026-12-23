@@ -2,6 +2,12 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.5.2
+
+- Home and the lock screen no longer show traces of the page.
+- The screen flashes once on wake, not three times.
+- Kinda wakes faster.
+
 ## v0.5.1
 
 - A "Loading" popup shows while a book, a font or a new layout loads.
