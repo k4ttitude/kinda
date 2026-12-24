@@ -327,14 +327,7 @@ impl<'d> Card<'d> {
     /// couldn't store only on a later command, so this asks while the data
     /// is still here, and writes it once more if it has to.
     pub fn store_bounce(&mut self, lba: u32, blocks: usize) -> Result<(), SdError> {
-        self.transfer(true, lba, blocks)?;
-        match self.wait_stored() {
-            Err(SdError::Bus(_)) => {
-                self.transfer(true, lba, blocks)?;
-                self.wait_stored()
-            }
-            result => result,
-        }
+        kinda_usb::store::store(self, |card| card.transfer(true, lba, blocks), Self::wait_stored, |e| matches!(e, SdError::Bus(_)))
     }
 
     /// Reads whole blocks from `lba` into `out` (a multiple of 512 bytes).
@@ -348,12 +341,13 @@ impl<'d> Card<'d> {
         Ok(())
     }
 
-    /// Writes whole blocks from `data` (a multiple of 512 bytes) at `lba`.
+    /// Writes whole blocks from `data` (a multiple of 512 bytes) at `lba`,
+    /// and returns once the card has stored them.
     pub fn write(&mut self, mut lba: u32, data: &[u8]) -> Result<(), SdError> {
         for chunk in data.chunks(BOUNCE_BLOCKS * BLOCK) {
             let blocks = chunk.len() / BLOCK;
             self.bounce.0[..chunk.len()].copy_from_slice(chunk);
-            self.transfer(true, lba, blocks)?;
+            self.store_bounce(lba, blocks)?;
             lba += blocks as u32;
         }
         Ok(())

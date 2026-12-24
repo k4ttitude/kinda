@@ -20,6 +20,7 @@ pub mod bot;
 pub mod csd;
 pub mod scsi;
 pub mod session;
+pub mod store;
 pub mod transport;
 
 /// Bytes in a block, on the card and on USB.
