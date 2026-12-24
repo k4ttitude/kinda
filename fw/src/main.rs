@@ -287,14 +287,14 @@ fn after_ms(ms: u32) -> Instant {
 struct Seeker<'d> {
     card: sd::Card<'d>,
     slot: Slot,
-    /// The id of the card that was mounted last, if one was.
-    last: Option<[u32; 4]>,
+    /// The card that was mounted last, if one was.
+    last: Option<storage::CardId>,
     /// When to look next.
     due: Instant,
 }
 
 impl<'d> Seeker<'d> {
-    fn new(card: sd::Card<'d>, slot: Slot, last: Option<[u32; 4]>) -> Self {
+    fn new(card: sd::Card<'d>, slot: Slot, last: Option<storage::CardId>) -> Self {
         Self { card, slot, last, due: after_ms(slot.wait_ms()) }
     }
 
@@ -335,7 +335,7 @@ impl<'d> Card<'d> {
             }
             gone = true;
             let Card::Mounted(m) = core::mem::replace(self, Card::Lent) else { return CardChange::None };
-            let last = Some(m.storage.cid());
+            let last = Some(m.storage.id());
             // Always the only holder: the disk under it went with the mount.
             let Some(card) = m.storage.abandon() else { return CardChange::Gone };
             log::warn!("sd: the card is out");
@@ -354,7 +354,7 @@ impl<'d> Card<'d> {
             Card::Mounted(m) => {
                 let came = match last {
                     None => Came::First,
-                    Some(cid) if cid == m.storage.cid() => Came::Same,
+                    Some(id) if id == m.storage.id() => Came::Same,
                     Some(_) => Came::Other,
                 };
                 CardChange::Came(Card::Mounted(m), came)
@@ -364,6 +364,20 @@ impl<'d> Card<'d> {
                 nothing_new
             }
         }
+    }
+
+    /// Makes the next `check` ask at once.
+    fn check_now(&mut self) {
+        match self {
+            Card::Mounted(m) => m.due = Instant::now(),
+            Card::Missing(seeker) => seeker.due = Instant::now(),
+            Card::Lent => {}
+        }
+    }
+
+    /// Whether a mounted card was found gone, and not mounted again yet.
+    fn lost(&self) -> bool {
+        matches!(self, Card::Mounted(m) if m.storage.lost())
     }
 
     /// Whether there's a card to share. Looks for one if there was none.
@@ -470,7 +484,7 @@ impl Storage for Card<'_> {
 
 /// Identifies the card, finds its FAT volume and mounts it. `slot` keeps how
 /// earlier tries went, and `last` which card was mounted before.
-fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, last: Option<[u32; 4]>, settled_at: Instant) -> Card<'_> {
+fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, last: Option<storage::CardId>, settled_at: Instant) -> Card<'_> {
     let started = Instant::now();
     if let Err(e) = card.init(|| Instant::now() >= settled_at) {
         log::warn!("sd: no card ({e:?})");
@@ -1220,16 +1234,36 @@ async fn ui_loop(
     }
 }
 
-/// Notices a card that was taken out or put in, and tells the UI. Here only:
-/// no event is queued, and no panel update or transfer runs.
-fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Shown) {
+/// Notices a card that was taken out or put in, and tells the UI. Only when
+/// no panel update or transfer runs. Returns whether it told the UI.
+fn update_card(ui: &mut Ui<Card<'_>>) -> bool {
     match ui.storage_mut().check() {
-        CardChange::None => return,
+        CardChange::None => return false,
         CardChange::Gone => ui.card_gone(),
         CardChange::Came(card, came) => {
             log::info!("sd: a card came ({came:?})");
             ui.card_came(card, came);
         }
+    }
+    true
+}
+
+/// `update_card` at once, before the last saves: a card that's back since
+/// the last check has to be mounted for them. An empty slot costs 1.5 ms, a
+/// card that starts slowly up to 1.5 s.
+fn settle_card(ui: &mut Ui<Card<'_>>) {
+    ui.storage_mut().check_now();
+    if !update_card(ui) && matches!(ui.storage_mut(), Card::Mounted(_)) {
+        // Once more: the first check of a mounted card may be a miss.
+        ui.storage_mut().check_now();
+        update_card(ui);
+    }
+}
+
+/// `update_card` when it's due and no event is queued.
+fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Shown) {
+    if !update_card(ui) {
+        return;
     }
     if (ui.screen(), ui.overlay(), ui.modal()) != shown {
         // A finger that's down aimed at a screen that's gone, and no input
@@ -1271,9 +1305,15 @@ fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge
 /// it with a PC, and restarts Kinda when that's over, which reads the card
 /// afresh. Nothing from before can then overwrite what the PC wrote.
 ///
-/// It returns in two cases. There's no card: the UI goes on. Or Kinda goes
-/// to sleep: `power` is signaled, and the card is stored and no longer used.
+/// It returns in two cases. There's no card, or it just came: the UI goes on.
+/// Or Kinda goes to sleep: `power` is signaled, and the card is stored and no
+/// longer used.
 async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Option<usb::Port<'_>>, critical: &mut bool) {
+    settle_card(ui);
+    if !ui.wants_drive() {
+        // A card was put in just now, and the UI started over with it.
+        return;
+    }
     if !ui.storage_mut().found() {
         ui.set_drive(UsbDrive::NoCard);
         return;
@@ -1497,8 +1537,8 @@ fn draw_ahead<S: Storage>(ui: &mut Ui<S>, screen: &mut Screen, idle: bool) {
 
 /// Saves, shows the lock screen (not at a critical battery), puts the light
 /// out and cuts power; restarts if the switch doesn't.
-async fn power_off<S: Storage>(
-    ui: &mut Ui<S>,
+async fn power_off(
+    ui: &mut Ui<Card<'_>>,
     screen: &mut Screen,
     panel: &mut Epd<'_>,
     board: &Shared<Board>,
@@ -1512,8 +1552,16 @@ async fn power_off<S: Storage>(
     // (69 scans, about 0.9 s): faster updates left a ghost of the page (see
     // `Update::lock_screen`). Then the stats, the light out, and the power cut: the
     // switch takes up to 3 s of pulses. A critical battery skips the
-    // draw: the cell may not last it.
+    // draw: the cell may not last it. Nor a slow card.
+    if !critical {
+        settle_card(ui);
+    }
     ui.flush();
+    if ui.storage_mut().lost() && !critical {
+        // It lost its power for a moment, just now: once more on a new mount.
+        settle_card(ui);
+        ui.flush();
+    }
     if critical {
         log::warn!("battery critical: no lock screen");
     } else {

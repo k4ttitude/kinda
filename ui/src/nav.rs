@@ -456,6 +456,25 @@ fn save_settings(state: &mut progress::State, settings: &Settings, render: Rende
     state.ruled = (ruled != ruled::Settings::default()).then_some(ruled);
 }
 
+/// Writes the typography to `storage` if `unsaved`, and a font picked, and
+/// clears both once that worked.
+fn save_typography_to(storage: &mut impl Storage, unsaved: &mut bool, font: &mut Option<(String, [Option<String>; 4])>, settings: &Settings, (render, ruled): (Render, ruled::Settings)) -> Result<(), StorageError> {
+    if !*unsaved && font.is_none() {
+        return Ok(());
+    }
+    progress::update_state(storage, |state| {
+        if *unsaved {
+            save_settings(state, settings, render, ruled);
+        }
+        if let Some((name, files)) = &*font {
+            state.font = Some(name.clone());
+            state.font_files = files.clone();
+        }
+    })?;
+    (*unsaved, *font) = (false, None);
+    Ok(())
+}
+
 /// A family's files on the card in `Face` order, for the state.
 fn card_files(family: &fonts::Family) -> [Option<String>; 4] {
     family.faces.clone().map(|f| match f {
@@ -605,6 +624,14 @@ pub struct Ui<S: Storage> {
     card_lent: bool,
     /// The card was taken out and isn't back (`nav/card.rs`).
     card_out: bool,
+    /// Fonts were loaded, or a book laid out, while the card was out: some
+    /// may be missing.
+    fonts_doubtful: bool,
+    /// A font family picked but not saved yet, and its files.
+    font_unsaved: Option<(String, [Option<String>; 4])>,
+    /// What the reading history on the card was when `stats` last read or
+    /// wrote it (`stats::history_mark`).
+    history_seen: Option<u64>,
     /// The user left the USB drive while the card was lent.
     drive_left: bool,
     /// Bumped by every `mark`: anything but a page turn, the menu, go to,
@@ -807,6 +834,9 @@ impl<S: Storage> Ui<S> {
             waiting: None,
             card_lent: false,
             card_out: false,
+            fonts_doubtful: false,
+            font_unsaved: None,
+            history_seen: None,
             drive_left: false,
         };
         let state = progress::load_state(&mut ui.storage);
@@ -932,13 +962,12 @@ impl<S: Storage> Ui<S> {
         self.save_status_bar();
     }
 
+    /// Saves the typography and a picked font if they changed. A failed read
+    /// or write tries again at the next save.
     fn save_typography(&mut self) {
-        if self.typography_unsaved {
-            let (settings, render, ruled) = (self.settings, self.render, self.ruled);
-            // A failed read or write tries again at the next save.
-            self.typography_unsaved = progress::update_state(&mut self.storage, |state| save_settings(state, &settings, render, ruled))
-            .is_err();
-        }
+        let Self { storage, typography_unsaved, font_unsaved, settings, render, ruled, .. } = self;
+        #[expect(clippy::let_underscore_must_use, reason = "It stays unsaved for the next try.")]
+        let _ = save_typography_to(storage, typography_unsaved, font_unsaved, settings, (*render, *ruled));
     }
 
     /// A - or +: changes `which` by `delta` of its units, within its range,
@@ -1065,7 +1094,7 @@ impl<S: Storage> Ui<S> {
         self.note_pages_left();
         let at = self.now();
         if let Some(stats) = &mut self.stats {
-            stats.record(StatsEvent::Sleeping { at }, &mut self.storage);
+            stats.record(StatsEvent::Sleeping { at }, &mut stats::Noted { storage: &mut self.storage, seen: &mut self.history_seen });
         }
         if self.session {
             self.note_finished();
@@ -1336,6 +1365,7 @@ impl<S: Storage> Ui<S> {
         if let Some(engine) = &self.engine {
             return engine.clone();
         }
+        self.fonts_doubtful |= self.card_out;
         let engine = self.load_engine().unwrap_or_else(FontEngine::builtin);
         engine.set_render(self.render);
         let engine = Rc::new(engine);
@@ -1742,14 +1772,11 @@ impl<S: Storage> Ui<S> {
                 engine.set_render(self.render);
                 self.engine = Some(Rc::new(engine));
                 self.restyle = true;
-                let (name, files) = (family.name.clone(), card_files(family));
-                #[expect(clippy::let_underscore_must_use, reason = "Not fatal: the font stays until power-off.")]
-                let _ = progress::update_state(&mut self.storage, |state| {
-                    state.font = Some(name);
-                    state.font_files = files;
-                });
+                self.font_unsaved = Some((family.name.clone(), card_files(family)));
+                self.save_typography();
             }
             Err(_) => {
+                self.fonts_doubtful |= self.card_out;
                 // Back to the family that was there: the same fonts, so the
                 // book's layout still holds.
                 let engine = Rc::new(FontEngine::load(&mut self.storage, &old).unwrap_or_else(|_| FontEngine::builtin()));

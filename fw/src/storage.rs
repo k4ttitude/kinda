@@ -41,6 +41,17 @@ pub struct SdStorage<'d> {
     fs: Option<Fs<'d>>,
     /// The card under `fs`, for `into_card`.
     card: Rc<RefCell<Card<'d>>>,
+    /// The volume's serial number, made up when it was formatted.
+    volume: u32,
+}
+
+/// What tells one card from another. Cheap cards may share the id register,
+/// so the size and the volume's serial number count too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardId {
+    cid: [u32; 4],
+    blocks: Option<u32>,
+    volume: u32,
 }
 
 /// The card, when nothing else holds it any more.
@@ -75,7 +86,8 @@ impl<'d> SdStorage<'d> {
         match FileSystem::new(Disk::new(card.clone(), start, sectors), FsOptions::new()) {
             Ok(fs) => {
                 log::info!("sd: {:?} volume mounted", fs.fat_type());
-                Ok(Self { fs: Some(fs), card })
+                let volume = fs.volume_id();
+                Ok(Self { fs: Some(fs), card, volume })
             }
             // `new` dropped the disk, so this is the only holder left.
             Err(e) => Err((e, unshared(card))),
@@ -114,9 +126,10 @@ impl<'d> SdStorage<'d> {
         self.card.borrow().lost()
     }
 
-    /// The card's id register.
-    pub fn cid(&self) -> [u32; 4] {
-        self.card.borrow().cid()
+    /// What tells this card, as it's formatted now, from others.
+    pub fn id(&self) -> CardId {
+        let card = self.card.borrow();
+        CardId { cid: card.cid(), blocks: card.blocks(), volume: self.volume }
     }
 
     /// Lets go of a card that was out, and of all that's remembered of it.

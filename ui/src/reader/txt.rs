@@ -91,6 +91,10 @@ impl Txt {
 
     /// Whether the file at `path` has the size and the end this was parsed
     /// from.
+    ///
+    /// # Errors
+    ///
+    /// The card's error, `NotFound` if the file is gone.
     pub fn is_unchanged(&self, storage: &mut impl Storage, path: &str) -> Result<bool, StorageError> {
         if storage.size(path)? != self.size {
             return Ok(false);

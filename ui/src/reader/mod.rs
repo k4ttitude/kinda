@@ -1066,7 +1066,27 @@ mod tests {
         let mut s = MemStorage::default();
         assert_eq!(Reader::open(&mut s, "/none.txt", Settings::default(), engine()).err(), Some(OpenError::Storage(StorageError::NotFound)));
     }
+
+    #[test]
+    fn a_changed_file_isnt_the_same_book() {
+        let epub = include_bytes!("testdata/fonts.epub").to_vec();
+        for (path, data) in [("/a.txt", b"Some text.".to_vec()), ("/a.epub", epub)] {
+            let mut card = MemStorage::with(&[(path, &data)]);
+            let book = Book::open(&mut card, path).unwrap();
+            assert_eq!(book.is_unchanged(&mut card), Ok(true));
+            // One byte of the EPUB's first entry's checksum, or of the text.
+            let mut other = data.clone();
+            let at = other.windows(4).position(|w| w == b"PK\x01\x02").map_or(3, |i| i + 16);
+            other[at] ^= 1;
+            card.files.insert(path.into(), other);
+            assert_eq!(book.is_unchanged(&mut card), Ok(false), "{path}");
+            for cut in [0, 1, data.len() / 2, data.len() - 1] {
+                card.files.insert(path.into(), data[..cut].to_vec());
+                assert_eq!(book.is_unchanged(&mut card), Ok(false), "{path} cut to {cut}");
+            }
+            card.files.clear();
+            assert_eq!(book.is_unchanged(&mut card), Err(StorageError::NotFound));
+            assert_eq!(book.is_unchanged(&mut MemStorage::no_card()), Err(StorageError::NoCard));
+        }
+    }
 }
-
-
-

@@ -53,7 +53,7 @@ impl PageKey {
 
 /// The 64-bit FNV-1a hash: a book path is a few dozen bytes, hashed once
 /// per prerender and once per turn.
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     bytes.iter().fold(OFFSET, |hash, &b| (hash ^ u64::from(b)).wrapping_mul(PRIME))

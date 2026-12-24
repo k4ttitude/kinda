@@ -35,6 +35,9 @@ pub struct Entry {
     method: u16,
     compressed: u32,
     pub size: u32,
+    /// Checksum of the unpacked data. Not checked on reading: it tells a
+    /// changed file from the same one.
+    crc: u32,
     /// Offset of the entry's local header.
     header: u32,
 }
@@ -116,6 +119,7 @@ impl Zip {
             entries.push(Entry {
                 name,
                 method: u16_at(&dir, i + 10),
+                crc: u32_at(&dir, i + 16),
                 compressed: u32_at(&dir, i + 20),
                 size: u32_at(&dir, i + 24),
                 header: u32_at(&dir, i + 42),

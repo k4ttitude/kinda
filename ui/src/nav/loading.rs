@@ -211,6 +211,7 @@ impl<S: Storage> Ui<S> {
     /// Lays the open book out with the settings and the font as they are now.
     fn restyle_book(&mut self) {
         self.restyle = false;
+        self.fonts_doubtful |= self.card_out;
         if let (Some(reader), Some(engine)) = (&mut self.reader, &self.engine) {
             reader.restyle(&mut self.storage, self.settings, engine.clone());
         }

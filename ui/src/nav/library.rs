@@ -5,7 +5,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::prelude::Size;
 
-use super::{Refresh, Screen, Ui};
+use super::{Refresh, Screen, Ui, stats::Noted};
 use crate::{
     cover::{self, Fit},
     library::{Library, View},
@@ -183,7 +183,7 @@ impl<S: Storage> Ui<S> {
         }
         self.retry_stats();
         if let Some(stats) = &mut self.stats {
-            stats.set_finished(&path, finished, &mut self.storage);
+            stats.set_finished(&path, finished, &mut Noted { storage: &mut self.storage, seen: &mut self.history_seen });
         }
         self.details = self.details_of(i);
         self.mark(Refresh::Partial);

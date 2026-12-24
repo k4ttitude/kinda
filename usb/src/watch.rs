@@ -5,7 +5,7 @@
 /// out is noticed on the second check, so within 1.6 s.
 pub const WATCH_MS: u32 = 800;
 /// The same for a mounted card while Kinda is idle: a pull shows within
-/// about 2 s. A check takes some µs, and the inputs are read 75 times in
+/// about 2 s. A check takes 30 to 70 µs, and the inputs are read 75 times in
 /// between, so it costs no battery to speak of.
 const IDLE_MS: u32 = 1500;
 /// How soon a mounted card that missed a check is asked again, in ms.

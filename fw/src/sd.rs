@@ -35,6 +35,8 @@ const RETRY_MS: u32 = 10;
 /// A failed look for a card that takes longer than this came from a card, not
 /// from an empty slot, which takes 1.5 ms (measured with a simulated one).
 const SLOW_PROBE: Duration = Duration::from_millis(20);
+/// Between two tries to reach a mounted card that didn't answer.
+const ASK_AGAIN_MS: u32 = 5;
 /// How long a card may stay busy in ACMD41 (the spec allows 1 s).
 const INIT_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -246,7 +248,7 @@ impl<'d> Card<'d> {
         Ok(self.slot.command_blocking(13, self.id.rca << 16, ResponseLen::Short, true, NO_FLAGS)?[0])
     }
 
-    /// Whether the card answers: one status request (CMD13), a few µs. Only
+    /// Whether the card answers: one status request (CMD13), 30 to 70 µs. Only
     /// between transfers. A card that was out doesn't answer: it forgot the
     /// address this asks.
     pub fn answers(&mut self) -> bool {
@@ -335,6 +337,12 @@ impl<'d> Card<'d> {
             return;
         }
         if self.guarded {
+            // Once more: one missed answer isn't a pull. A card that had no
+            // power doesn't answer this address however often it's asked.
+            Delay::new().delay_millis(ASK_AGAIN_MS);
+            if self.wait_ready().is_ok() {
+                return;
+            }
             log::warn!("sd: the mounted card stopped answering");
             self.lost = true;
             return;

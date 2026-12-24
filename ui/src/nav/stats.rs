@@ -7,17 +7,71 @@
 
 use alloc::{string::String, vec::Vec};
 
-use super::{Refresh, Screen, Ui};
+use super::{Refresh, Screen, Ui, prerender::fnv1a};
 use crate::{
     reader::progress,
     screens::{STATS_ROWS, StatsBook},
     stats::{Event, Timestamp, Tracker},
-    storage::{Storage, stem},
+    storage::{Storage, StorageError, stem},
 };
 
 /// Turns waiting for `persist`, which runs after every update: more than a
 /// few means it isn't called, and then they are recorded at once.
 const MAX_TURNS: usize = 16;
+
+/// Where the tracker keeps the history. A test below fails if it moves.
+const HISTORY: &str = "/.kinda/stats/history.json";
+
+/// A mark of the history file on the card, `None` if there's none: another
+/// mark later means that someone else changed it.
+pub(super) fn history_mark(storage: &mut impl Storage) -> Result<Option<u64>, StorageError> {
+    match storage.read(HISTORY) {
+        Ok(data) => Ok(Some(fnv1a(&data))),
+        Err(StorageError::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The storage as the tracker gets it: notes the mark of each history it
+/// writes, so nothing has to be read back.
+pub(super) struct Noted<'a, S> {
+    pub storage: &'a mut S,
+    pub seen: &'a mut Option<u64>,
+}
+
+impl<S: Storage> Storage for Noted<'_, S> {
+    fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        self.storage.books()
+    }
+
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        self.storage.fonts()
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        self.storage.files(dir, keep, max)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        self.storage.remove(path)
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        self.storage.size(path)
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        self.storage.read_at(path, offset, buf)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        self.storage.write(path, data)?;
+        if path == HISTORY {
+            *self.seen = Some(fnv1a(data));
+        }
+        Ok(())
+    }
+}
 
 impl<S: Storage> Ui<S> {
     /// Loads Reading Stats, unless that failed since the last
@@ -27,7 +81,12 @@ impl<S: Storage> Ui<S> {
     pub(super) fn load_stats(&mut self) {
         if self.stats.is_none() && self.stats_error.is_none() {
             match Tracker::load(&mut self.storage) {
-                Ok(stats) => self.stats = Some(stats),
+                Ok(stats) => {
+                    self.stats = Some(stats);
+                    // Unreadable now though it was just read: `None`, so a
+                    // later look says that it changed, and it's read again.
+                    self.history_seen = history_mark(&mut self.storage).unwrap_or(None);
+                }
                 Err(e) => self.stats_error = Some(e),
             }
         }
@@ -53,9 +112,9 @@ impl<S: Storage> Ui<S> {
         }
         self.load_stats();
         let now = self.now();
-        let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self else { return };
+        let Ui { stats: Some(stats), reader: Some(reader), storage, history_seen, .. } = self else { return };
         let book = reader.book().path.as_str();
-        stats.record(Event::Opened { book, at: now }, storage);
+        stats.record(Event::Opened { book, at: now }, &mut Noted { storage, seen: history_seen });
         self.pace = stats.pace(book);
         self.session = true;
     }
@@ -69,9 +128,9 @@ impl<S: Storage> Ui<S> {
         }
         self.note_pages_left();
         let now = self.now();
-        if let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self {
+        if let Ui { stats: Some(stats), reader: Some(reader), storage, history_seen, .. } = self {
             let book = reader.book().path.as_str();
-            stats.record(Event::Closed { book, at: now }, storage);
+            stats.record(Event::Closed { book, at: now }, &mut Noted { storage, seen: history_seen });
         }
         self.note_finished();
         self.session = false;
@@ -80,10 +139,10 @@ impl<S: Storage> Ui<S> {
     /// Tells the tracker that the open book is marked finished: it may have
     /// been before Kinda kept stats, or while they couldn't load.
     pub(super) fn note_finished(&mut self) {
-        if let Ui { stats: Some(stats), reader: Some(reader), storage, .. } = self
+        if let Ui { stats: Some(stats), reader: Some(reader), storage, history_seen, .. } = self
             && reader.finished()
         {
-            stats.set_finished(reader.book().path.as_str(), true, storage);
+            stats.set_finished(reader.book().path.as_str(), true, &mut Noted { storage, seen: history_seen });
         }
     }
 
@@ -98,9 +157,10 @@ impl<S: Storage> Ui<S> {
     /// Tells the tracker of the turns noted since the last call. They are
     /// all of the open book: closing its session records them first.
     pub(super) fn record_turns(&mut self) {
-        if let Ui { stats: Some(stats), reader: Some(reader), storage, session: true, turns, .. } = self {
+        if let Ui { stats: Some(stats), reader: Some(reader), storage, history_seen, session: true, turns, .. } = self {
+            let mut storage = Noted { storage, seen: history_seen };
             for &(at, forward) in turns.iter() {
-                stats.record(Event::PageTurned { book: reader.book().path.as_str(), at, forward }, storage);
+                stats.record(Event::PageTurned { book: reader.book().path.as_str(), at, forward }, &mut storage);
             }
         }
         self.turns.clear();
@@ -141,7 +201,7 @@ impl<S: Storage> Ui<S> {
 
     pub(super) fn set_goal(&mut self, minutes: u16) {
         if let Some(stats) = &mut self.stats {
-            stats.set_goal(minutes, &mut self.storage);
+            stats.set_goal(minutes, &mut Noted { storage: &mut self.storage, seen: &mut self.history_seen });
         }
         self.act(super::Action::Back);
         self.mark(Refresh::Screen);
@@ -192,6 +252,16 @@ mod tests {
 
     fn tracker(ui: &Ui) -> &Tracker {
         ui.stats.as_ref().expect("the card is readable")
+    }
+
+    #[test]
+    fn the_mark_follows_the_history_the_tracker_writes() {
+        let mut ui = reading_at_nine();
+        turn_pages(&mut ui, 1, 3);
+        ui.handle(Input::Key(Key::Home));
+        assert!(ui.storage.files.contains_key(HISTORY), "still where the tracker writes");
+        assert_eq!(history_mark(&mut ui.storage), Ok(ui.history_seen));
+        assert!(ui.history_seen.is_some());
     }
 
     #[test]
