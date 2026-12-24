@@ -14,6 +14,7 @@ Uses only Python's standard library. Works on Linux and macOS.
 import argparse
 import glob
 import os
+import random
 import re
 import select
 import sys
@@ -56,9 +57,10 @@ class Device:
         self.port = port or find_port()
         self.fd = None
         self.buffer = b""
-        # The number of the last command, and the build that runs, from the
-        # last restart.
-        self.number = 0
+        # The number of the last command, from another start each time: answers
+        # to an earlier run of this tool may still come. Fits 32 bits.
+        self.number = random.randrange(1_000_000_000)
+        # The build that runs, from the last restart.
         self.build = None
         self._open(5)
 

@@ -23,8 +23,9 @@ import sys
 
 from remote import Device, Error
 
-# Only a page turn: the status bar's clock and battery draw as "Partial".
-DRAWN = re.compile(r"^Reader: Turn, drawn in (\d+) ms( \(drawn ahead\))?")
+# A page turn draws as "Turn", or as "Screen" after the "Loading" popup of a
+# big chapter. The popup, and the status bar's clock and battery, are "Partial".
+DRAWN = re.compile(r"^Reader: (Turn|Screen), drawn in (\d+) ms( \(drawn ahead\))?")
 ANY_DRAWN = re.compile(r"^\w.*, drawn in \d+ ms")
 UPDATE = re.compile(r"^(\w+) update of gate rows .*? in (\d+) ms")
 AHEAD = re.compile(r"^next page drawn ahead in (\d+) ms")
@@ -69,8 +70,9 @@ def turn(device, forward):
     return {
         "forward": forward,
         "page": page,
-        "draw_ms": int(drawn[1]),
-        "drawn_ahead": bool(drawn[2]),
+        "shown": drawn[1],
+        "draw_ms": int(drawn[2]),
+        "drawn_ahead": bool(drawn[3]),
         "ahead_ms": int(ahead[1]) if ahead else None,
         "update": update[1],
         "update_ms": int(update[2]),
@@ -80,7 +82,7 @@ def turn(device, forward):
 
 def run(args):
     device = Device(args.port)
-    sandbox = False
+    sandbox, left = False, None
     try:
         device.hello()
         sandbox = True
@@ -110,13 +112,16 @@ def run(args):
             try:
                 device.restart_into(False)
             except Error as e:
-                print(f"Kinda still uses test copies of its files ({e}). Run: tools/remote.py sandbox off", file=sys.stderr)
+                left = f"cleaning up the test files failed ({e}). Run: tools/remote.py sandbox off"
+                print(left, file=sys.stderr)
         device.close()
     result = {"label": args.label or build, "build": build, "book": args.book, "start": start, "look": look, "turns": turns}
     with open(args.output, "w") as file:
         json.dump(result, file, indent=1)
     print(f"{len(turns)} turns from {start}, saved to {args.output}")
     summary([result])
+    if left:
+        raise Error(left)
 
 
 def medians(result):
@@ -166,8 +171,8 @@ def compare(args):
         print(f"{i:4} {'>' if x['forward'] else '<'} {str(tuple(x['page'])):<22} {pair(*draw)}  {pair(x['ahead_ms'], y['ahead_ms'])}  {pair(x['update_ms'], y['update_ms'])}")
     summary([a, b])
     # The same pages and settings, but not the same work.
-    if kinds := [i for i, (x, y) in enumerate(zip(a["turns"], b["turns"]), 1) if x["update"] != y["update"]]:
-        print(f"Another kind of panel update in turns {', '.join(map(str, kinds))}: don't compare their update times.")
+    if kinds := [i for i, (x, y) in enumerate(zip(a["turns"], b["turns"]), 1) if (x["shown"], x["update"]) != (y["shown"], y["update"])]:
+        print(f"Another kind of draw or panel update in turns {', '.join(map(str, kinds))}: don't compare their times.")
     if ahead_count(a) != ahead_count(b):
         print(f"Turns drawn ahead went from {ahead_count(a)} to {ahead_count(b)}: a turn that isn't waits for its draw.")
 

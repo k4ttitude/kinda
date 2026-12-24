@@ -20,13 +20,14 @@ import remote
 class Fake:
     """Kinda, as far as its serial port shows it."""
 
-    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32", lost=0, late=0, tick=False, ahead_s=0, ahead=True, drive="StrongBlack", stuck_folder=False, pulled_at=None):
+    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32", lost=0, late=0, tick=False, ahead_s=0, ahead=True, drive="StrongBlack", stuck_folder=False, pulled_at=None, big_page=None):
         self.master, slave = pty.openpty()
         tty.setraw(slave)
         # A name of its own, which goes with the cable. The terminal's name
         # could soon belong to another terminal, and the tools try it again.
-        self.folder = tempfile.TemporaryDirectory()
-        self.port, self.keep = os.path.join(self.folder.name, "ttyFake"), slave
+        folder = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(folder.cleanup)
+        self.port, self.keep = os.path.join(folder.name, "ttyFake"), slave
         os.symlink(os.ttyname(slave), self.port)
         self.draws, self.look = draws, look
         # The first answers get lost while the log is backed up.
@@ -42,6 +43,8 @@ class Fake:
         self.stuck_folder = stuck_folder
         # The cable goes at this command.
         self.pulled_at = pulled_at
+        # The page that starts a big chapter, which loads behind a popup.
+        self.big_page = big_page
         self.page, self.pages, self.files, self.reading = 0, 6, "the user's", False
         self.commands = []
         threading.Thread(target=self.run, daemon=True).start()
@@ -101,6 +104,10 @@ class Fake:
                     return
                 self.page = to
                 draw = self.draws[to % len(self.draws)]
+                if to == self.big_page:
+                    self.say("Reader: Partial, drawn in 5 ms", "Tap update of gate rows 500..700, chunks 0..76 in 343 ms (24 phases)")
+                    self.say("chapter took 300 ms, heap 900 KB", f"Reader: Screen, drawn in {draw} ms", "Aligned update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases)")
+                    return
                 self.say("Reader: Turn, drawn in 0 ms (drawn ahead)" if key == "next" and self.ahead else f"Reader: Turn, drawn in {draw} ms")
                 self.say("a phase started 700 us late; it still drove a whole period")
                 self.say(f"{self.drive} update of gate rows 0..684, chunks 0..76 in 398 ms (24 phases)")
@@ -171,6 +178,12 @@ class Test(unittest.TestCase):
         self.assertEqual([(t["update"], t["update_ms"]) for t in turns], [("StrongBlack", 398)] * 6)
         self.assertEqual([t["draw_ms"] for t in turns[3:]], [70, 60, 50])
 
+    def test_a_turn_into_a_big_chapter_is_measured(self):
+        with open(self.measure(Fake(big_page=2), "a", 2)) as file:
+            turns = json.load(file)["turns"]
+        self.assertEqual([(t["shown"], t["draw_ms"], t["update"], t["ahead_ms"]) for t in turns[:3]],
+                         [("Turn", 0, "StrongBlack", 61), ("Screen", 70, "Aligned", None), ("Turn", 60, "StrongBlack", 61)])
+
     def test_a_slow_draw_ahead_counts(self):
         with open(self.measure(Fake(ahead_s=0.7), "a", 2)) as file:
             self.assertEqual([t["ahead_ms"] for t in json.load(file)["turns"]], [61, 71, 61, 51])
@@ -203,6 +216,19 @@ class Test(unittest.TestCase):
         with self.assertRaisesRegex(remote.Error, r"deleting /.kinda-test failed \(Io\)"):
             device.restart_into(False)
 
+    def test_a_run_that_cant_clean_up_is_saved_but_fails(self):
+        fake, path = Fake(), os.path.join(self.dir, "x")
+        act = fake.act
+
+        def stuck(line):
+            fake.stuck_folder = line == "sandbox off"
+            act(line)
+
+        fake.act = stuck
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(remote.Error, "cleaning up the test files failed"):
+            self.measure(fake, "x", 1)
+        self.assertTrue(os.path.exists(path))
+
     def test_a_late_answer_isnt_the_next_commands(self):
         device = remote.Device(Fake(late=1).port)
         self.addCleanup(device.close)
@@ -213,7 +239,7 @@ class Test(unittest.TestCase):
     def test_compare_says_when_the_work_differs(self):
         a, b = self.measure(Fake(), "a", 1), self.measure(Fake(ahead=False, drive="Gc16"), "b", 1)
         text = bench("compare", a, b)
-        self.assertIn("Another kind of panel update in turns 1, 2", text)
+        self.assertIn("Another kind of draw or panel update in turns 1, 2", text)
         self.assertIn("Turns drawn ahead went from 1 to 0", text)
         text = bench("compare", a, a)
         self.assertNotIn("Another kind", text)

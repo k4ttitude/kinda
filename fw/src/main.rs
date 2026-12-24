@@ -1256,8 +1256,7 @@ async fn ui_loop(
                 #[cfg(feature = "remote")]
                 if let Ok(request) = links.requests.try_receive() {
                     if remote::restarts(&request) {
-                        // It saves first, as power-off does.
-                        settle_card(&mut ui);
+                        save_all(&mut ui);
                     }
                     remote::serve(&mut ui, request);
                     continue;
@@ -1322,6 +1321,19 @@ fn settle_card(ui: &mut Ui<Card<'_>>) {
         }
     };
     settle(check, || started.elapsed() > SETTLE);
+}
+
+/// Saves everything before Kinda goes off or restarts, on a card that's
+/// checked first.
+fn save_all(ui: &mut Ui<Card<'_>>) {
+    settle_card(ui);
+    ui.flush();
+    if !ui.storage_mut().usable() {
+        // Perhaps it lost its power for a moment, just now: once more on a
+        // new mount. What's saved already isn't saved again.
+        settle_card(ui);
+        ui.flush();
+    }
 }
 
 /// `update_card` when it's due and no event is queued.
@@ -1652,19 +1664,11 @@ async fn power_off(
     // `Update::lock_screen`). Then the stats, the light out, and the power cut: the
     // switch takes up to 3 s of pulses. A critical battery skips the
     // draw: the cell may not last it. Nor a slow card.
-    if !critical {
-        settle_card(ui);
-    }
-    ui.flush();
-    if !ui.storage_mut().usable() && !critical {
-        // Perhaps it lost its power for a moment, just now: once more on a
-        // new mount. What's saved already isn't saved again.
-        settle_card(ui);
-        ui.flush();
-    }
     if critical {
+        ui.flush();
         log::warn!("battery critical: no lock screen");
     } else {
+        save_all(ui);
         ui.lock();
         let drawn = Instant::now();
         let Ok(_) = ui.render(&mut screen.next);
