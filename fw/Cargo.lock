@@ -1358,6 +1358,7 @@ dependencies = [
  "esp32s31",
  "fatfs",
  "kinda-panel",
+ "kinda-remote",
  "kinda-ui",
  "kinda-usb",
  "log",
@@ -1370,6 +1371,14 @@ version = "0.6.1"
 dependencies = [
  "bytemuck",
  "embedded-graphics",
+]
+
+[[package]]
+name = "kinda-remote"
+version = "0.6.1"
+dependencies = [
+ "embedded-graphics",
+ "kinda-ui",
 ]
 
 [[package]]

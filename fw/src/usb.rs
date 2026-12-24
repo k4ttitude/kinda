@@ -85,6 +85,9 @@ pub struct Link {
     abort: Signal<NoopRawMutex, ()>,
     /// Kinda wants the card back (`finish`).
     stop: Signal<NoopRawMutex, ()>,
+    /// The PC may only read: a drive that the remote control opened.
+    #[cfg(feature = "remote")]
+    pub write_protect: bool,
 }
 
 impl Link {
@@ -94,6 +97,8 @@ impl Link {
             changed: Signal::new(),
             abort: Signal::new(),
             stop: Signal::new(),
+            #[cfg(feature = "remote")]
+            write_protect: false,
         }
     }
 
@@ -365,6 +370,10 @@ impl CardWatch {
 
 /// Runs the PC's commands until Kinda wants the card (`finish`).
 async fn serve<I: EndpointIn, O: EndpointOut>(mut bulk: Bulk<I, O>, mut disk: Disk, mut card: SharedCard<'_, '_>, link: &Link) {
+    #[cfg(feature = "remote")]
+    if link.write_protect {
+        disk.write_protect();
+    }
     let mut packet = [0; PACKET];
     let mut watch = CardWatch::new();
     loop {

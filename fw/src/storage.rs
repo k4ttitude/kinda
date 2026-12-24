@@ -32,6 +32,27 @@ type Fs<'d> = FileSystem<Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
 type FsDir<'a, 'd> = Dir<'a, Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
 type FsFile<'a, 'd> = fatfs::File<'a, Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
 
+/// The files as the UI gets them. For the remote control, Kinda's own can
+/// be test copies.
+#[cfg(not(feature = "remote"))]
+pub type Files<'d> = SdStorage<'d>;
+#[cfg(feature = "remote")]
+pub type Files<'d> = kinda_remote::sandbox::Sandbox<SdStorage<'d>>;
+
+/// The files of a card that was just mounted.
+pub fn files(card: SdStorage<'_>) -> Files<'_> {
+    #[cfg(feature = "remote")]
+    let card = crate::remote::sandbox(card);
+    card
+}
+
+/// The mounted card under `files`.
+pub fn mounted(files: Files<'_>) -> SdStorage<'_> {
+    #[cfg(feature = "remote")]
+    let files = files.inner;
+    files
+}
+
 /// Folders the library walks into, at most: deeper trees are rare and a
 /// cycle in a damaged filesystem must not hang the scan.
 const MAX_DEPTH: usize = 8;
@@ -333,5 +354,37 @@ impl Storage for SdStorage<'_> {
                 log::error!("sd: unmount failed ({e:?})");
             }
         }
+    }
+}
+
+#[cfg(feature = "remote")]
+impl SdStorage<'_> {
+    /// Deletes the folder at `path` with everything in it. A missing one is
+    /// fine.
+    pub fn delete_folder(&mut self, path: &str) -> Result<(), StorageError> {
+        let fs = self.fs()?;
+        let root = fs.root_dir();
+        let dir = match root.open_dir(rel(path)) {
+            Ok(dir) => dir,
+            Err(fatfs::Error::NotFound) => return Ok(()),
+            Err(e) => return Err(error(e)),
+        };
+        Self::empty(&dir, MAX_DEPTH).map_err(error)?;
+        drop(dir);
+        root.remove(rel(path)).map_err(error)?;
+        fs.flush().map_err(error)
+    }
+
+    /// Deletes what's in `dir`, at most `depth` folders down.
+    fn empty(dir: &FsDir<'_, '_>, depth: usize) -> Result<(), fatfs::Error<DiskError>> {
+        // The names first: deleting while listing would skip some.
+        let entries = dir.iter().map(|e| e.map(|e| (e.file_name(), e.is_dir()))).collect::<Result<Vec<_>, _>>()?;
+        for (name, is_dir) in entries.into_iter().filter(|(name, _)| name != "." && name != "..") {
+            if is_dir && depth > 0 {
+                Self::empty(&dir.open_dir(&name)?, depth - 1)?;
+            }
+            dir.remove(&name)?;
+        }
+        Ok(())
     }
 }

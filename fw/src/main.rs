@@ -11,6 +11,8 @@ mod core1;
 mod epd;
 mod gauge;
 mod light;
+#[cfg(feature = "remote")]
+mod remote;
 mod rtc;
 mod sd;
 mod storage;
@@ -115,6 +117,8 @@ async fn main(_spawner: Spawner) {
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
+    #[cfg(feature = "remote")]
+    let remote = remote::Remote::start(timg0.wdt);
     // Core 1 helps build panel frames, and sleeps between updates.
     let helper = core1::start(peripherals.CPU_CTRL);
 
@@ -212,6 +216,8 @@ async fn main(_spawner: Spawner) {
         holds: Signal::new(),
         updating: Updating::new(),
         drop_presses: Signal::new(),
+        #[cfg(feature = "remote")]
+        requests: remote::Requests::new(),
     };
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
@@ -236,7 +242,13 @@ async fn main(_spawner: Spawner) {
     // The saved key holds apply from the first press.
     links.holds.signal(ui.hold_keys());
     join3(
-        input_loop(&board, &boot_key, &links),
+        input_loop(
+            &board,
+            &boot_key,
+            &links,
+            #[cfg(feature = "remote")]
+            remote,
+        ),
         ui_loop(ui, &mut screen, &mut panel, &board, &links, usb_port, links.power.signaled()),
         light::run(cool, warm, &links.light),
     )
@@ -256,7 +268,7 @@ enum Card<'d> {
 
 /// A mounted card, asked now and then whether it's still in.
 struct Mounted<'d> {
-    storage: storage::SdStorage<'d>,
+    storage: storage::Files<'d>,
     watch: Watch,
     /// When to ask next.
     due: Instant,
@@ -268,7 +280,7 @@ struct Mounted<'d> {
 impl<'d> Mounted<'d> {
     fn new(storage: storage::SdStorage<'d>, slot: Slot) -> Self {
         let watch = Watch::new();
-        Self { storage, due: after_ms(watch.idle_ms()), watch, since: Instant::now(), slot }
+        Self { storage: storage::files(storage), due: after_ms(watch.idle_ms()), watch, since: Instant::now(), slot }
     }
 
     /// Asks the card, if it's time to. False once it's gone, also if it's
@@ -280,7 +292,7 @@ impl<'d> Mounted<'d> {
         if Instant::now() < self.due {
             return true;
         }
-        let there = self.watch.still_there(&mut self.storage, storage::SdStorage::answers, |_| false);
+        let there = self.watch.still_there(&mut self.storage, |storage| storage.answers(), |_| false);
         self.due = after_ms(self.watch.idle_ms());
         there
     }
@@ -346,7 +358,7 @@ impl<'d> Card<'d> {
             let last = Some(m.storage.id());
             let (mut slot, held) = (m.slot, m.since.elapsed() >= HELD);
             // Always the only holder: the disk under it went with the mount.
-            let Some(card) = m.storage.abandon() else { return CardChange::Gone };
+            let Some(card) = storage::mounted(m.storage).abandon() else { return CardChange::Gone };
             log::warn!("sd: the card is out");
             *self = Card::Missing(if held {
                 // Perhaps it's back already.
@@ -408,7 +420,7 @@ impl<'d> Card<'d> {
     /// shared, only the card, if that's still known.
     fn lend(&mut self) -> Result<(sd::Card<'d>, u32), Option<sd::Card<'d>>> {
         let mut card = match core::mem::replace(self, Card::Lent) {
-            Card::Mounted(m) => m.storage.into_card()?,
+            Card::Mounted(m) => storage::mounted(m.storage).into_card()?,
             Card::Missing(seeker) => seeker.card,
             Card::Lent => return Err(None),
         };
@@ -582,6 +594,9 @@ struct Links {
     updating: Updating,
     /// UI loop to input loop: something just ran with no polls in it.
     drop_presses: Signal<NoopRawMutex, Dropped>,
+    /// Input loop to UI loop: what the remote control asks for beyond input.
+    #[cfg(feature = "remote")]
+    requests: remote::Requests,
 }
 
 /// Whether a panel update is running. While it is, the input loop leaves the
@@ -936,7 +951,12 @@ fn read_inputs(bus: &mut Bus, expander: &Expander, boot_key: &Input<'_>, last: &
 
 /// Polls every input each `POLL`, turns samples into gestures for the UI,
 /// and asks the UI loop to power off when POWER is held for 2 s.
-async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) -> ! {
+async fn input_loop(
+    board: &Shared<Board>,
+    boot_key: &Input<'_>,
+    links: &Links,
+    #[cfg(feature = "remote")] mut remote: remote::Remote,
+) -> ! {
     let Links { events, power, battery, updating, .. } = links;
     // Usually past by now. The lock isn't held for the wait, so the UI loop
     // can draw.
@@ -1049,6 +1069,8 @@ async fn input_loop(board: &Shared<Board>, boot_key: &Input<'_>, links: &Links) 
         };
         let now_ms = Instant::now().as_millis();
         gestures.set_updating(updating.running());
+        #[cfg(feature = "remote")]
+        remote.poll(links);
         match links.drop_presses.try_take() {
             Some(Dropped::AllButPowerHold) => gestures.drop_presses(inputs, now_ms, emit),
             Some(Dropped::All) => gestures.drop_all(inputs, now_ms),
@@ -1218,6 +1240,10 @@ async fn ui_loop(
                 None => core::future::pending().await,
             }
         };
+        #[cfg(feature = "remote")]
+        let deadline = async {
+            select(deadline, links.requests.ready_to_receive()).await;
+        };
         // Power-off first: it mustn't wait behind queued events.
         let woke = select4(power.wait(), events.receive(), battery.wait(), deadline).await;
         ui.tick(Instant::now().as_millis());
@@ -1227,6 +1253,11 @@ async fn ui_loop(
                 continue;
             }
             Either4::Fourth(()) => {
+                #[cfg(feature = "remote")]
+                if let Ok(request) = links.requests.try_receive() {
+                    remote::serve(&mut ui, request);
+                    continue;
+                }
                 if ui.storage_mut().check_at().is_some_and(|at| Instant::now() >= at) {
                     check_card(&mut ui, links, shown);
                     continue;
@@ -1411,10 +1442,16 @@ fn sleeps<S: Storage>(ui: &Ui<S>, links: &Links) -> bool {
 /// when this returns.
 async fn share_card(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: usb::Port<'_>, card: &mut sd::Card<'_>, blocks: u32, critical: &mut bool) -> UsbDrive {
     let link = usb::Link::new();
+    #[cfg(feature = "remote")]
+    let (link, until) = remote::limit(link);
     let mut session = pin!(usb::run(port, card, blocks, &link));
     // Set once the card is gone: until when the PC hears so.
     let mut gone_until: Option<Instant> = None;
     let end = loop {
+        #[cfg(feature = "remote")]
+        if until.is_some_and(|at| Instant::now() >= at) {
+            break UsbDrive::Closing;
+        }
         match link.end() {
             Some(End::Ejected) => break UsbDrive::Ejected,
             Some(End::Unplugged) => break UsbDrive::Closing,
@@ -1438,6 +1475,10 @@ async fn share_card(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: usb::P
                 Some(until) => Timer::at(until).await,
                 None => core::future::pending().await,
             }
+        };
+        #[cfg(feature = "remote")]
+        let grace = async {
+            select(grace, remote::at(until)).await;
         };
         let news = async {
             select3(session.as_mut(), link.changed(), grace).await;

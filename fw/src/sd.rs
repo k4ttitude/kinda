@@ -124,6 +124,10 @@ fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<Identity, SdError> {
     slot.send_init_sequence()?;
     // CMD0: go idle.
     slot.command_blocking(0, 0, ResponseLen::None, false, NO_FLAGS)?;
+    #[cfg(feature = "remote")]
+    if crate::remote::card_is_out() {
+        return Err(SdError::NoCard);
+    }
     // CMD8: interface condition, 2.7–3.6 V, check pattern 0xAA. Version 1
     // cards don't answer it.
     let v2 = match slot.command_blocking(8, 0x1AA, ResponseLen::Short, true, NO_FLAGS) {
@@ -239,12 +243,24 @@ impl<'d> Card<'d> {
         self.id.blocks
     }
 
+    /// Makes the card forget its state, as without power, if the remote
+    /// control asked for that: CMD0 puts it back to idle.
+    #[cfg(feature = "remote")]
+    fn simulate(&mut self) {
+        if crate::remote::take_card_reset() {
+            let sent = self.slot.command_blocking(0, 0, ResponseLen::None, false, NO_FLAGS);
+            log::info!("remote: the card was reset ({sent:?})");
+        }
+    }
+
     fn address(&self, lba: u32) -> u32 {
         if self.id.block_addressed { lba } else { lba.saturating_mul(BLOCK as u32) }
     }
 
     /// CMD13: the card's status (R1).
     fn status(&mut self) -> Result<u32, SdError> {
+        #[cfg(feature = "remote")]
+        self.simulate();
         Ok(self.slot.command_blocking(13, self.id.rca << 16, ResponseLen::Short, true, NO_FLAGS)?[0])
     }
 
@@ -362,6 +378,8 @@ impl<'d> Card<'d> {
 
     /// Runs one block transfer, and once more after recovering if it fails.
     fn transfer(&mut self, write: bool, lba: u32, blocks: usize) -> Result<(), SdError> {
+        #[cfg(feature = "remote")]
+        self.simulate();
         if self.swapped {
             self.recover();
         }
