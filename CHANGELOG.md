@@ -2,10 +2,12 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
-## Unreleased
+## v0.6.0
 
+- Settings screens have named tabs.
+- Font size, spacing and margins change right on the Typography screen.
+- Each key's press and hold share one row under Controls.
 - A short press of POWER can be set under Controls.
-- Settings screens have named tabs, and numbers change in their row.
 
 ## v0.5.2
 
