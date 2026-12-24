@@ -32,7 +32,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download the newest release's image
@@ -47,4 +47,26 @@ jobs:
         with:
           path: site/out
       - id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # One more try: v0.6.0's first deploy failed because GitHub didn't list
+      # the page uploaded a second earlier.
+      - name: Wait before the second try
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # The query keeps a cached copy of the old page out of the answer.
+      - name: Check that the live page offers this release
+        env:
+          PAGE_URL: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}
+        run: |
+          image=$(basename site/firmware/kinda-fw-*.bin)
+          for try in 1 2 3 4 5 6; do
+            page=$(curl -fsS "$PAGE_URL?run=$GITHUB_RUN_ID-$try" || true)
+            if [[ $page == *"$image"* ]]; then echo "$PAGE_URL offers $image"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::$PAGE_URL doesn't offer $image"
+          exit 1
