@@ -2,6 +2,10 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.6.1
+
+- Cleaner white background on the lock screen, with fewer traces of covers and text.
+
 ## v0.6.0
 
 - Settings screens have named tabs.
