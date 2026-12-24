@@ -88,6 +88,12 @@ class Device:
 
     def close(self):
         if self.fd is not None:
+            # Closing waits up to 30 s for bytes that nobody takes, as when
+            # the firmware has no remote control.
+            try:
+                termios.tcflush(self.fd, termios.TCOFLUSH)
+            except termios.error:
+                pass  # the port is gone, and they with it
             os.close(self.fd)
             self.fd = None
 
