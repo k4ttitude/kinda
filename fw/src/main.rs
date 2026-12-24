@@ -89,6 +89,9 @@ const GAUGE_POLL: Duration = Duration::from_secs(30);
 /// counts on from the main crystal: even 50 ppm off, that's 0.2 s an hour,
 /// so an hour keeps the shown minute right at one 0.3 ms read.
 const RTC_SYNC: Duration = Duration::from_secs(60 * 60);
+/// After a look for a card that took this long, `settle_card` doesn't look
+/// again: the user waits for Kinda to go off.
+const SETTLE: Duration = Duration::from_millis(500);
 /// A mounted card that lasts this long is a good one.
 const HELD: Duration = Duration::from_secs(3);
 /// A look for a card that takes longer than this gets a line in the log: the
@@ -386,9 +389,9 @@ impl<'d> Card<'d> {
         }
     }
 
-    /// Whether a mounted card was found gone, and not mounted again yet.
-    fn lost(&self) -> bool {
-        matches!(self, Card::Mounted(m) if m.storage.lost())
+    /// Whether files can be read and written, as far as Kinda knows.
+    fn usable(&self) -> bool {
+        matches!(self, Card::Mounted(m) if !m.storage.lost())
     }
 
     /// Whether there's a card to share. Looks for one if there was none.
@@ -1266,14 +1269,28 @@ fn update_card(ui: &mut Ui<Card<'_>>) -> bool {
 }
 
 /// `update_card` at once, before the last saves: a card that's back since
-/// the last check has to be mounted for them. An empty slot costs 1.5 ms, a
-/// card that starts slowly up to 1.5 s.
+/// the last check has to be mounted for them. It doesn't wait the way the
+/// UI loop does after a card that went right after it came. An empty slot
+/// costs 1.5 ms, a card that starts slowly up to 1.5 s, once.
 fn settle_card(ui: &mut Ui<Card<'_>>) {
-    ui.storage_mut().check_now();
-    if !update_card(ui) && matches!(ui.storage_mut(), Card::Mounted(_)) {
-        // Once more: the first check of a mounted card may be a miss.
+    let started = Instant::now();
+    let mut asked = false;
+    // The longest useful way: a miss, gone, found, and mounted once more.
+    for _ in 0..4 {
         ui.storage_mut().check_now();
-        update_card(ui);
+        let changed = update_card(ui);
+        let done = match ui.storage_mut() {
+            // Refused: it went before it was read.
+            Card::Mounted(m) if m.storage.lost() => false,
+            // Just mounted, or it answered. The first answer may be a miss.
+            Card::Mounted(_) => changed || core::mem::replace(&mut asked, true),
+            // Out just now: look whether it's back. Else the slot is empty.
+            Card::Missing(_) => !changed,
+            Card::Lent => true,
+        };
+        if done || started.elapsed() > SETTLE {
+            break;
+        }
     }
 }
 
@@ -1578,8 +1595,9 @@ async fn power_off(
         settle_card(ui);
     }
     ui.flush();
-    if ui.storage_mut().lost() && !critical {
-        // It lost its power for a moment, just now: once more on a new mount.
+    if !ui.storage_mut().usable() && !critical {
+        // Perhaps it lost its power for a moment, just now: once more on a
+        // new mount. What's saved already isn't saved again.
         settle_card(ui);
         ui.flush();
     }
