@@ -15,6 +15,7 @@ pub(crate) use reader::state as reader_state;
 mod stats;
 mod statusbar;
 mod typography;
+mod usb_drive;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
 
@@ -198,6 +199,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
     match screen {
         Screen::Home => home::main(frame, ctx),
         Screen::Files => home::files(frame),
+        Screen::UsbDrive(drive) => usb_drive::screen(frame, drive),
         Screen::Settings => settings(frame, ctx.version),
         Screen::About => about(frame, ctx.version),
         Screen::ReaderDefaults => reader_defaults(frame),
@@ -377,8 +379,8 @@ mod tests {
             assert!(lines.len() <= EMPTY_LINES, "{stub:?}: {lines:?}");
             assert!(lines.iter().all(|l| p.width(l) <= EMPTY_WIDTH as i32), "{stub:?}: {lines:?}");
         }
-        // Why the stats can't show is an empty state too.
-        for body in [s::STATS_TOO_BIG, s::NO_CLOCK_STATS] {
+        // Why the stats can't show, and the USB drive's states, are empty states too.
+        for body in [s::STATS_TOO_BIG, s::NO_CLOCK_STATS].into_iter().chain(usb_drive::BODIES) {
             let lines = p.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count();
             assert!(lines <= EMPTY_LINES, "{body:?} takes {lines} lines");
         }

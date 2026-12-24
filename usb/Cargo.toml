@@ -1,0 +1,13 @@
+[package]
+name = "kinda-usb"
+description = "Kinda's USB drive: the mass storage protocol and the session's states, without hardware, so the host can test them."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+embassy-futures = "0.1"
+
+[lints]
+workspace = true

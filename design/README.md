@@ -56,7 +56,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 14. **Frontlight lives only in a pull-down** from the top edge (swipe down, or hold HOME), over any screen. It is not in the reader menu or in settings.
 15. **Use icon-only items where the icon is clear and the set is small and fixed,** like the reader menu's bottom bar and header actions (search, view). Lists and settings keep text labels.
 16. **Nothing animates or scrolls.** Lists are paged with a pager ("Page 1 of 27"). PREV, NEXT and the volume keys turn list pages. There is no focus cursor.
-17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens Files, a screen of its own with File browser and File transfer under a header with a back button, like Settings. The space above the last row is intended, to set it apart.
+17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens Files, a screen of its own with File browser and USB drive under a header with a back button, like Settings. The space above the last row is intended, to set it apart.
 18. **Don't repeat information.** No book count next to "+210 more", no stats row when the heatmap already leads to stats, no On/Off next to a toggle.
 19. **Progress bars draw only the read part.** No track, no outline, no end dot. A progress bar in the reader's status bar works the same way, unless its own Track setting is on.
 20. **Icons come from Tabler.** Take a new icon from the same version (3.61.0) of the [Tabler set](https://tabler.io/icons), outline style. The filled style is only for the bolt and shift when it is on.
@@ -125,7 +125,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `01-lock-book`, `01-lock-book-fit`, `01-lock-image`, `01-lock-art` | Lock screen: current book cover cropped or fitted, with read %, chapter and page; user image and built-in art are placeholders |
 | `02-boot` | Boot mark, for a slow cold boot |
 | `03-home`, `03-home-no-book` | Home: continue reading, 12-week heatmap and stats, library covers with "+210", stats and settings rows. Also the first run with nothing read |
-| `03-files` | Files, opened from home's "...": File browser and File transfer under a header with a back button |
+| `03-files` | Files, opened from home's "...": File browser and USB drive under a header with a back button |
 | `04-library-*` | List (default), cover grid, sort menu, folder menu, empty, no SD card, indexing |
 | `05-book-details`, `05-book-details-delete` | Book details, delete confirmation |
 | `06-reader-page`, `06-reader-ruled`, `06-reader-statusbar-hidden` | Reader page with status bars, with dashed Ruled Lines, with no status bar |
@@ -143,6 +143,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `17-transfer`, `17-transfer-no-wifi` | File transfer with address, QR code and received files; Wi-Fi off |
 | `18-frontlight` | Frontlight pull-down over the reader |
 | `19-*` | Confirm dialog, toast, low battery, charging, SD card unreadable, error with retry |
+| `20-usb-*` | USB drive, the SD card as a disk on a computer: waiting, connected, ejected, closing after a stop or an unplug, no card, card error |
 
 ## Notes for the firmware
 

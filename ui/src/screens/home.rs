@@ -1,6 +1,6 @@
 //! Home: continue reading, the reading heatmap, the library row, and the last
-//! row (`03-home.html`), whose "..." opens Files: File browser and File
-//! transfer under a header with a back button (`03-files.html`), and a "<"
+//! row (`03-home.html`), whose "..." opens Files: File browser and USB
+//! drive under a header with a back button (`03-files.html`), and a "<"
 //! where "..." was. Before any book is opened, home asks to pick one and
 //! has no heatmap (`03-home-no-book.html`).
 
@@ -11,7 +11,7 @@ use super::{Ctx, Recent, RowState, Shelf, library::button, open, stats, strip};
 use crate::{
     cover::Image,
     gfx::{self, INK, Icon, STROKE, text},
-    nav::{Action, Screen, Stub},
+    nav::{Action, Drive, Screen, Stub},
     placeholder::{self as sample, Book},
     strings as s,
     view::{CONTENT_WIDTH, Frame, LEFT, RADIUS_S, Row},
@@ -41,7 +41,7 @@ pub fn files<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     frame.header(s::FILES, true);
     frame.rows(&[
         Row::link(s::FILE_BROWSER, open(Screen::Stub(Stub::FileBrowser))).sub(s::FILE_BROWSER_SUB).lead(Icon::Folder),
-        Row::link(s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))).sub(s::FILE_TRANSFER_SUB).lead(Icon::Transfer),
+        Row::link(s::USB_DRIVE, open(Screen::UsbDrive(Drive::Waiting))).sub(s::USB_DRIVE_SUB).lead(Icon::Transfer),
     ]);
     // Where home's "..." opened it, a "<" closes it, as the header's does.
     frame.corner_back();

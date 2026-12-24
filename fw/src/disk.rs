@@ -12,7 +12,8 @@
 //! `Storage::write` flushes before it returns, so nothing waits in memory
 //! when the device can lose power.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, rc::Rc};
+use core::cell::RefCell;
 
 use fatfs::{IoBase, IoError, Read, Seek, SeekFrom, Write};
 
@@ -143,7 +144,10 @@ impl Cache {
 
 /// The FAT volume as a seekable byte stream.
 pub struct Disk<'d> {
-    card: Card<'d>,
+    /// Shared with `SdStorage`, which takes the card back after unmounting:
+    /// `fatfs` keeps the disk to itself. Only the disk uses it while mounted,
+    /// so a borrow never meets another.
+    card: Rc<RefCell<Card<'d>>>,
     start: u32,
     sectors: u32,
     pos: u64,
@@ -151,7 +155,7 @@ pub struct Disk<'d> {
 }
 
 impl<'d> Disk<'d> {
-    pub fn new(card: Card<'d>, start: u32, sectors: u32) -> Self {
+    pub fn new(card: Rc<RefCell<Card<'d>>>, start: u32, sectors: u32) -> Self {
         let cache = Cache {
             tags: [u32::MAX; CACHE],
             dirty: [false; CACHE],
@@ -166,7 +170,7 @@ impl<'d> Disk<'d> {
     /// Writes slot `i` to the card if it changed.
     fn clean(&mut self, i: usize) -> Result<(), DiskError> {
         if self.cache.dirty[i] {
-            self.card.write(self.cache.tags[i], &self.cache.data[i])?;
+            self.card.borrow_mut().write(self.cache.tags[i], &self.cache.data[i])?;
             self.cache.dirty[i] = false;
         }
         Ok(())
@@ -186,7 +190,7 @@ impl<'d> Disk<'d> {
         self.clean(i)?;
         self.cache.tags[i] = u32::MAX;
         if !whole {
-            self.card.read(abs, &mut self.cache.data[i])?;
+            self.card.borrow_mut().read(abs, &mut self.cache.data[i])?;
         }
         self.cache.clock += 1;
         self.cache.used[i] = self.cache.clock;
@@ -235,7 +239,7 @@ impl Read for Disk<'_> {
             }
             self.clean_range(self.start + lba, blocks as u32)?;
             let n = blocks * BLOCK;
-            self.card.read(self.start + lba, &mut buf[..n])?;
+            self.card.borrow_mut().read(self.start + lba, &mut buf[..n])?;
             n
         } else {
             let i = self.sector(lba, false)?;
@@ -261,7 +265,7 @@ impl Write for Disk<'_> {
                 return Err(DiskError::OutOfRange);
             }
             let n = blocks * BLOCK;
-            self.card.write(self.start + lba, &buf[..n])?;
+            self.card.borrow_mut().write(self.start + lba, &buf[..n])?;
             self.drop_range(self.start + lba, blocks as u32);
             n
         } else {
@@ -293,13 +297,13 @@ impl Write for Disk<'_> {
                 run.extend_from_slice(&self.cache.data[order[end]]);
                 end += 1;
             }
-            self.card.write(first, &run)?;
+            self.card.borrow_mut().write(first, &run)?;
             for &i in &order[k..end] {
                 self.cache.dirty[i] = false;
             }
             k = end;
         }
-        self.card.wait_ready()?;
+        self.card.borrow_mut().wait_ready()?;
         Ok(())
     }
 }

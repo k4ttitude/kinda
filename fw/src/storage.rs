@@ -14,7 +14,8 @@
 //! On power-off `close` unmounts the volume, which writes the FAT32 free
 //! count and clears the "not unmounted" flag that PCs warn about.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, rc::Rc, string::String, vec::Vec};
+use core::cell::RefCell;
 
 use fatfs::{Dir, FileSystem, FsOptions, LossyOemCpConverter, NullTimeProvider, Read, Seek, SeekFrom, Write};
 use kinda_ui::{
@@ -24,7 +25,7 @@ use kinda_ui::{
 
 use crate::{
     disk::{Disk, DiskError},
-    sd::SdError,
+    sd::{Card, SdError},
 };
 
 type Fs<'d> = FileSystem<Disk<'d>, NullTimeProvider, LossyOemCpConverter>;
@@ -38,6 +39,13 @@ const MAX_DEPTH: usize = 8;
 pub struct SdStorage<'d> {
     /// `None` after `close`.
     fs: Option<Fs<'d>>,
+    /// The card under `fs`, for `into_card`.
+    card: Rc<RefCell<Card<'d>>>,
+}
+
+/// The card, when nothing else holds it any more.
+fn unshared(card: Rc<RefCell<Card<'_>>>) -> Option<Card<'_>> {
+    Rc::into_inner(card).map(RefCell::into_inner)
 }
 
 #[expect(clippy::wildcard_enum_match_arm, reason = "fatfs's enum: every other error is Io")]
@@ -58,10 +66,31 @@ fn rel(path: &str) -> &str {
 }
 
 impl<'d> SdStorage<'d> {
-    pub fn mount(disk: Disk<'d>) -> Result<Self, fatfs::Error<DiskError>> {
-        let fs = FileSystem::new(disk, FsOptions::new())?;
-        log::info!("sd: {:?} volume mounted", fs.fat_type());
-        Ok(Self { fs: Some(fs) })
+    /// Mounts the FAT volume of `sectors` sectors at `start`. If that fails,
+    /// it says why and gives the card back.
+    pub fn mount(card: Card<'d>, start: u32, sectors: u32) -> Result<Self, (fatfs::Error<DiskError>, Option<Card<'d>>)> {
+        let card = Rc::new(RefCell::new(card));
+        match FileSystem::new(Disk::new(card.clone(), start, sectors), FsOptions::new()) {
+            Ok(fs) => {
+                log::info!("sd: {:?} volume mounted", fs.fat_type());
+                Ok(Self { fs: Some(fs), card })
+            }
+            // `new` dropped the disk, so this is the only holder left.
+            Err(e) => Err((e, unshared(card))),
+        }
+    }
+
+    /// Unmounts the volume and gives the card back, with every write on it.
+    /// `None` if a write is still in memory because the card didn't take it.
+    pub fn into_card(mut self) -> Option<Card<'d>> {
+        if let Some(fs) = &self.fs
+            && let Err(e) = fs.flush()
+        {
+            log::error!("sd: the last writes failed ({e:?})");
+            return None;
+        }
+        self.close();
+        unshared(self.card)
     }
 
     fn fs(&self) -> Result<&Fs<'d>, StorageError> {

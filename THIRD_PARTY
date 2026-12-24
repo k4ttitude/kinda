@@ -52,6 +52,8 @@ freeink-sdk (https://github.com/Free-Ink/freeink-sdk)
   Used in:
   - fw/src/board.rs: board glue, from `MetalioEInk4PlusBoard.h`
   - fw/src/gauge.rs: fuel gauge and charger registers, from `BatteryMonitor.cpp`
+  - fw/src/usb.rs: the USB-C switch and the order of a session's end, from
+    `MetalioEInk4PlusBoard.h` and `UsbMassStorage.cpp`
   - ui/src/light.rs: frontlight curve, warm/cool mix and `GAMMA_TABLE`, from
     `FrontlightManager.cpp`, and its test values from `test_metalioplus.cpp`
 

@@ -1,7 +1,7 @@
 //! The SD card on the SDMMC host, slot 0 (CLK GPIO24, CMD GPIO25, D0–D3
 //! GPIO20–23), 4-bit. esp-hal's driver at the pinned commit sends commands
 //! and moves blocks but has no card init, so this file runs the SD init
-//! sequence (CMD0, CMD8, ACMD41, CMD2, CMD3, CMD7, ACMD6) and reads and
+//! sequence (CMD0, CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, ACMD6) and reads and
 //! writes 512-byte blocks.
 //!
 //! The DMA can't be trusted with PSRAM on the S31 yet (`psram_dma` is a
@@ -43,6 +43,8 @@ pub enum SdError {
     Bus(#[expect(dead_code, reason = "shown in logs through Debug")] Error),
     /// The engine was held elsewhere (shouldn't happen: one slot, blocking).
     Busy,
+    /// Another card is in the slot than the one `Card::init` found.
+    Swapped,
 }
 
 impl From<BlockingError> for SdError {
@@ -56,13 +58,28 @@ impl From<BlockingError> for SdError {
     }
 }
 
-/// An initialized card.
+/// The card slot, and the card in it once `init` found one.
 pub struct Card<'d> {
     slot: Slot<'d, 0, Blocking>,
+    /// The card `init` found; before that, nothing real.
+    id: Identity,
+    /// `recover` found another card. Nothing of the first one's files may
+    /// be written to it.
+    swapped: bool,
+    bounce: &'static mut Bounce,
+}
+
+/// What identifying a card tells about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Identity {
     /// SDHC and SDXC cards address blocks; old SDSC cards address bytes.
     block_addressed: bool,
+    /// The card's relative address. A new one each time it's identified.
     rca: u32,
-    bounce: &'static mut Bounce,
+    /// The card's id register, which no other card has.
+    cid: [u32; 4],
+    /// The card's size in blocks, if its CSD register gave one.
+    blocks: Option<u32>,
 }
 
 const NO_FLAGS: CommandFlags = CommandFlags { wait_complete: false, stop_abort: false, busy: false };
@@ -81,8 +98,7 @@ const STATE_TRAN: u32 = 4;
 const PROGRAM_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Identifies the card in `slot` and switches it to 4-bit transfers.
-/// Returns whether it addresses blocks, and its relative address.
-fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<(bool, u32), SdError> {
+fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<Identity, SdError> {
     slot.set_bus_low_level(BusWidth::Bit1, INIT_HZ).map_err(SdError::Bus)?;
     slot.send_init_sequence()?;
     // CMD0: go idle.
@@ -109,9 +125,19 @@ fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<(bool, u32), SdError> {
         }
     };
     let block_addressed = ocr & (1 << 30) != 0;
-    // CMD2: card id (not used), CMD3: the card's relative address.
-    slot.command_blocking(2, 0, ResponseLen::Long, true, NO_FLAGS)?;
+    // CMD2: card id, CMD3: the card's relative address.
+    let cid = slot.command_blocking(2, 0, ResponseLen::Long, true, NO_FLAGS)?;
     let rca = slot.command_blocking(3, 0, ResponseLen::Short, true, NO_FLAGS)?[0] >> 16;
+    // CMD9: the CSD register, for the size. Only the USB drive needs it, so
+    // a card that doesn't answer still works for everything else.
+    let blocks = match slot.command_blocking(9, rca << 16, ResponseLen::Long, true, NO_FLAGS) {
+        // The controller gives the response's lowest word first.
+        Ok([w0, w1, w2, w3]) => kinda_usb::csd::blocks([w3, w2, w1, w0]),
+        Err(e) => {
+            log::warn!("sd: reading the card's size failed ({:?})", SdError::from(e));
+            None
+        }
+    };
     // CMD7: select it (R1b: wait while busy).
     let busy = CommandFlags { busy: true, ..NO_FLAGS };
     slot.command_blocking(7, rca << 16, ResponseLen::Short, true, busy)?;
@@ -123,20 +149,26 @@ fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<(bool, u32), SdError> {
         // CMD16: 512-byte blocks on byte-addressed cards.
         slot.command_blocking(16, BLOCK as u32, ResponseLen::Short, true, NO_FLAGS)?;
     }
-    log::info!("sd: card ready, {} addressing, v{}", if block_addressed { "block" } else { "byte" }, if v2 { 2 } else { 1 });
-    Ok((block_addressed, rca))
+    log::info!("sd: card ready, {} addressing, v{}, {blocks:?} blocks", if block_addressed { "block" } else { "byte" }, if v2 { 2 } else { 1 });
+    Ok(Identity { block_addressed, rca, cid, blocks })
 }
 
 impl<'d> Card<'d> {
-    /// Identifies the card and switches it to 4-bit transfers at 25 MHz.
+    /// The slot with no card found in it yet: `init` looks for one.
+    pub fn new(slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce) -> Self {
+        Self { slot, id: Identity::default(), swapped: false, bounce }
+    }
+
+    /// Identifies the card in the slot, whichever it is now, and switches it
+    /// to 4-bit transfers at 25 MHz.
     /// A try that began before `settled` (the card may still have been
     /// powering up) is repeated if it fails, so with no card this blocks
     /// until then, 300 ms after the rails came up.
-    pub fn init(mut slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce, settled: impl Fn() -> bool) -> Result<Self, SdError> {
-        let (block_addressed, rca) = loop {
+    pub fn init(&mut self, settled: impl Fn() -> bool) -> Result<(), SdError> {
+        self.id = loop {
             let last_try = settled();
-            match identify(&mut slot) {
-                Ok(card) => break card,
+            match identify(&mut self.slot) {
+                Ok(id) => break id,
                 Err(e) if last_try => return Err(e),
                 Err(e) => {
                     log::info!("sd: not ready ({e:?}), trying again");
@@ -144,25 +176,57 @@ impl<'d> Card<'d> {
                 }
             }
         };
-        Ok(Self { slot, block_addressed, rca, bounce })
+        self.swapped = false;
+        Ok(())
+    }
+
+    /// The card's size in blocks, if it gave one.
+    pub fn blocks(&self) -> Option<u32> {
+        self.id.blocks
     }
 
     fn address(&self, lba: u32) -> u32 {
-        if self.block_addressed { lba } else { lba.saturating_mul(BLOCK as u32) }
+        if self.id.block_addressed { lba } else { lba.saturating_mul(BLOCK as u32) }
     }
 
     /// CMD13: the card's status (R1).
     fn status(&mut self) -> Result<u32, SdError> {
-        Ok(self.slot.command_blocking(13, self.rca << 16, ResponseLen::Short, true, NO_FLAGS)?[0])
+        Ok(self.slot.command_blocking(13, self.id.rca << 16, ResponseLen::Short, true, NO_FLAGS)?[0])
     }
 
     /// Waits until the card has finished programming and takes commands
     /// again, timed by the clock.
     pub fn wait_ready(&mut self) -> Result<(), SdError> {
+        self.wait_status().map(|_| ())
+    }
+
+    /// `wait_ready`, and an error if the card says that something failed
+    /// since the last command: a block it couldn't store, for one.
+    pub fn wait_stored(&mut self) -> Result<(), SdError> {
+        if self.swapped {
+            return Err(SdError::Swapped);
+        }
+        match self.wait_status()? & R1_ERRORS {
+            0 => Ok(()),
+            errors => {
+                log::warn!("sd: card status {errors:#010x} after a write");
+                Err(SdError::Bus(Error::ResponseError))
+            }
+        }
+    }
+
+    /// Waits as `wait_ready` says. Returns every status bit seen meanwhile:
+    /// reading the status clears its error bits.
+    fn wait_status(&mut self) -> Result<u32, SdError> {
         let started = Instant::now();
+        let mut seen = 0;
         loop {
-            match self.status() {
-                Ok(r) if r & R1_READY != 0 && (r >> R1_STATE_SHIFT) & 0xF == STATE_TRAN => return Ok(()),
+            let status = self.status();
+            if let Ok(r) = status {
+                seen |= r;
+            }
+            match status {
+                Ok(r) if r & R1_READY != 0 && (r >> R1_STATE_SHIFT) & 0xF == STATE_TRAN => return Ok(seen),
                 Ok(_) | Err(SdError::Bus(_)) if started.elapsed() < PROGRAM_TIMEOUT => {}
                 Ok(_) => return Err(SdError::Bus(Error::Timeout)),
                 Err(e) => return Err(e),
@@ -172,18 +236,23 @@ impl<'d> Card<'d> {
 
     /// After a failed transfer: stop it (CMD12), wait for the transfer
     /// state; if the card doesn't answer as it should (pulled and put back,
-    /// reset by a glitch), identify it again.
+    /// reset by a glitch), identify it again. If that finds another card,
+    /// `swapped` is set, until the first one is back.
     fn recover(&mut self) {
         let stop = CommandFlags { stop_abort: true, busy: true, ..NO_FLAGS };
         #[expect(clippy::let_underscore_must_use, reason = "CMD12 fails when no transfer is open; wait_ready below decides")]
         let _ = self.slot.command_blocking(12, 0, ResponseLen::Short, false, stop);
-        if self.wait_ready().is_ok() {
+        if !self.swapped && self.wait_ready().is_ok() {
             return;
         }
         match identify(&mut self.slot) {
-            Ok((block_addressed, rca)) => {
-                self.block_addressed = block_addressed;
-                self.rca = rca;
+            Ok(id) if id.cid == self.id.cid => {
+                self.id = id;
+                self.swapped = false;
+            }
+            Ok(_) => {
+                log::warn!("sd: another card is in the slot");
+                self.swapped = true;
             }
             Err(e) => log::warn!("sd: card lost ({e:?})"),
         }
@@ -191,8 +260,14 @@ impl<'d> Card<'d> {
 
     /// Runs one block transfer, and once more after recovering if it fails.
     fn transfer(&mut self, write: bool, lba: u32, blocks: usize) -> Result<(), SdError> {
+        if self.swapped {
+            self.recover();
+        }
         let mut attempt = 0;
         loop {
+            if self.swapped {
+                return Err(SdError::Swapped);
+            }
             let arg = self.address(lba);
             let len = blocks * BLOCK;
             let buf = &mut self.bounce.0[..len];
@@ -222,6 +297,21 @@ impl<'d> Card<'d> {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// The bounce buffer, for `read_bounce` and `write_bounce`.
+    pub fn bounce(&mut self) -> &mut [u8] {
+        &mut self.bounce.0
+    }
+
+    /// Reads up to `BOUNCE_BLOCKS` blocks from `lba` into the bounce buffer.
+    pub fn read_bounce(&mut self, lba: u32, blocks: usize) -> Result<(), SdError> {
+        self.transfer(false, lba, blocks)
+    }
+
+    /// Writes up to `BOUNCE_BLOCKS` blocks from the bounce buffer at `lba`.
+    pub fn write_bounce(&mut self, lba: u32, blocks: usize) -> Result<(), SdError> {
+        self.transfer(true, lba, blocks)
     }
 
     /// Reads whole blocks from `lba` into `out` (a multiple of 512 bytes).

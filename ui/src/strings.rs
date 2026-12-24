@@ -17,8 +17,9 @@ pub const MORE_LEGEND: &str = "More";
 pub const FILES: &str = "Files";
 pub const FILE_BROWSER: &str = "File browser";
 pub const FILE_BROWSER_SUB: &str = "Every file and folder on the SD card";
+pub const USB_DRIVE: &str = "USB drive";
+pub const USB_DRIVE_SUB: &str = "The SD card as a disk on your computer";
 pub const FILE_TRANSFER: &str = "File transfer";
-pub const FILE_TRANSFER_SUB: &str = "Send books from a browser";
 
 // Settings
 pub const DISPLAY: &str = "Display";
@@ -180,6 +181,20 @@ pub const DAY_LETTERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 /// "1 day", "6 days", and so on.
 pub const DAY_COUNT: [&str; 2] = ["day", "days"];
 pub const SESSION_COUNT: [&str; 2] = ["session", "sessions"];
+// USB drive (`20-usb-*.html`)
+pub const USB_WAITING: &str = "Connect to a computer";
+pub const USB_WAITING_BODY: &str = "Plug the USB cable into a computer. The SD card shows up there as a disk.";
+pub const USB_CONNECTED: &str = "Connected";
+pub const USB_CONNECTED_BODY: &str = "Copy books and other files on your computer. When you're done, eject the disk there before you unplug the cable or tap Stop.";
+pub const USB_STOP: &str = "Stop";
+pub const USB_EJECTED: &str = "Ejected";
+pub const USB_EJECTED_BODY: &str = "You can unplug the cable. Kinda restarts to show your files.";
+pub const USB_CLOSING: &str = "Reading the SD card";
+pub const USB_CLOSING_BODY: &str = "Kinda restarts to show your files.";
+pub const USB_NO_CARD_BODY: &str = "Kinda can't find an SD card. Put one in, then open USB drive again.";
+pub const USB_FAILED: &str = "The USB drive stopped";
+pub const USB_FAILED_BODY: &str = "The SD card gave an error or was taken out. Check that it's in, then go back: Kinda restarts to read it.";
+
 pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";

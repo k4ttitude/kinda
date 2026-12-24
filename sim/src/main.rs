@@ -40,7 +40,7 @@ use std::{
 };
 
 use embedded_graphics::prelude::Point;
-use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, power::Battery, stats::Timestamp};
+use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, nav::{Drive, Screen}, power::Battery, stats::Timestamp};
 use sdl2::{
     event::{Event as SdlEvent, WindowEvent},
     keyboard::Keycode,
@@ -163,6 +163,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.lock();
             asleep = true;
         }
+        // The USB drive: the U key plays the PC. The device restarts when
+        // it's over, or once the error on screen is read.
+        if ui.wants_drive() {
+            ui.lend_card();
+            println!("USB drive: the card is lent; U connects a PC, then ejects");
+        }
+        if ui.left_drive() && !asleep {
+            println!("USB drive: over, restarting");
+            ui = restarted(&sd, battery);
+            model = Panel::new();
+        }
         // Background work when due, drawn before the next input (as on the
         // device). A job waits until its popup was drawn, a lap later.
         if ui.deadline().is_some_and(|d| d <= now_ms) {
@@ -266,15 +277,24 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // Waking is a cold boot on the device: a new UI.
                 SdlEvent::KeyDown { repeat: false, .. } if asleep => {
                     ui.sleep();
-                    ui = Ui::new(DirStorage::new(sd.clone()));
-                    ui.set_version(env!("CARGO_PKG_VERSION"));
-                    ui.set_battery(Some(battery));
+                    ui = restarted(&sd, battery);
                     model = Panel::new();
                     lock_shown = false;
                     asleep = false;
                     println!("woke: cold boot");
                     continue;
                 }
+                SdlEvent::KeyDown { keycode: Some(Keycode::U), repeat: false, .. } => match ui.screen() {
+                    Screen::UsbDrive(Drive::Waiting) => ui.set_drive(Drive::Connected),
+                    // The device shows this while it restarts; here the next U does that.
+                    Screen::UsbDrive(Drive::Connected) => ui.set_drive(Drive::Ejected),
+                    Screen::UsbDrive(Drive::Ejected) => {
+                        ui = restarted(&sd, battery);
+                        model = Panel::new();
+                        println!("USB drive: over, restarted");
+                    }
+                    _ => println!("U: open the USB drive first"),
+                },
                 SdlEvent::KeyDown { keycode: Some(code), repeat: false, .. } => set_key(&mut inputs, code, true),
                 SdlEvent::KeyUp { keycode: Some(code), .. } => set_key(&mut inputs, code, false),
                 SdlEvent::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
@@ -309,6 +329,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+}
+
+/// The UI as the device starts it: everything read from the card again.
+fn restarted(sd: &Path, battery: Battery) -> Ui<DirStorage> {
+    let mut ui = Ui::new(DirStorage::new(sd.to_path_buf()));
+    ui.set_version(env!("CARGO_PKG_VERSION"));
+    ui.set_battery(Some(battery));
+    ui
 }
 
 fn default_sd() -> PathBuf {
@@ -572,7 +600,47 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = ruled_shots(dir, n)?;
     let n = stats_shots(dir, n)?;
     let n = clock_shots(dir, n)?;
+    let n = usb_shots(dir, n)?;
     loading_shots(dir, n)
+}
+
+/// Files, then every state of the USB drive. The states with the card lent
+/// come after those without.
+fn usb_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let card = std::env::temp_dir().join("kinda-sim-usb-sd");
+    std::fs::create_dir_all(&card)?;
+    let mut ui = restarted(&card, Battery { percent: 82, charging: false });
+    let (mut fb, mut model, mut ms) = (Framebuffer::new(SCREEN_SIZE), Panel::new(), 0);
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    settle(&mut ui, &mut fb, &mut model, &mut ms);
+    let steps = [
+        ("usb-files", None),
+        ("usb-no-card", Some(Drive::NoCard)),
+        ("usb-waiting", Some(Drive::Waiting)),
+        ("usb-connected", Some(Drive::Connected)),
+        ("usb-ejected", Some(Drive::Ejected)),
+        ("usb-closing", Some(Drive::Closing)),
+        ("usb-failed", Some(Drive::Failed)),
+    ];
+    for (i, (name, drive)) in steps.into_iter().enumerate() {
+        match drive {
+            None => ui.handle(tap(640, 1165)),
+            Some(drive) => {
+                if ui.screen() == Screen::Files {
+                    ui.handle(tap(300, 2 + 48 + 96 + 120 + 60));
+                }
+                ui.set_drive(drive);
+            }
+        }
+        let (refresh, modeled) = settle(&mut ui, &mut fb, &mut model, &mut ms);
+        if ui.wants_drive() {
+            ui.lend_card();
+        }
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
+    }
+    Ok(n + steps.len())
 }
 
 /// Draws `ui`, and runs what's due between inputs on the device (jobs behind
@@ -953,8 +1021,6 @@ fn set_key(inputs: &mut Inputs, keycode: Keycode, pressed: bool) {
 
 #[cfg(test)]
 mod tests {
-    use kinda_ui::nav::Screen;
-
     use super::*;
 
     /// A `Ui` on a card of its own holding only the fonts test book, never

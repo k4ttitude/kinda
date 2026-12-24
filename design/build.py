@@ -372,7 +372,7 @@ def home():
 def files():
     return screen(strip(), header("Files"),
                   rows(row("File browser", "folder", sub="Every file and folder on the SD card", kind="tall"),
-                       row("File transfer", "transfer", sub="Send books from a browser", kind="tall")))
+                       row("USB drive", "transfer", sub="The SD card as a disk on your computer", kind="tall")))
 
 
 @page("03-home-no-book.html", "Home, nothing read yet")
@@ -977,6 +977,46 @@ def sd_missing():
 def error_retry():
     return details(dialog("Couldn't open this book", "The EPUB file is damaged: its table of contents is missing.",
                           btn("Close"), btn("Retry", primary=True)))
+
+
+# ================================================================ 20 USB drive
+def usb(ic, title, text, back=False, stop=False):
+    parts = [strip(), header("USB drive", back=back), empty(ic, title, text)]
+    return screen(*parts, *([actions(btn("Stop", primary=True), page=True)] if stop else []))
+
+
+@page("20-usb-waiting.html", "USB drive, waiting for the computer")
+def usb_waiting():
+    return usb("transfer", "Connect to a computer",
+               "Plug the USB cable into a computer. The SD card shows up there as a disk.", stop=True)
+
+
+@page("20-usb-connected.html", "USB drive, connected")
+def usb_connected():
+    return usb("transfer", "Connected",
+               "Copy books and other files on your computer. When you're done, eject the disk there before you unplug the cable or tap Stop.",
+               stop=True)
+
+
+@page("20-usb-ejected.html", "USB drive, ejected")
+def usb_ejected():
+    return usb("check", "Ejected", "You can unplug the cable. Kinda restarts to show your files.")
+
+
+@page("20-usb-closing.html", "USB drive, stopped on Kinda or unplugged")
+def usb_closing():
+    return usb("sd", "Reading the SD card", "Kinda restarts to show your files.")
+
+
+@page("20-usb-no-card.html", "USB drive, no SD card")
+def usb_no_card():
+    return usb("sd", "No SD card", "Kinda can't find an SD card. Put one in, then open USB drive again.", back=True)
+
+
+@page("20-usb-failed.html", "USB drive, card error")
+def usb_failed():
+    return usb("alert", "The USB drive stopped",
+               "The SD card gave an error or was taken out. Check that it's in, then go back: Kinda restarts to read it.", back=True)
 
 
 # ================================================================ check and output

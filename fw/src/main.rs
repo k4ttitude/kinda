@@ -15,9 +15,10 @@ mod rtc;
 mod sd;
 mod storage;
 mod tps;
+mod usb;
 
 use alloc::vec::Vec;
-use core::{cell::Cell, ops::Range};
+use core::{cell::Cell, future::Future, ops::Range, pin::pin};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -58,8 +59,10 @@ use kinda_ui::{
     input::KeySet,
     light::Light,
     power::Battery,
+    nav::Drive as UsbDrive,
     storage::{NoCard, Storage, StorageError},
 };
+use kinda_usb::session::End;
 use static_cell::ConstStaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -174,7 +177,11 @@ async fn main(_spawner: Spawner) {
         .with_data1(peripherals.GPIO21)
         .with_data2(peripherals.GPIO22)
         .with_data3(peripherals.GPIO23);
-    let storage = mount_card(slot, settled_at);
+    // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
+    static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
+    let storage = mount_card(sd::Card::new(slot, BOUNCE.take()), settled_at);
+    // Untouched until the user opens the USB drive.
+    let usb_port = usb::Port { controller: peripherals.USB_HS, switch: peripherals.GPIO36 };
 
     // The frontlight: cool on GPIO6, warm on GPIO7, RMT channels 0 and 2
     // (1 is the panel's CKV).
@@ -219,7 +226,7 @@ async fn main(_spawner: Spawner) {
     links.holds.signal(ui.hold_keys());
     join3(
         input_loop(&board, &boot_key, &links),
-        ui_loop(ui, &mut screen, &mut panel, &board, &links, links.power.signaled()),
+        ui_loop(ui, &mut screen, &mut panel, &board, &links, usb_port, links.power.signaled()),
         light::run(cool, warm, &links.light),
     )
     .await;
@@ -229,56 +236,96 @@ async fn main(_spawner: Spawner) {
 #[expect(clippy::large_enum_variant, reason = "one value for the whole run")]
 enum Card<'d> {
     Mounted(storage::SdStorage<'d>),
-    Missing,
+    /// No card, or none with a FAT volume. The slot stays here: the USB
+    /// drive looks for a card in it again, and can show a PC one that Kinda
+    /// can't read.
+    Missing(sd::Card<'d>),
+    /// The USB drive has the card, or had it.
+    Lent,
+}
+
+impl<'d> Card<'d> {
+    /// Whether there's a card to share. Looks for one if there was none.
+    fn found(&mut self) -> bool {
+        match self {
+            Card::Mounted(_) => true,
+            Card::Missing(card) => card.init(|| true).inspect_err(|e| log::warn!("usb: no card ({e:?})")).is_ok(),
+            Card::Lent => false,
+        }
+    }
+
+    /// Takes the card out, unmounted, with its size in blocks. `None` if it
+    /// can't be shared.
+    fn lend(&mut self) -> Option<(sd::Card<'d>, u32)> {
+        let mut card = match core::mem::replace(self, Card::Lent) {
+            Card::Mounted(storage) => storage.into_card()?,
+            Card::Missing(card) => card,
+            Card::Lent => return None,
+        };
+        // Again, for the size of the card that's in the slot now.
+        if let Err(e) = card.init(|| true) {
+            log::error!("usb: the card went ({e:?})");
+            return None;
+        }
+        let blocks = card.blocks()?;
+        // A size that's too large would show up only when a PC fills the card.
+        match card.read_bounce(blocks.checked_sub(1)?, 1) {
+            Ok(()) => Some((card, blocks)),
+            Err(e) => {
+                log::error!("usb: the last of {blocks} blocks can't be read ({e:?})");
+                None
+            }
+        }
+    }
 }
 
 impl Storage for Card<'_> {
     fn books(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, StorageError> {
         match self {
             Card::Mounted(s) => s.books(),
-            Card::Missing => NoCard.books(),
+            Card::Missing(_) | Card::Lent => NoCard.books(),
         }
     }
 
     fn fonts(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, StorageError> {
         match self {
             Card::Mounted(s) => s.fonts(),
-            Card::Missing => NoCard.fonts(),
+            Card::Missing(_) | Card::Lent => NoCard.fonts(),
         }
     }
 
     fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<alloc::string::String>, StorageError> {
         match self {
             Card::Mounted(s) => s.files(dir, keep, max),
-            Card::Missing => NoCard.files(dir, keep, max),
+            Card::Missing(_) | Card::Lent => NoCard.files(dir, keep, max),
         }
     }
 
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
         match self {
             Card::Mounted(s) => s.remove(path),
-            Card::Missing => NoCard.remove(path),
+            Card::Missing(_) | Card::Lent => NoCard.remove(path),
         }
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
         match self {
             Card::Mounted(s) => s.size(path),
-            Card::Missing => NoCard.size(path),
+            Card::Missing(_) | Card::Lent => NoCard.size(path),
         }
     }
 
     fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
         match self {
             Card::Mounted(s) => s.read_at(path, offset, buf),
-            Card::Missing => NoCard.read_at(path, offset, buf),
+            Card::Missing(_) | Card::Lent => NoCard.read_at(path, offset, buf),
         }
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
         match self {
             Card::Mounted(s) => s.write(path, data),
-            Card::Missing => NoCard.write(path, data),
+            Card::Missing(_) | Card::Lent => NoCard.write(path, data),
         }
     }
 
@@ -290,37 +337,31 @@ impl Storage for Card<'_> {
 }
 
 /// Identifies the card, finds its FAT volume and mounts it.
-fn mount_card(slot: esp_hal::sdmmc::Slot<'_, 0, esp_hal::Blocking>, settled_at: Instant) -> Card<'_> {
-    // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
-    static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
-    let bounce = BOUNCE.take();
+fn mount_card(mut card: sd::Card<'_>, settled_at: Instant) -> Card<'_> {
     let started = Instant::now();
-    let mut card = match sd::Card::init(slot, bounce, || Instant::now() >= settled_at) {
-        Ok(card) => card,
-        Err(e) => {
-            log::warn!("sd: no card ({e:?})");
-            return Card::Missing;
-        }
-    };
+    if let Err(e) = card.init(|| Instant::now() >= settled_at) {
+        log::warn!("sd: no card ({e:?})");
+        return Card::Missing(card);
+    }
     let (start, sectors) = match disk::find_volume(&mut card) {
         Ok(disk::Volume::Fat { start, sectors }) => (start, sectors),
         Ok(other) => {
             log::warn!("sd: {other:?} volume; Kinda reads FAT32");
-            return Card::Missing;
+            return Card::Missing(card);
         }
         Err(e) => {
             log::warn!("sd: reading the partition table failed ({e:?})");
-            return Card::Missing;
+            return Card::Missing(card);
         }
     };
-    match storage::SdStorage::mount(disk::Disk::new(card, start, sectors)) {
+    match storage::SdStorage::mount(card, start, sectors) {
         Ok(s) => {
             log::info!("sd: mounted in {} ms", started.elapsed().as_millis());
             Card::Mounted(s)
         }
-        Err(e) => {
+        Err((e, card)) => {
             log::warn!("sd: mount failed ({e:?})");
-            Card::Missing
+            card.map_or(Card::Lent, Card::Missing)
         }
     }
 }
@@ -435,6 +476,9 @@ fn custom_halt() -> ! {
     let gpio = unsafe { &*esp32s31::GPIO::ptr() };
     // SAFETY: any value is valid for the clear-bits register; bits 18 and 19 are XOE and MODE.
     gpio.out_w1tc().write(|w| unsafe { w.bits((1 << 18) | (1 << 19)) });
+    // SAFETY: any value is valid for the set-bits register; bit 4 of the second bank is
+    // GPIO36, which routes USB-C to the log and flashing. No effect unless a USB drive drives it.
+    gpio.out1_w1ts().write(|w| unsafe { w.bits(1 << (36 - 32)) });
     esp_hal::system::software_reset()
 }
 
@@ -914,33 +958,27 @@ impl Clock {
     }
 }
 
-/// Draws the UI and shows it on the panel, then waits for events. Events
-/// that queue up during a panel update are all handled before the next draw.
-async fn ui_loop<S: Storage>(
-    mut ui: Ui<S>,
-    screen: &mut Screen,
-    panel: &mut Epd<'_>,
-    board: &Shared<Board>,
-    links: &Links,
-    // The battery is already too low: power off without the lock screen.
-    mut critical: bool,
-) -> ! {
-    let Links { events, power, battery, updating, .. } = links;
-    let mut light = ui.light();
-    let mut holds = ui.hold_keys();
-    // The first update clears the panel; later ones follow the UI's refresh.
-    let mut drives = Drives::new();
-    let mut clock = Clock::new();
-    loop {
-        clock.run(&mut ui, board).await;
-        // POWER pressed, or the sleep time passed: go the power-off way.
-        if ui.wants_sleep() && !power.signaled() {
-            power.signal(());
-        }
-        pass_settings(&ui, links, &mut light, &mut holds).await;
+/// What the UI loop shows things on, and what it last told the other loops.
+struct View<'a, 'p> {
+    screen: &'a mut Screen,
+    panel: &'a mut Epd<'p>,
+    board: &'a Shared<Board>,
+    links: &'a Links,
+    /// The first update clears the panel; later ones follow the UI's refresh.
+    drives: Drives,
+    light: Light,
+    holds: KeySet,
+}
+
+impl View<'_, '_> {
+    /// Passes changed settings on, draws what changed and shows it, then
+    /// saves.
+    async fn redraw<S: Storage>(&mut self, ui: &mut Ui<S>) {
+        let Self { screen, panel, board, links, drives, light, holds } = self;
+        pass_settings(ui, links, light, holds).await;
         let drawn = Instant::now();
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
-        let drew = if power.signaled() { None } else { draw(&mut ui, screen) };
+        let drew = if links.power.signaled() { None } else { draw(ui, screen) };
         if let Some((refresh, how)) = drew {
             let (ms, how) = (drawn.elapsed().as_millis(), how.label());
             log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
@@ -956,17 +994,48 @@ async fn ui_loop<S: Storage>(
             let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
             if let Some(update) = update {
                 let drive = update.drive();
-                if screen.update(panel, board, updating, update).await {
+                if screen.update(panel, board, &links.updating, update).await {
                     drives.shown(drive);
                 }
             }
             ui.persist();
         }
+    }
+}
+
+/// Draws the UI and shows it on the panel, then waits for events. Events
+/// that queue up during a panel update are all handled before the next draw.
+async fn ui_loop(
+    mut ui: Ui<Card<'_>>,
+    screen: &mut Screen,
+    panel: &mut Epd<'_>,
+    board: &Shared<Board>,
+    links: &Links,
+    usb_port: usb::Port<'_>,
+    // The battery is already too low: power off without the lock screen.
+    mut critical: bool,
+) -> ! {
+    let Links { events, power, battery, .. } = links;
+    let mut view = View { screen, panel, board, links, drives: Drives::new(), light: ui.light(), holds: ui.hold_keys() };
+    let mut usb_port = Some(usb_port);
+    let mut clock = Clock::new();
+    loop {
+        clock.run(&mut ui, board).await;
+        // POWER pressed, or the sleep time passed: go the power-off way.
+        if ui.wants_sleep() && !power.signaled() {
+            power.signal(());
+        }
+        view.redraw(&mut ui).await;
+        if ui.wants_drive() && !power.signaled() {
+            usb_drive(&mut ui, &mut view, &mut usb_port, &mut critical).await;
+            // Only without a card, which the screen has to say, or to sleep.
+            continue;
+        }
         // Idle until the next input, and only with none queued. The draw
         // doesn't yield: the input poller stops for it (50 to 85 ms on a
         // text page), as it does for any draw, so a tap that starts and
         // ends inside it is missed. A forward turn gains that draw back.
-        draw_ahead(&mut ui, screen, !power.signaled() && events.is_empty());
+        draw_ahead(&mut ui, view.screen, !power.signaled() && events.is_empty());
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = (ui.screen(), ui.overlay(), ui.modal());
         let deadline = async {
@@ -980,12 +1049,7 @@ async fn ui_loop<S: Storage>(
         ui.tick(Instant::now().as_millis());
         match woke {
             Either4::Third(reading) => {
-                ui.set_battery(reading.map(battery_of));
-                if reading.is_some_and(|r| r.critical()) {
-                    log::warn!("battery critical: {reading:?}");
-                    critical = true;
-                    power.signal(());
-                }
+                take_reading(&mut ui, links, reading, &mut critical);
                 continue;
             }
             Either4::Fourth(()) => {
@@ -1001,23 +1065,147 @@ async fn ui_loop<S: Storage>(
                     log::info!("{event:?} took {ms} ms");
                 }
             }
-            Either4::First(()) => power_off(&mut ui, screen, panel, board, links, critical, light).await,
+            Either4::First(()) => power_off(&mut ui, view.screen, view.panel, board, links, critical, view.light).await,
         }
-        // Events that queued during the update. Taps aim at what the user
-        // sees, so once the screen has changed, later taps are dropped: they
-        // would hit a screen that was never shown. Keys and swipes still count.
-        while !power.signaled()
-            && !ui.wants_sleep()
-            && let Ok(event) = events.try_receive()
-        {
-            let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
-            if is_tap && (ui.screen(), ui.overlay(), ui.modal()) != shown {
-                log::info!("dropped {event:?}: the screen or overlay changed");
-                continue;
-            }
-            ui.handle(event);
-        }
+        handle_queued(&mut ui, links, shown);
     }
+}
+
+/// Handles the events that queued during the update. Taps aim at what the
+/// user sees, so once the screen differs from `shown`, later taps are
+/// dropped: they would hit a screen that was never shown. Keys and swipes
+/// still count.
+fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
+    while !links.power.signaled()
+        && !ui.wants_sleep()
+        && let Ok(event) = links.events.try_receive()
+    {
+        let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
+        if is_tap && (ui.screen(), ui.overlay(), ui.modal()) != shown {
+            log::info!("dropped {event:?}: the screen or overlay changed");
+            continue;
+        }
+        ui.handle(event);
+    }
+}
+
+/// Passes a battery reading to the UI, and asks for power-off if it's
+/// critical.
+fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge::Reading>, critical: &mut bool) {
+    ui.set_battery(reading.map(battery_of));
+    if reading.is_some_and(|r| r.critical()) {
+        log::warn!("battery critical: {reading:?}");
+        *critical = true;
+        links.power.signal(());
+    }
+}
+
+/// The USB drive, from the moment its screen shows: closes the card, shares
+/// it with a PC, and restarts Kinda when that's over, which reads the card
+/// afresh. Nothing from before can then overwrite what the PC wrote.
+///
+/// It returns in two cases. There's no card: the UI goes on. Or Kinda goes
+/// to sleep: `power` is signaled, and the card is stored and no longer used.
+async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Option<usb::Port<'_>>, critical: &mut bool) {
+    if !ui.storage_mut().found() {
+        ui.set_drive(UsbDrive::NoCard);
+        return;
+    }
+    ui.lend_card();
+    let end = match (ui.storage_mut().lend(), port.take()) {
+        (Some((mut card, blocks)), Some(port)) => {
+            let end = share_card(ui, view, port, &mut card, blocks, critical).await;
+            // The PC's last writes, if its command was cut short.
+            if let Err(e) = card.wait_stored() {
+                log::warn!("usb: the card may not have stored the last blocks ({e:?})");
+            }
+            log::info!("usb: over ({end:?}), the port has the log again");
+            end
+        }
+        // The port is only gone after a session, and Kinda restarts then.
+        _ => UsbDrive::Failed,
+    };
+    ui.set_drive(end);
+    // The error stays until the user has read it.
+    while end == UsbDrive::Failed && !ui.left_drive() && !sleeps(ui, view.links) {
+        lap(ui, view, critical, core::future::pending()).await;
+    }
+    if sleeps(ui, view.links) {
+        view.links.power.signal(());
+        return;
+    }
+    view.redraw(ui).await;
+    // The panel is off after its update. For the log's last lines.
+    Timer::after(Duration::from_millis(50)).await;
+    esp_hal::system::software_reset();
+}
+
+/// Whether Kinda is on its way to sleep.
+fn sleeps<S: Storage>(ui: &Ui<S>, links: &Links) -> bool {
+    ui.wants_sleep() || links.power.signaled()
+}
+
+/// Runs a USB session with `card` until the PC ejects it, the cable is
+/// pulled, the card fails, or the user leaves or puts Kinda to sleep.
+/// Returns what the drive's screen says next. The PC no longer has the card
+/// when this returns.
+async fn share_card(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: usb::Port<'_>, card: &mut sd::Card<'_>, blocks: u32, critical: &mut bool) -> UsbDrive {
+    let link = usb::Link::new();
+    let mut session = pin!(usb::run(port, card, blocks, &link));
+    let end = loop {
+        match link.end() {
+            Some(End::Ejected) => break UsbDrive::Ejected,
+            Some(End::Unplugged) => break UsbDrive::Closing,
+            Some(End::CardGone) => break UsbDrive::Failed,
+            None if ui.left_drive() || sleeps(ui, view.links) => break UsbDrive::Closing,
+            None => {}
+        }
+        if link.connected() {
+            ui.set_drive(UsbDrive::Connected);
+        }
+        // The session runs only while `lap` waits, not while it draws: a
+        // card transfer (3 ms) inside a panel update would hold a phase back.
+        let news = async {
+            select(session.as_mut(), link.changed()).await;
+        };
+        if let Some(reading) = lap(ui, view, critical, news).await {
+            link.note(usb::Event::Power(reading.usb));
+        }
+    };
+    usb::finish(session, &link, end == UsbDrive::Ejected).await;
+    end
+}
+
+/// One lap of the UI loop while the card is lent: draws, then waits for an
+/// input, a battery reading, the UI's deadline or `news`. Returns the
+/// reading, if that came.
+async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
+    view.redraw(ui).await;
+    let links = view.links;
+    let shown = (ui.screen(), ui.overlay(), ui.modal());
+    let deadline = async {
+        match ui.deadline() {
+            Some(at) => Timer::at(Instant::from_millis(at)).await,
+            None => core::future::pending().await,
+        }
+    };
+    let woke = select4(links.power.wait(), links.events.receive(), links.battery.wait(), select(deadline, news)).await;
+    ui.tick(Instant::now().as_millis());
+    match woke {
+        // `wait` took the signal: `ui_loop` has to see it too.
+        Either4::First(()) => links.power.signal(()),
+        Either4::Second(event) => {
+            ui.handle(event);
+            handle_queued(ui, links, shown);
+        }
+        Either4::Third(reading) => {
+            take_reading(ui, links, reading, critical);
+            return reading;
+        }
+        // `tick` did what was due.
+        Either4::Fourth(_) => {}
+    }
+    None
 }
 
 /// What the user saw before some work: the screen, the overlay on it, and

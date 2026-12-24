@@ -28,6 +28,7 @@ Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 - **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
 - **Controls.** Kinda responds to tap, long-press and swipe, and to every hardware key. Touch areas and most keys can be set, each with its own action for a press and a hold. A short press of POWER can have one too.
 - **Frontlight.** The warm and cool light are adjustable on the device.
+- **USB drive.** Files, USB drive shows the SD card as a disk on a computer over the USB cable. Kinda restarts when the computer ejects it. While it is a disk, flashing and the log don't work.
 - **Data on the SD card.** Kinda stores settings and reading progress in `/.kinda/`, so reflashing the firmware keeps them.
 
 ## Performance
@@ -91,6 +92,7 @@ Kinda is written in Rust. The same UI code runs on the device and in the desktop
 | `ui/` | `kinda-ui` | The user interface: screens, reader, fonts, layout. The firmware and the simulator share it. |
 | `sim/` | `kinda-sim` | Desktop simulator. It runs `kinda-ui` in an SDL2 window. |
 | `panel/` | `kinda-panel` | Panel images and waveform frames, built without hardware so the host can test them. |
+| `usb/` | `kinda-usb` | The USB drive's protocol and states, built without hardware so the host can test them. |
 | `fw/` | `kinda-fw` | The firmware. It is its own workspace for the `riscv32imafc-unknown-none-elf` target, pinned to esp-hal commit `4eafe04`. |
 | `design/` | | HTML mockups of every screen. |
 | `site/` | | Kinda's web page, which can also install the firmware. |
@@ -153,6 +155,7 @@ Keys:
 | Z | Switch between real size and one pixel per screen pixel, only when the monitor DPI is known |
 | B | Battery level: 82, 20, 5, 2% |
 | C | USB in or out |
+| U | With USB drive open: a PC connects, then ejects |
 | Esc | Quit, and the device goes to sleep |
 
 ### Test and lint
