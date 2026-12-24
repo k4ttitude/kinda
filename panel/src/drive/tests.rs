@@ -7,7 +7,10 @@ use embedded_graphics::{
     primitives::Rectangle,
 };
 
+use alloc::{boxed::Box, vec};
+
 use super::*;
+use crate::image::PairTable;
 
 /// A white image with a `w`×`h` rectangle of UI luma `luma` at (`x`, `y`).
 fn with_rect(x: i32, y: i32, w: u32, h: u32, luma: u8) -> Gray {
@@ -57,6 +60,28 @@ fn the_first_update_clears_the_whole_panel_with_gc16() {
     let phases = update.phases(&white, &black);
     assert_eq!(phases, 18..table.len());
     assert!((0..15).all(|to| (0..phases.start).all(|p| waveform::code_of(table, 15, to, p) == 0)));
+}
+
+#[test]
+fn the_lock_screen_lightens_old_ink_that_turns_to_paper() {
+    let (page, lock) = (with_rect(100, 100, 40, 30, 0), with_rect(300, 300, 40, 30, 0));
+    let update = Update::lock_screen();
+    let (table, skip) = update.drive().waveform();
+    let active = page.active(&lock, update.rows(), update.chunks(), skip);
+    #[expect(clippy::large_stack_arrays, reason = "host test: the thread stack holds the table before it moves to the heap")]
+    let mut pairs = Box::new(PairTable([0; 65536]));
+    let mut frame = vec![[0; crate::ROW_WORDS]; GATE_ROWS];
+    let (mut lightened, mut darkened) = (0, 0);
+    for phase in &table[update.phases(&page, &lock)] {
+        pairs.build(phase, skip);
+        page.phase_frame(&lock, &pairs, &active, &mut frame, update.rows());
+        let ones = |mask: u32| frame.iter().flatten().map(|w| (w & mask).count_ones()).sum::<u32>();
+        lightened += ones(0xAAAA_AAAA);
+        darkened += ones(0x5555_5555);
+    }
+    // 40x30 pixels each: the old black gets 18 lighten phases, the new one
+    // 16 darken phases, and the paper around them nothing.
+    assert_eq!((lightened, darkened), (1200 * 18, 1200 * 16));
 }
 
 #[test]

@@ -545,8 +545,9 @@ impl Screen {
             Ok(_) => {
                 panel.output_on();
                 if drive == Drive::Full {
+                    // `shown` keeps the image from before the clear: the
+                    // pass after it lightens that image's ink.
                     panel.clear().await;
-                    self.shown.clear_white();
                 }
                 let frames_of = (&self.shown, &self.next, &mut *self.pairs);
                 period = Self::drive_phases(frames_of, &mut awake, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;

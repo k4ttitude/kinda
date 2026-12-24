@@ -80,11 +80,6 @@ impl Gray {
         Self { pixels: Pixels(words.try_into().expect("length is WORDS")) }
     }
 
-    /// Makes every pixel white.
-    pub fn clear_white(&mut self) {
-        self.pixels.fill(WHITE);
-    }
-
     /// The image bytes in panel order (two pixels a byte, gate row after
     /// gate row), for host tools that save or compare images.
     #[must_use]

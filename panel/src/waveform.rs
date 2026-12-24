@@ -125,6 +125,22 @@ pub const GC16_FROM_WHITE: usize = {
     first
 };
 
+/// The pass after the clear of `Drive::Full`, indexed by the gray each pixel
+/// showed before the clear, though the panel is white by then.
+///
+/// To a gray or black, every pixel is drawn as `GC16` draws it from white. To
+/// white, old ink gets lighten phases: as many as `GC16` lightens it by, net,
+/// on its way to white, and ending on the same phase.
+///
+/// Why: the clear darkens and lightens every pixel alike, so it doesn't undo
+/// the 16 darken phases that drew a black pixel. With white left alone after
+/// it, the page's text and Home's covers stayed on the lock screen's paper as
+/// a gray ghost (on the panel, by eye, 2026-12-24). `CrossPoint`'s SDK also
+/// lightens old ink after its clear on this panel, by the recorded gray, and
+/// reports no visible text left. The darken phases `GC16` starts a gray's way
+/// to white with are left out: they would show the old image again.
+pub static GC16_AFTER_CLEAR: [Phase; GC16.len()] = gc16_after_clear();
+
 /// The trimmed GC16 that CrossPoint uses for page turns, driving every pixel:
 /// shorter, with pixels that stay black or white reinforced.
 pub static GC16_FAST: [Phase; 36] = [
@@ -310,6 +326,32 @@ pub static TAP: &[Phase] = &ALIGNED;
 /// on anyway for anti-aliased text, where the tail to the faintest edge
 /// (level 13) begins. See `ALIGNED` for what a later cut would change.
 const ALIGNED_ERASE_FROM: usize = 12;
+
+/// `GC16` as the pass after a clear (see `GC16_AFTER_CLEAR`).
+const fn gc16_after_clear() -> [Phase; GC16.len()] {
+    let mut table = GC16;
+    let mut from = BLACK;
+    while from < WHITE {
+        // One past the last phase that lightens `from` to white.
+        let mut end = GC16.len();
+        while code_of(&GC16, from, WHITE, end - 1) == 0 {
+            end -= 1;
+        }
+        let lighten = count_of(&GC16, from, WHITE, LIGHTEN) - count_of(&GC16, from, WHITE, DARKEN);
+        let mut p = 0;
+        while p < GC16.len() {
+            let mut to = BLACK;
+            while to < WHITE {
+                set_code(&mut table, from, to, p, code_of(&GC16, WHITE, to, p));
+                to += 1;
+            }
+            set_code(&mut table, from, WHITE, p, if p < end && p >= end - lighten { LIGHTEN } else { 0 });
+            p += 1;
+        }
+        from += 1;
+    }
+    table
+}
 
 /// `GC16_FAST` with every erase phase before `erase_from` made a no-op (see
 /// `ALIGNED`). 0 gives `GC16_FAST` itself.
@@ -497,6 +539,31 @@ mod tests {
     /// FNV-1a over a table's bytes.
     fn fnv(table: &[Phase]) -> u64 {
         table.iter().flatten().flatten().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    }
+
+    #[test]
+    fn after_a_clear_old_ink_is_lightened_as_much_as_gc16_nets() {
+        for from in BLACK..WHITE {
+            let to_white = codes(&GC16_AFTER_CLEAR, from, WHITE);
+            assert_eq!(count(&to_white, DARK), 0, "level {from}: the old image would show again");
+            assert_eq!(net(&GC16_AFTER_CLEAR, from, WHITE), net(&GC16, from, WHITE), "level {from}");
+            assert!(count(&to_white, LIGHT) > 0, "level {from}");
+        }
+        // Drawn from white, cleared, and gone: no darkening is left over.
+        assert_eq!(net(&GC16, WHITE, BLACK) + net(&GC16_AFTER_CLEAR, BLACK, WHITE), -2);
+    }
+
+    #[test]
+    fn after_a_clear_ink_is_drawn_from_white_and_no_phase_is_added() {
+        for from in 0..16 {
+            for to in 0..WHITE {
+                assert_eq!(codes(&GC16_AFTER_CLEAR, from, to), codes(&GC16, WHITE, to), "{from} to {to}");
+            }
+            if from != WHITE {
+                assert!(first_drive(&GC16_AFTER_CLEAR, from, WHITE) >= Some(GC16_FROM_WHITE), "level {from}");
+            }
+        }
+        assert_eq!(codes(&GC16_AFTER_CLEAR, WHITE, WHITE), codes(&GC16, WHITE, WHITE));
     }
 
     /// Pins `ALIGNED`'s bytes: `GC16_FAST` with the erase cut before phase

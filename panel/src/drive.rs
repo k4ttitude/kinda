@@ -12,8 +12,9 @@ use crate::{
 };
 
 /// The clear before `Drive::Full`: this many whole-panel scans that darken,
-/// then as many that lighten, so it nets no charge. One flash, which brings
-/// every pixel to white whatever it showed. 18 is what full GC16 gives a
+/// then as many that lighten, so it nets no charge. One flash. Pixels that
+/// showed ink come out of it a little darker than paper, which
+/// `waveform::GC16_AFTER_CLEAR` makes up for. 18 is what full GC16 gives a
 /// pixel that stays white. `EPDiy`'s clear, 3 times 10 each way, left no
 /// ghost either, but its three flashes were annoying at every wake and sleep.
 pub const CLEAR_SCANS: usize = 18;
@@ -33,8 +34,9 @@ pub const CLEAR_REST_SCANS: usize = 3;
 /// erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
-    /// Clear to white (`CLEAR_SCANS`), then GC16 from white: the first
-    /// update after boot, and the lock screen.
+    /// Clear to white (`CLEAR_SCANS`), then `waveform::GC16_AFTER_CLEAR`:
+    /// GC16 from white, with old ink lightened once more. The first update
+    /// after boot (which doesn't know the old ink), and the lock screen.
     Full,
     /// GC16 on every pixel: the cleanest update, with a full flash:
     /// leaving a book, and every few screens and turns.
@@ -76,8 +78,9 @@ impl Drive {
     #[must_use]
     pub fn waveform(self) -> (&'static [Phase], Skip) {
         match self {
-            // The panel is white after the clear: no need to flash white again.
-            Drive::Full => (&waveform::GC16, Skip::White),
+            // White after the clear: paper that stays paper needs no second
+            // flash, but old ink still needs lightening.
+            Drive::Full => (&waveform::GC16_AFTER_CLEAR, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Tap => (waveform::TAP, Skip::Nothing),
             Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
@@ -143,7 +146,8 @@ impl Update {
     /// page of text and then stays up for hours. The GC16 alone left gray
     /// text around the built-in logo (on the panel, by eye). It drives a
     /// pixel by its old gray: to white, old text only lightens, while the
-    /// paper around it darkens first. The clear drives every pixel alike.
+    /// paper around it darkens first. The clear drives every pixel alike, and
+    /// the pass after it lightens the old ink that turns to paper.
     #[must_use]
     pub const fn lock_screen() -> Self {
         Self::whole(Drive::Full)
