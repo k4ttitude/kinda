@@ -1271,7 +1271,7 @@ fn update_card(ui: &mut Ui<Card<'_>>) -> bool {
 /// `update_card` at once, before the last saves: a card that's back since
 /// the last check has to be mounted for them. It doesn't wait the way the
 /// UI loop does after a card that went right after it came. An empty slot
-/// costs 1.5 ms, a card that starts slowly up to 1.5 s, once.
+/// costs 1.5 ms, a card that starts slowly up to 1.5 s, once a call.
 fn settle_card(ui: &mut Ui<Card<'_>>) {
     let started = Instant::now();
     let mut asked = false;
