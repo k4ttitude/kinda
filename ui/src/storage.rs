@@ -141,32 +141,47 @@ pub struct MemStorage {
     pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
     /// Every write fails and changes nothing, as on a full card.
     pub fail_writes: bool,
+    /// Every call says there's no card.
+    pub out: bool,
 }
 
 #[cfg(test)]
 impl MemStorage {
     pub fn with(files: &[(&str, &[u8])]) -> Self {
-        Self { files: files.iter().map(|(p, d)| (String::from(*p), d.to_vec())).collect(), fail_writes: false }
+        Self { files: files.iter().map(|(p, d)| (String::from(*p), d.to_vec())).collect(), ..Self::default() }
+    }
+
+    /// The slot without a card.
+    pub fn no_card() -> Self {
+        Self { out: true, ..Self::default() }
+    }
+
+    fn card(&self) -> Result<(), StorageError> {
+        if self.out { Err(StorageError::NoCard) } else { Ok(()) }
     }
 }
 
 #[cfg(test)]
 impl Storage for MemStorage {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        self.card()?;
         Ok(self.files.keys().filter(|p| is_book(p) && !p.contains("/.")).cloned().collect())
     }
 
     fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        self.card()?;
         let dir = alloc::format!("{dir}/");
         Ok(self.files.keys().filter(|p| p.strip_prefix(&dir).is_some_and(|rest| !rest.contains('/')) && keep(p)).take(max).cloned().collect())
     }
 
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        self.card()?;
         self.files.remove(path);
         Ok(())
     }
 
     fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        self.card()?;
         let dir = alloc::format!("{}/", crate::fonts::FONT_DIR);
         Ok(self
             .files
@@ -177,10 +192,12 @@ impl Storage for MemStorage {
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        self.card()?;
         self.files.get(path).map(|d| d.len() as u64).ok_or(StorageError::NotFound)
     }
 
     fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        self.card()?;
         let data = self.files.get(path).ok_or(StorageError::NotFound)?;
         let start = (offset as usize).min(data.len());
         let n = buf.len().min(data.len() - start);
@@ -189,6 +206,7 @@ impl Storage for MemStorage {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        self.card()?;
         if self.fail_writes {
             return Err(StorageError::Io);
         }

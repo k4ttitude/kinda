@@ -139,6 +139,20 @@ impl Book {
         Ok(Self { path: String::from(path), title, author, format, weights })
     }
 
+    /// Whether the file is still the one this book was opened from, as far
+    /// as its directory (EPUB) or its size and end (TXT) say: the card was
+    /// out, and a PC may have replaced it.
+    ///
+    /// # Errors
+    ///
+    /// The card's error, `NotFound` if the file is gone.
+    pub fn is_unchanged(&self, storage: &mut impl Storage) -> Result<bool, StorageError> {
+        match &self.format {
+            Format::Txt(t) => t.is_unchanged(storage, &self.path),
+            Format::Epub(e) => e.is_unchanged(storage),
+        }
+    }
+
     pub fn chapter_count(&self) -> usize {
         match &self.format {
             Format::Txt(t) => t.chapter_count(),

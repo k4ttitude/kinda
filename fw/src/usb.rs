@@ -228,7 +228,7 @@ struct SharedCard<'a, 'd>(&'a mut sd::Card<'d>);
 
 fn card_error(e: SdError) -> CardError {
     match e {
-        SdError::NoCard | SdError::InitTimeout | SdError::Swapped => CardError::Gone,
+        SdError::NoCard | SdError::InitTimeout | SdError::Swapped | SdError::Lost => CardError::Gone,
         SdError::Bus(_) | SdError::Busy => CardError::Failed,
     }
 }

@@ -142,7 +142,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `16-keyboard-*` | Keyboard: letters (library search), shift on, numbers and symbols. Keys are 63 px wide |
 | `17-transfer`, `17-transfer-no-wifi` | File transfer with address, QR code and received files; Wi-Fi off |
 | `18-frontlight` | Frontlight pull-down over the reader |
-| `19-*` | Confirm dialog, toast, low battery, charging, SD card unreadable, error with retry |
+| `19-*` | Confirm dialog, toast, low battery, charging, SD card taken out while reading, SD card unreadable, error with retry |
 | `20-usb-*` | USB drive, the SD card as a disk on a computer: waiting, connected, ejected, closing after a stop or an unplug, no card, card error |
 
 ## Notes for the firmware

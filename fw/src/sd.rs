@@ -50,6 +50,8 @@ pub enum SdError {
     Busy,
     /// Another card is in the slot than the one `Card::init` found.
     Swapped,
+    /// A mounted card stopped answering (`Card::guard`).
+    Lost,
 }
 
 impl SdError {
@@ -78,6 +80,11 @@ pub struct Card<'d> {
     /// `recover` found another card. Nothing of the first one's files may
     /// be written to it.
     swapped: bool,
+    /// Kinda has a filesystem mounted from this card, see `guard`.
+    guarded: bool,
+    /// The card stopped answering while guarded. Every transfer fails from
+    /// then on, until `init`.
+    lost: bool,
     bounce: &'static mut Bounce,
 }
 
@@ -176,7 +183,7 @@ fn stop_status() -> u32 {
 impl<'d> Card<'d> {
     /// The slot with no card found in it yet: `init` looks for one.
     pub fn new(slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce) -> Self {
-        Self { slot, id: Identity::default(), swapped: false, bounce }
+        Self { slot, id: Identity::default(), swapped: false, guarded: false, lost: false, bounce }
     }
 
     /// Identifies the card in the slot, whichever it is now, and switches it
@@ -196,8 +203,33 @@ impl<'d> Card<'d> {
                 }
             }
         };
-        self.swapped = false;
+        (self.swapped, self.guarded, self.lost) = (false, false, false);
         Ok(())
+    }
+
+    /// From here to the next `init`, a card that lost its state (it had no
+    /// power for a moment) is refused, also when it's the same one: it may
+    /// have been changed elsewhere, and what Kinda remembers of its folders
+    /// would then be wrong. Without this such a card is identified again and
+    /// goes on, which is right for the USB drive: Kinda remembers nothing
+    /// of its files, and the card was gone for less than 2 s.
+    pub fn guard(&mut self) {
+        self.guarded = true;
+    }
+
+    /// Refuses every transfer until the next `init`.
+    pub fn refuse(&mut self) {
+        (self.guarded, self.lost) = (true, true);
+    }
+
+    /// Whether the card stopped answering since `guard`.
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// The card's id register, which no other card has.
+    pub fn cid(&self) -> [u32; 4] {
+        self.id.cid
     }
 
     /// The card's size in blocks, if it gave one.
@@ -215,9 +247,10 @@ impl<'d> Card<'d> {
     }
 
     /// Whether the card answers: one status request (CMD13), a few µs. Only
-    /// between transfers.
+    /// between transfers. A card that was out doesn't answer: it forgot the
+    /// address this asks.
     pub fn answers(&mut self) -> bool {
-        self.status().is_ok()
+        !self.lost && self.status().is_ok()
     }
 
     /// Whether another card than the one `init` found is in the slot now.
@@ -259,6 +292,9 @@ impl<'d> Card<'d> {
         if self.swapped {
             return Err(SdError::Swapped);
         }
+        if self.lost {
+            return Err(SdError::Lost);
+        }
         match self.wait_status()? & R1_ERRORS {
             0 => Ok(()),
             errors => {
@@ -298,6 +334,11 @@ impl<'d> Card<'d> {
         if !self.swapped && self.wait_ready().is_ok() {
             return;
         }
+        if self.guarded {
+            log::warn!("sd: the mounted card stopped answering");
+            self.lost = true;
+            return;
+        }
         match identify(&mut self.slot) {
             Ok(id) if id.cid == self.id.cid => {
                 self.id = id;
@@ -320,6 +361,9 @@ impl<'d> Card<'d> {
         loop {
             if self.swapped {
                 return Err(SdError::Swapped);
+            }
+            if self.lost {
+                return Err(SdError::Lost);
             }
             let arg = self.address(lba);
             let len = blocks * BLOCK;

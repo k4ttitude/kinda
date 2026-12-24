@@ -10,8 +10,10 @@
 //! of about 70 characters, a blank line or an indent between paragraphs) and
 //! one line per paragraph. `parse` tells them apart by line lengths.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::ops::Range;
+
+use crate::storage::{Storage, StorageError};
 
 use super::{
     TocEntry,
@@ -41,11 +43,19 @@ pub struct Txt {
     /// Where each heading paragraph starts in `text`, sorted.
     headings: Vec<u32>,
     toc: Vec<TocEntry>,
+    /// The file's size and its last bytes, to know it again.
+    size: u64,
+    tail: Vec<u8>,
 }
+
+/// Bytes kept of a file's end.
+const TAIL: usize = 1024;
 
 impl Txt {
     /// Parses a TXT file, taking its bytes to avoid holding a second copy.
     pub fn parse(bytes: Vec<u8>) -> Self {
+        let size = bytes.len() as u64;
+        let tail = bytes.get(bytes.len().saturating_sub(TAIL)..).unwrap_or_default().to_vec();
         let text = decode(bytes);
         let wrapped = is_wrapped(&text);
         let mut chapters: Vec<Range<u32>> = Vec::new();
@@ -76,7 +86,18 @@ impl Txt {
         if start < text.len() || chapters.is_empty() {
             chapters.push(start as u32..text.len() as u32);
         }
-        Self { text, wrapped, chapters, headings, toc }
+        Self { text, wrapped, chapters, headings, toc, size, tail }
+    }
+
+    /// Whether the file at `path` has the size and the end this was parsed
+    /// from.
+    pub fn is_unchanged(&self, storage: &mut impl Storage, path: &str) -> Result<bool, StorageError> {
+        if storage.size(path)? != self.size {
+            return Ok(false);
+        }
+        let mut tail = vec![0; self.tail.len()];
+        let n = storage.read_at(path, self.size.saturating_sub(tail.len() as u64), &mut tail)?;
+        Ok(n == tail.len() && tail == self.tail)
     }
 
     pub fn chapter_count(&self) -> usize {

@@ -52,7 +52,7 @@ fn unshared(card: Rc<RefCell<Card<'_>>>) -> Option<Card<'_>> {
 fn error(e: fatfs::Error<DiskError>) -> StorageError {
     match e {
         fatfs::Error::NotFound => StorageError::NotFound,
-        fatfs::Error::Io(DiskError::Card(SdError::NoCard)) => StorageError::NoCard,
+        fatfs::Error::Io(DiskError::Card(SdError::NoCard | SdError::Lost)) => StorageError::NoCard,
         e => {
             log::warn!("sd: {e:?}");
             StorageError::Io
@@ -68,7 +68,9 @@ fn rel(path: &str) -> &str {
 impl<'d> SdStorage<'d> {
     /// Mounts the FAT volume of `sectors` sectors at `start`. If that fails,
     /// it says why and gives the card back.
-    pub fn mount(card: Card<'d>, start: u32, sectors: u32) -> Result<Self, (fatfs::Error<DiskError>, Option<Card<'d>>)> {
+    pub fn mount(mut card: Card<'d>, start: u32, sectors: u32) -> Result<Self, (fatfs::Error<DiskError>, Option<Card<'d>>)> {
+        // Before the first sector is remembered.
+        card.guard();
         let card = Rc::new(RefCell::new(card));
         match FileSystem::new(Disk::new(card.clone(), start, sectors), FsOptions::new()) {
             Ok(fs) => {
@@ -102,7 +104,35 @@ impl<'d> SdStorage<'d> {
         }
     }
 
+    /// Whether the card answers. Only between transfers.
+    pub fn answers(&mut self) -> bool {
+        self.card.borrow_mut().answers()
+    }
+
+    /// Whether the card stopped answering: nothing reads or writes it now.
+    pub fn lost(&self) -> bool {
+        self.card.borrow().lost()
+    }
+
+    /// The card's id register.
+    pub fn cid(&self) -> [u32; 4] {
+        self.card.borrow().cid()
+    }
+
+    /// Lets go of a card that was out, and of all that's remembered of it.
+    /// Nothing is written: the card is refused first.
+    pub fn abandon(mut self) -> Option<Card<'d>> {
+        self.card.borrow_mut().refuse();
+        // Its last writes fail at the first sector, and say so in the log.
+        self.fs = None;
+        unshared(self.card)
+    }
+
     fn fs(&self) -> Result<&Fs<'d>, StorageError> {
+        // The cache would still answer.
+        if self.lost() {
+            return Err(StorageError::NoCard);
+        }
         self.fs.as_ref().ok_or(StorageError::NoCard)
     }
 

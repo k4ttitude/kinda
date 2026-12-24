@@ -22,7 +22,7 @@ pub const HELP: &str = "\
 keys: +/= VOL+, - VOL-, P POWER, Enter BOOT, H HOME, Left PREV, Right NEXT
 mouse: click to tap, hold to long-press, drag to swipe; D: panel preview (grays dithered); Z: real size or pixel for pixel;
 B: battery 82, 20, 5, 2%; C: USB in or out;
-U: with USB drive open, a PC connects, then ejects; Esc quits";
+U: with USB drive open, a PC connects, then ejects; K: card out or in; Esc quits";
 
 #[cfg(test)]
 mod tests {

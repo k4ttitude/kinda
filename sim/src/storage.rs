@@ -13,14 +13,19 @@ use kinda_ui::{
 
 pub struct DirStorage {
     root: PathBuf,
+    /// The card is out: every call says so.
+    pub out: bool,
 }
 
 impl DirStorage {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, out: false }
     }
 
     fn host_path(&self, path: &str) -> Result<PathBuf, StorageError> {
+        if self.out {
+            return Err(StorageError::NoCard);
+        }
         // Card paths are absolute from the card's root; never step outside it.
         let rel = path.trim_start_matches('/');
         if rel.split('/').any(|part| part == "..") {
@@ -42,7 +47,7 @@ fn io_error(e: std::io::Error) -> StorageError {
 impl Storage for DirStorage {
     fn books(&mut self) -> Result<Vec<String>, StorageError> {
         let mut books = Vec::new();
-        walk(&self.root, "", usize::MAX, is_book, kinda_ui::library::MAX_BOOKS, &mut books).map_err(io_error)?;
+        walk(&self.host_path("/")?, "", usize::MAX, is_book, kinda_ui::library::MAX_BOOKS, &mut books).map_err(io_error)?;
         books.sort();
         Ok(books)
     }

@@ -156,6 +156,7 @@ Keys:
 | B | Battery level: 82, 20, 5, 2% |
 | C | USB in or out |
 | U | With USB drive open: a PC connects, then ejects |
+| K | SD card out or in |
 | Esc | Quit, and the device goes to sleep |
 
 ### Test and lint

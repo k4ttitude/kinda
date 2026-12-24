@@ -133,6 +133,7 @@ pub const PICK_A_BOOK_HINT: &str = "Your progress and reading time show up here 
 pub const OPEN_LIBRARY: &str = "Open library";
 pub const NO_CARD_TITLE: &str = "No SD card";
 pub const NO_CARD: &str = "Kinda can't read the SD card. Check that it's inserted and formatted as FAT32.";
+pub const CARD_OUT: &str = "The SD card is out";
 pub const CARD_ERROR: &str = "The SD card gave an error. Take it out, put it back, and try again.";
 pub const BOOK_MISSING: &str = "This book isn't on the SD card anymore.";
 pub const BOOK_TOO_BIG: &str = "This book is too large for Kinda to open.";

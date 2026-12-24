@@ -62,6 +62,16 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
 }
 
 impl Zip {
+    /// Whether the file has the same entries at the same places as when it
+    /// was opened. A file that's no archive any more isn't the same.
+    pub fn is_unchanged(&self, storage: &mut impl Storage) -> Result<bool, StorageError> {
+        match Self::open(storage, &self.path) {
+            Ok(now) => Ok(now.entries == self.entries),
+            Err(ZipError::Storage(e)) => Err(e),
+            Err(ZipError::Corrupt | ZipError::Unsupported | ZipError::NotFound) => Ok(false),
+        }
+    }
+
     /// Reads the central directory of the archive at `path`.
     pub fn open(storage: &mut impl Storage, path: &str) -> Result<Self, ZipError> {
         let size = storage.size(path)?;

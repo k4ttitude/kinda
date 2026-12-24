@@ -966,6 +966,12 @@ def charging():
     return library(toast("bolt", "Charging, 64%"), strip_=strip(battery="64%", bat_icon="battery-charging"))
 
 
+@page("19-sd-out.html", "SD card taken out while reading")
+def sd_out():
+    # The page stays. The message goes with the next input, or when the card is back.
+    return reader(toast("sd", "The SD card is out"))
+
+
 @page("19-sd-missing.html", "SD card missing or unreadable")
 def sd_missing():
     return screen(strip(), empty("sd", "Can't read the SD card",

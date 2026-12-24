@@ -5,6 +5,7 @@
 //! works by touch alone, lists are paged (PREV, NEXT, the volume keys and
 //! swipes turn pages), and taps change only black and white pixels.
 
+mod card;
 mod clock;
 mod library;
 mod loading;
@@ -44,6 +45,7 @@ use crate::{
     view::{Frame, Rows, Touched},
 };
 use loading::Job;
+pub use card::Came;
 pub use usb_drive::Drive;
 // The tests below check library statuses through `super::*`.
 #[cfg(test)]
@@ -322,6 +324,9 @@ pub enum Overlay {
     /// The charging toast, at this percent. It goes after `TOAST_MS` or
     /// with the next input.
     Charging(u8),
+    /// The toast that the card is out, over the page being read. It goes
+    /// with the next input, or when the card is back.
+    CardOut,
     /// The frontlight pull-down (`18-frontlight.html`), from a swipe down
     /// at the top edge or holding HOME. A tap below it, a swipe up or a key
     /// other than volume closes it.
@@ -598,6 +603,8 @@ pub struct Ui<S: Storage> {
     /// The card is with a PC, or was: no file is touched any more (see
     /// `lend_card`).
     card_lent: bool,
+    /// The card was taken out and isn't back (`nav/card.rs`).
+    card_out: bool,
     /// The user left the USB drive while the card was lent.
     drive_left: bool,
     /// Bumped by every `mark`: anything but a page turn, the menu, go to,
@@ -799,6 +806,7 @@ impl<S: Storage> Ui<S> {
             lock: None,
             waiting: None,
             card_lent: false,
+            card_out: false,
             drive_left: false,
         };
         let state = progress::load_state(&mut ui.storage);
@@ -1772,12 +1780,10 @@ impl<S: Storage> Ui<S> {
     /// After a jump in the book: back on the page, or say why not.
     fn after_jump(&mut self, result: Result<(), OpenError>) {
         self.back_to_reader();
-        if result.is_err() {
-            self.notice = String::from(s::CARD_ERROR);
-            self.notice_title = s::CANT_OPEN;
-            self.open(Screen::Notice);
-        }
         self.mark(Refresh::Screen);
+        if let Err(e) = result {
+            self.book_error(e);
+        }
     }
 
     /// Where go to starts in `mode`: the current chapter or percent.
@@ -2039,11 +2045,7 @@ impl<S: Storage> Ui<S> {
                 self.mark_same_style(Refresh::Turn);
             }
             Ok(false) => {}
-            Err(_) => {
-                self.notice = String::from(s::CARD_ERROR);
-                self.notice_title = s::CANT_OPEN;
-                self.open(Screen::Notice);
-            }
+            Err(e) => self.book_error(e),
         }
     }
 

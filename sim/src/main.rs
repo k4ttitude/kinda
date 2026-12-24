@@ -40,7 +40,7 @@ use std::{
 };
 
 use embedded_graphics::prelude::Point;
-use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, nav::{Drive, Screen}, power::Battery, stats::Timestamp};
+use kinda_ui::{Event, Gestures, Inputs, Key, Refresh, SCREEN_SIZE, Ui, nav::{Came, Drive, Screen}, power::Battery, stats::Timestamp};
 use sdl2::{
     event::{Event as SdlEvent, WindowEvent},
     keyboard::Keycode,
@@ -283,6 +283,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     asleep = false;
                     println!("woke: cold boot");
                     continue;
+                }
+                SdlEvent::KeyDown { keycode: Some(Keycode::K), repeat: false, .. } if !matches!(ui.screen(), Screen::UsbDrive(_)) => {
+                    let out = !ui.storage_mut().out;
+                    println!("card {}", if out { "out" } else { "in" });
+                    ui.tick(started.elapsed().as_millis() as u64);
+                    if out {
+                        ui.storage_mut().out = true;
+                        ui.card_gone();
+                    } else {
+                        ui.card_came(DirStorage::new(sd.clone()), Came::Same);
+                    }
                 }
                 SdlEvent::KeyDown { keycode: Some(Keycode::U), repeat: false, .. } => match ui.screen() {
                     Screen::UsbDrive(Drive::Waiting) => ui.set_drive(Drive::Connected),
@@ -601,7 +612,42 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = stats_shots(dir, n)?;
     let n = clock_shots(dir, n)?;
     let n = usb_shots(dir, n)?;
+    let n = card_shots(dir, n)?;
     loading_shots(dir, n)
+}
+
+/// The card is taken out while a book is open, then Home without it, then
+/// the card is back.
+fn card_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let card = std::env::temp_dir().join("kinda-sim-card-sd");
+    if card.exists() {
+        std::fs::remove_dir_all(&card)?;
+    }
+    std::fs::create_dir_all(&card)?;
+    std::fs::write(card.join("fonts.epub"), include_bytes!("../../ui/src/reader/testdata/fonts.epub"))?;
+    let mut ui = restarted(&card, Battery { percent: 82, charging: false });
+    let (mut fb, mut model, mut ms) = (Framebuffer::new(SCREEN_SIZE), Panel::new(), 0);
+    for event in OPEN_FIRST_BOOK {
+        settle(&mut ui, &mut fb, &mut model, &mut ms);
+        ui.handle(event);
+    }
+    settle(&mut ui, &mut fb, &mut model, &mut ms);
+    let names = ["card-out-reader", "card-out-home", "card-back-home"];
+    for (i, name) in names.into_iter().enumerate() {
+        match i {
+            0 => {
+                ui.storage_mut().out = true;
+                ui.card_gone();
+            }
+            1 => ui.handle(Event::Key(Key::Home)),
+            _ => ui.card_came(DirStorage::new(card.clone()), Came::Same),
+        }
+        let (refresh, modeled) = settle(&mut ui, &mut fb, &mut model, &mut ms);
+        let path = dir.join(format!("{:02}-{name}.pgm", n + i));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?} {refresh:?}{}", path.display(), ui.screen(), panel::suffix(modeled.as_ref()));
+    }
+    Ok(n + names.len())
 }
 
 /// Files, then every state of the USB drive. The states with the card lent

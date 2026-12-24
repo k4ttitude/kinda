@@ -43,6 +43,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, overlay: Ov
             line.write_cut(format_args!("{}, {percent}%", s::CHARGING));
             toast(frame, Icon::Bolt, line.as_str());
         }
+        Overlay::CardOut => toast(frame, Icon::Sd, s::CARD_OUT),
     }
 }
 

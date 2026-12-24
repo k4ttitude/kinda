@@ -22,7 +22,7 @@ use super::{
 use crate::{
     fonts::{Font, FontData, FontError},
     gfx::text,
-    storage::Storage,
+    storage::{Storage, StorageError},
 };
 
 /// The largest embedded font file Kinda loads. Text faces are 30 to 700 KB;
@@ -214,6 +214,11 @@ struct ManifestItem {
 }
 
 impl Epub {
+    /// Whether the file's directory still says the same.
+    pub fn is_unchanged(&self, storage: &mut impl Storage) -> Result<bool, StorageError> {
+        self.zip.is_unchanged(storage)
+    }
+
     pub fn open(storage: &mut impl Storage, path: &str) -> Result<Self, OpenError> {
         let zip = Zip::open(storage, path)?;
         let container = utf8(zip.read(storage, "META-INF/container.xml")?);

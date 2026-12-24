@@ -4,6 +4,12 @@
 /// How long between two checks of a card that's in use, in ms. A card taken
 /// out is noticed on the second check, so within 1.6 s.
 pub const WATCH_MS: u32 = 800;
+/// The same for a mounted card while Kinda is idle: a pull shows within
+/// about 2 s. A check takes some µs, and the inputs are read 75 times in
+/// between, so it costs no battery to speak of.
+const IDLE_MS: u32 = 1500;
+/// How soon a mounted card that missed a check is asked again, in ms.
+const AGAIN_MS: u32 = 250;
 /// How long between two looks into a slot without a usable card, in ms.
 const LOOK_MS: u32 = 1500;
 /// The longest that grows to for a card that's in but can't be read: a try
@@ -20,6 +26,12 @@ pub struct Watch {
 impl Watch {
     pub const fn new() -> Self {
         Self { missed: false }
+    }
+
+    /// How long to wait until the next check of a mounted card.
+    #[must_use]
+    pub fn idle_ms(&self) -> u32 {
+        if self.missed { AGAIN_MS } else { IDLE_MS }
     }
 
     /// Checks the card. `answers` asks for its status. One miss may be a bus
@@ -121,6 +133,16 @@ mod tests {
     #[test]
     fn one_missed_answer_ends_nothing() {
         assert_eq!(watch(&[true, false, true, false, true], false), [true; 5]);
+    }
+
+    #[test]
+    fn a_missed_check_is_repeated_soon() {
+        let mut watch = Watch::new();
+        assert_eq!(watch.idle_ms(), IDLE_MS);
+        assert!(watch.still_there(&mut (), |()| false, |()| false));
+        assert_eq!(watch.idle_ms(), AGAIN_MS);
+        assert!(watch.still_there(&mut (), |()| true, |()| false));
+        assert_eq!(watch.idle_ms(), IDLE_MS);
     }
 
     #[test]
