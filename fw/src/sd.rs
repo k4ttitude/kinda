@@ -228,8 +228,10 @@ impl<'d> Card<'d> {
     pub fn probe(&mut self) -> Probe {
         match self.init(|| true) {
             Ok(()) => Probe::Card,
-            Err(SdError::NoCard) => Probe::Empty,
-            Err(SdError::InitTimeout | SdError::Bus(_) | SdError::Busy | SdError::Swapped) => Probe::Broken,
+            // A bus error counts as empty: it comes at once, also from a card
+            // on its way in, and the open lines of an empty slot may give one.
+            Err(SdError::NoCard | SdError::Bus(_) | SdError::Busy | SdError::Swapped) => Probe::Empty,
+            Err(SdError::InitTimeout) => Probe::Broken,
         }
     }
 

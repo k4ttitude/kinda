@@ -44,9 +44,9 @@ impl Watch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {
     Card,
-    /// Nothing answered.
+    /// Nothing answered, or nothing that made sense: found out at once.
     Empty,
-    /// Something answered, wrongly or too late.
+    /// A card answered, but didn't get ready: found out after 1.5 s.
     Broken,
 }
 

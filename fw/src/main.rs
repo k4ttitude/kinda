@@ -401,7 +401,8 @@ fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, settled_at: Instant) -> Ca
     let started = Instant::now();
     if let Err(e) = card.init(|| Instant::now() >= settled_at) {
         log::warn!("sd: no card ({e:?})");
-        if !matches!(e, sd::SdError::NoCard) {
+        // It blocked for the whole time a card may take.
+        if matches!(e, sd::SdError::InitTimeout) {
             slot.cant_read();
         }
         return Card::Missing(Seeker::new(card, slot));
