@@ -46,7 +46,7 @@ pub enum Probe {
     Card,
     /// Nothing answered, or nothing that made sense: found out at once.
     Empty,
-    /// A card answered, but didn't get ready: found out after 1.5 s.
+    /// It failed after a long wait, up to 1.5 s: only a card does that.
     Broken,
 }
 

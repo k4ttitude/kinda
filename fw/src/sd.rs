@@ -32,6 +32,9 @@ const INIT_HZ: u32 = 400_000;
 const DATA_HZ: u32 = 25_000_000;
 /// Between tries to identify a card that may still be powering up.
 const RETRY_MS: u32 = 10;
+/// A failed look for a card that takes longer than this came from a card, not
+/// from an empty slot, which takes 1.5 ms (measured with a simulated one).
+const SLOW_PROBE: Duration = Duration::from_millis(20);
 /// How long a card may stay busy in ACMD41 (the spec allows 1 s).
 const INIT_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -42,11 +45,18 @@ pub enum SdError {
     /// The card stayed busy past `INIT_TIMEOUT`.
     InitTimeout,
     /// A command or transfer failed.
-    Bus(#[expect(dead_code, reason = "shown in logs through Debug")] Error),
+    Bus(Error),
     /// The engine was held elsewhere (shouldn't happen: one slot, blocking).
     Busy,
     /// Another card is in the slot than the one `Card::init` found.
     Swapped,
+}
+
+impl SdError {
+    /// Whether it took a long wait to find out.
+    pub fn is_slow(&self) -> bool {
+        matches!(self, SdError::InitTimeout | SdError::Bus(Error::Timeout))
+    }
 }
 
 impl From<BlockingError> for SdError {
@@ -226,12 +236,14 @@ impl<'d> Card<'d> {
     /// Tries once to identify a card in the slot. Blocks for about a
     /// millisecond if it's empty, up to 1.5 s while a card starts.
     pub fn probe(&mut self) -> Probe {
+        let started = Instant::now();
         match self.init(|| true) {
             Ok(()) => Probe::Card,
-            // A bus error counts as empty: it comes at once, also from a card
-            // on its way in, and the open lines of an empty slot may give one.
-            Err(SdError::NoCard | SdError::Bus(_) | SdError::Busy | SdError::Swapped) => Probe::Empty,
-            Err(SdError::InitTimeout) => Probe::Broken,
+            // Whatever the error: what counts is how long it blocked. A quick
+            // one may come from the open lines of an empty slot, or from a
+            // card on its way in.
+            Err(_) if started.elapsed() > SLOW_PROBE => Probe::Broken,
+            Err(_) => Probe::Empty,
         }
     }
 
