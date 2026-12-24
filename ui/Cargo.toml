@@ -6,6 +6,11 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# For the firmware's `remote` feature only: opens a book at a place, says
+# what is on screen.
+remote = []
+
 [dependencies]
 embedded-graphics.workspace = true
 # The glyph cache's key-to-slot map. It asks for no features: the cache brings

@@ -8,7 +8,12 @@ license.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
-kinda-ui = { path = "../ui" }
+kinda-ui = { path = "../ui", features = ["remote"] }
+
+# Not used: it turns the feature on for `cargo test --workspace`, so its
+# tests run.
+[dev-dependencies]
+kinda-usb = { path = "../usb", features = ["write-protect"] }
 
 [lints]
 workspace = true

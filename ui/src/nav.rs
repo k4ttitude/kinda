@@ -10,6 +10,8 @@ mod clock;
 mod library;
 mod loading;
 mod prerender;
+#[cfg(feature = "remote")]
+mod remote;
 mod set_clock;
 mod stats;
 mod status_bar;

@@ -6,6 +6,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# For the firmware's `remote` feature only: a disk the PC can't write.
+write-protect = []
+
 [dependencies]
 embassy-futures = "0.1"
 

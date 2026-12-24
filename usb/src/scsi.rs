@@ -60,6 +60,9 @@ impl Sense {
     pub const OUT_OF_RANGE: Self = Self::new(5, 0x21, 0);
     /// Illegal request: invalid field in the command.
     pub const BAD_FIELD: Self = Self::new(5, 0x24, 0);
+    /// Data protect: write protected.
+    #[cfg(feature = "write-protect")]
+    pub const WRITE_PROTECTED: Self = Self::new(7, 0x27, 0);
     /// Illegal request: logical unit not supported.
     pub const NO_SUCH_UNIT: Self = Self::new(5, 0x25, 0);
 }
@@ -135,6 +138,8 @@ pub struct Disk {
     sense: Sense,
     /// The card is still there for the PC: not ejected, not lost.
     present: bool,
+    #[cfg(feature = "write-protect")]
+    write_protected: bool,
 }
 
 /// The big-endian `u16` at `at` in the command.
@@ -163,7 +168,29 @@ fn length_of(operation: u8) -> u8 {
 
 impl Disk {
     pub fn new(blocks: u32, serial: [u8; SERIAL_LEN]) -> Self {
-        Self { blocks, serial, sense: Sense::NONE, present: true }
+        Self {
+            blocks,
+            serial,
+            sense: Sense::NONE,
+            present: true,
+            #[cfg(feature = "write-protect")]
+            write_protected: false,
+        }
+    }
+
+    /// Refuses every write from now on, and tells the PC so.
+    #[cfg(feature = "write-protect")]
+    pub fn write_protect(&mut self) {
+        self.write_protected = true;
+    }
+
+    /// The device-specific byte of a mode header: bit 7 is write protection.
+    fn mode_flags(&self) -> u8 {
+        #[cfg(feature = "write-protect")]
+        if self.write_protected {
+            return 0x80;
+        }
+        0
     }
 
     /// Records why the command that is running failed.
@@ -211,9 +238,9 @@ impl Disk {
                 (_, true) if self.present => Plan::Done,
                 (_, true) => self.refuse(Sense::NO_MEDIUM),
             },
-            // A 4-byte header without pages: writable, and no write cache.
-            MODE_SENSE_6 => Plan::Reply(Reply::new(&[3, 0, 0, 0], usize::from(c[4]))),
-            MODE_SENSE_10 => Plan::Reply(Reply::new(&[0, 6, 0, 0, 0, 0, 0, 0], usize::from(u16_at(c, 7)))),
+            // A header without pages: no write cache.
+            MODE_SENSE_6 => Plan::Reply(Reply::new(&[3, 0, self.mode_flags(), 0], usize::from(c[4]))),
+            MODE_SENSE_10 => Plan::Reply(Reply::new(&[0, 6, 0, self.mode_flags(), 0, 0, 0, 0], usize::from(u16_at(c, 7)))),
             TEST_UNIT_READY | READ_FORMAT_CAPACITIES | READ_CAPACITY_10 | READ_10 | WRITE_10 | VERIFY_10 | SYNCHRONIZE_CACHE_10 if !self.present => {
                 self.refuse(Sense::NO_MEDIUM)
             }
@@ -228,6 +255,8 @@ impl Disk {
                 Plan::Reply(Reply::new(&[b0, b1, b2, b3, 0, 0, 2, 0], REPLY_MAX))
             }
             READ_10 => self.blocks_of(c, Plan::Read),
+            #[cfg(feature = "write-protect")]
+            WRITE_10 if self.write_protected => self.refuse(Sense::WRITE_PROTECTED),
             WRITE_10 => self.blocks_of(c, Plan::Write),
             // Comparing with data from the PC (BYTCHK) isn't supported.
             VERIFY_10 if c[1] & 0x06 != 0 => self.refuse(Sense::BAD_FIELD),
@@ -379,6 +408,17 @@ mod tests {
         assert_eq!(plan(&mut d, &rw(READ_10, 1000, 1)), Plan::Fail);
         assert_eq!(plan(&mut d, &[TEST_UNIT_READY; 6]), Plan::Done);
         assert_eq!(sense(&mut d), (0, 0, 0));
+    }
+
+    #[cfg(feature = "write-protect")]
+    #[test]
+    fn a_protected_disk_says_so_and_refuses_writes() {
+        let mut d = disk();
+        d.write_protect();
+        assert_eq!(reply(plan(&mut d, &[MODE_SENSE_6, 0, 0x3F, 0, 192, 0])), [3, 0, 0x80, 0]);
+        assert_eq!(reply(plan(&mut d, &rw(MODE_SENSE_10, 0x3F00_0000, 8))), [0, 6, 0, 0x80, 0, 0, 0, 0]);
+        refused(&mut d, &rw(WRITE_10, 0, 1), Sense::WRITE_PROTECTED);
+        assert_eq!(plan(&mut d, &rw(READ_10, 0, 1)), Plan::Read(Blocks { first: 0, count: 1 }));
     }
 
     #[test]

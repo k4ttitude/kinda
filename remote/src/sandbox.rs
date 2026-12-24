@@ -5,6 +5,8 @@
 
 use alloc::{format, string::String, vec::Vec};
 
+use core::ops::{Deref, DerefMut};
+
 use kinda_ui::storage::{Storage, StorageError};
 
 /// Kinda's folder.
@@ -35,6 +37,21 @@ impl<S: Storage> Sandbox<S> {
             Some(test) if self.inner.size(&test).is_ok() => test,
             _ => String::from(path),
         }
+    }
+}
+
+/// What the storage under it can do beyond files.
+impl<S> Deref for Sandbox<S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.inner
+    }
+}
+
+impl<S> DerefMut for Sandbox<S> {
+    fn deref_mut(&mut self) -> &mut S {
+        &mut self.inner
     }
 }
 
