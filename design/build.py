@@ -372,7 +372,7 @@ def home():
 def files():
     return screen(strip(), header("Files"),
                   rows(row("File browser", "folder", sub="Every file and folder on the SD card", kind="tall"),
-                       row("USB drive", "transfer", sub="The SD card as a disk on your computer", kind="tall")))
+                       row("USB drive", "transfer", sub="Open the SD card on a computer", kind="tall")))
 
 
 @page("03-home-no-book.html", "Home, nothing read yet")

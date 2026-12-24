@@ -18,7 +18,7 @@ pub const FILES: &str = "Files";
 pub const FILE_BROWSER: &str = "File browser";
 pub const FILE_BROWSER_SUB: &str = "Every file and folder on the SD card";
 pub const USB_DRIVE: &str = "USB drive";
-pub const USB_DRIVE_SUB: &str = "The SD card as a disk on your computer";
+pub const USB_DRIVE_SUB: &str = "Open the SD card on a computer";
 pub const FILE_TRANSFER: &str = "File transfer";
 
 // Settings
