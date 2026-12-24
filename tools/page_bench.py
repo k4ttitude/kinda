@@ -84,7 +84,7 @@ def run(args):
     device = Device(args.port)
     sandbox = False
     try:
-        device.send("status")
+        device.hello()
         sandbox = True
         device.restart_into(True)
         device.send(f"open {args.chapter} {args.offset} {args.book}", timeout=60)

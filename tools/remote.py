@@ -126,6 +126,20 @@ class Device:
             raise Error(f"{command!r}: {match[2]}")
         return match[2]
 
+    def hello(self):
+        """Makes sure Kinda answers. While nobody reads the port, its log
+        backs up, and the first line after that can get lost."""
+        for attempt in range(3):
+            try:
+                self.send("status", timeout=3)
+                break
+            except Error:
+                if attempt == 2:
+                    raise
+        # An answer to an earlier try may still come.
+        for _ in self.lines(0.2):
+            pass
+
     def restart_into(self, sandbox):
         """Restarts with the test copies of Kinda's files, or without."""
         self.send(f"sandbox {'on' if sandbox else 'off'}")
@@ -147,6 +161,8 @@ def main():
         parser.error("nothing to do: give a command, or --log")
     device = Device(args.port)
     try:
+        if commands:
+            device.hello()
         for command in commands:
             seen = []
             answer = device.send(command, seen=seen)

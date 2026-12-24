@@ -19,11 +19,13 @@ import remote
 class Fake:
     """Kinda, as far as its serial port shows it."""
 
-    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32"):
+    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32", lost=0):
         self.master, slave = pty.openpty()
         tty.setraw(slave)
         self.port, self.keep = os.ttyname(slave), slave
         self.draws, self.look = draws, look
+        # The first answers get lost while the log is backed up.
+        self.lost = lost
         self.page, self.pages, self.files, self.reading = 0, 6, "the user's", False
         self.commands = []
         threading.Thread(target=self.run, daemon=True).start()
@@ -44,6 +46,8 @@ class Fake:
     def act(self, line):
         place = f"screen=Reader chapter=3 offset={self.page * 100} page={self.page + 1}/{self.pages} book=/a b.epub look={self.look}"
         match line.split(" ", 1):
+            case ["status"] if self.lost:
+                self.lost -= 1
             case ["status"]:
                 self.say(f"remote: ok {place if self.reading else 'screen=Home look=' + self.look}")
             case ["sandbox", mode]:
@@ -118,6 +122,11 @@ class Test(unittest.TestCase):
         a, b = self.measure(Fake(), "a", 1), self.measure(Fake(look="font:Inter size: 40"), "b", 1)
         with self.assertRaisesRegex(remote.Error, "a setting differs"):
             bench("compare", a, b)
+
+    def test_a_lost_first_answer_is_asked_for_again(self):
+        fake = Fake(lost=1)
+        self.measure(fake, "a", 1)
+        self.assertEqual(fake.commands[:3], ["status", "status", "sandbox on"])
 
     def test_errors_reach_the_user(self):
         device = remote.Device(Fake().port)
