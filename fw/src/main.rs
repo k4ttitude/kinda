@@ -62,7 +62,7 @@ use kinda_ui::{
     nav::{Came, Drive as UsbDrive},
     storage::{NoCard, Storage, StorageError},
 };
-use kinda_usb::{session::End, watch::{Slot, Watch}};
+use kinda_usb::{session::End, watch::{Found, Slot, Watch, settle}};
 use static_cell::ConstStaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -1274,24 +1274,19 @@ fn update_card(ui: &mut Ui<Card<'_>>) -> bool {
 /// costs 1.5 ms, a card that starts slowly up to 1.5 s, once a call.
 fn settle_card(ui: &mut Ui<Card<'_>>) {
     let started = Instant::now();
-    let mut asked = false;
-    // The longest useful way: a miss, gone, found, and mounted once more.
-    for _ in 0..4 {
+    let check = || {
         ui.storage_mut().check_now();
         let changed = update_card(ui);
-        let done = match ui.storage_mut() {
-            // Refused: it went before it was read.
-            Card::Mounted(m) if m.storage.lost() => false,
-            // Just mounted, or it answered. The first answer may be a miss.
-            Card::Mounted(_) => changed || core::mem::replace(&mut asked, true),
-            // Out just now: look whether it's back. Else the slot is empty.
-            Card::Missing(_) => !changed,
-            Card::Lent => true,
-        };
-        if done || started.elapsed() > SETTLE {
-            break;
+        match ui.storage_mut() {
+            Card::Mounted(m) if m.storage.lost() => Found::Refused,
+            Card::Mounted(_) if changed => Found::Mounted,
+            Card::Mounted(_) => Found::AsBefore,
+            Card::Missing(_) if changed => Found::Out,
+            Card::Missing(_) => Found::Empty,
+            Card::Lent => Found::Lent,
         }
-    }
+    };
+    settle(check, || started.elapsed() > SETTLE);
 }
 
 /// `update_card` when it's due and no event is queued.

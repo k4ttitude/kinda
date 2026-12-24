@@ -117,6 +117,42 @@ impl Slot {
     }
 }
 
+/// What one check before the last saves found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A mounted card, as before. It may still have missed one answer.
+    AsBefore,
+    /// A card that was mounted just now, and read.
+    Mounted,
+    /// A card that went before it was read: it has to be mounted again.
+    Refused,
+    /// The mounted card is out, since this check. It may be back already.
+    Out,
+    /// No card, as before.
+    Empty,
+    /// The USB drive has the card.
+    Lent,
+}
+
+/// Checks until the card can take the last saves or there's none, without
+/// the waits between checks: Kinda is about to go off, or to lend the card,
+/// and what isn't saved then is lost. Stops when `slow` says that the checks
+/// took too long.
+pub fn settle(mut check: impl FnMut() -> Found, slow: impl Fn() -> bool) {
+    let mut answered = false;
+    // The longest useful way: an answer missed, out, refused, out, mounted.
+    for _ in 0..5 {
+        let done = match check() {
+            Found::Mounted | Found::Empty | Found::Lent => true,
+            Found::AsBefore => core::mem::replace(&mut answered, true),
+            Found::Refused | Found::Out => false,
+        };
+        if done || slow() {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
@@ -178,6 +214,49 @@ mod tests {
         assert_eq!((asked.get(), searched.get()), (2, 0));
         check(false);
         assert_eq!((asked.get(), searched.get()), (3, 1));
+    }
+
+    /// Settles with a card that shows `found`, one per check, the last one
+    /// for ever. Returns the checks made.
+    fn settled(found: &[Found]) -> alloc::vec::Vec<Found> {
+        let mut checks = alloc::vec::Vec::new();
+        settle(
+            || {
+                let now = found[checks.len().min(found.len() - 1)];
+                checks.push(now);
+                now
+            },
+            || false,
+        );
+        checks
+    }
+
+    #[test]
+    fn a_card_that_went_right_after_it_came_is_mounted_for_the_last_saves() {
+        use Found::{AsBefore, Mounted, Out, Refused};
+        for way in [&[Refused, Out, Mounted][..], &[Out, Mounted], &[AsBefore, Out, Mounted], &[AsBefore, Out, Refused, Out, Mounted]] {
+            assert_eq!(settled(way), way, "it stops at the mounted card, not before");
+        }
+    }
+
+    #[test]
+    fn settling_ends() {
+        use Found::{AsBefore, Empty, Lent, Mounted, Out, Refused};
+        assert_eq!(settled(&[AsBefore]), [AsBefore; 2], "the first answer may have been a miss");
+        assert_eq!(settled(&[Mounted]), [Mounted]);
+        assert_eq!(settled(&[Empty]), [Empty]);
+        assert_eq!(settled(&[Out, Empty]), [Out, Empty]);
+        assert_eq!(settled(&[Lent]), [Lent]);
+        assert_eq!(settled(&[Refused]).len(), 5, "a card that never stays");
+        let mut checks = 0;
+        settle(
+            || {
+                checks += 1;
+                Refused
+            },
+            || true,
+        );
+        assert_eq!(checks, 1, "a slow check is the last");
     }
 
     /// Looks into a slot whose card answers with `probe`.
