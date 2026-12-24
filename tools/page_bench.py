@@ -171,7 +171,7 @@ def compare(args):
         print(f"{i:4} {'>' if x['forward'] else '<'} {str(tuple(x['page'])):<22} {pair(*draw)}  {pair(x['ahead_ms'], y['ahead_ms'])}  {pair(x['update_ms'], y['update_ms'])}")
     summary([a, b])
     # The same pages and settings, but not the same work.
-    if kinds := [i for i, (x, y) in enumerate(zip(a["turns"], b["turns"]), 1) if (x["shown"], x["update"]) != (y["shown"], y["update"])]:
+    if kinds := [i for i, (x, y) in enumerate(zip(a["turns"], b["turns"]), 1) if (x.get("shown"), x["update"]) != (y.get("shown"), y["update"])]:
         print(f"Another kind of draw or panel update in turns {', '.join(map(str, kinds))}: don't compare their times.")
     if ahead_count(a) != ahead_count(b):
         print(f"Turns drawn ahead went from {ahead_count(a)} to {ahead_count(b)}: a turn that isn't waits for its draw.")
