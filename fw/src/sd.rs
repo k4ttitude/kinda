@@ -210,8 +210,14 @@ impl<'d> Card<'d> {
         self.status().is_ok()
     }
 
+    /// Whether another card than the one `init` found is in the slot now.
+    pub fn swapped(&self) -> bool {
+        self.swapped
+    }
+
     /// Whether the same card can be identified again after it stopped
-    /// answering.
+    /// answering. Blocks for about a millisecond if the slot is empty, up to
+    /// 2 s if a card is in that stays busy.
     pub fn find_again(&mut self) -> bool {
         self.recover();
         !self.swapped && self.answers()

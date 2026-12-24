@@ -317,7 +317,7 @@ impl<'d> Card<'d> {
     /// shared, only the card, if that's still known.
     fn lend(&mut self) -> Result<(sd::Card<'d>, u32), Option<sd::Card<'d>>> {
         let mut card = match core::mem::replace(self, Card::Lent) {
-            Card::Mounted(storage) => storage.into_card().ok_or(None)?,
+            Card::Mounted(storage) => storage.into_card()?,
             Card::Missing(seeker) => seeker.card,
             Card::Lent => return Err(None),
         };
@@ -401,6 +401,9 @@ fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, settled_at: Instant) -> Ca
     let started = Instant::now();
     if let Err(e) = card.init(|| Instant::now() >= settled_at) {
         log::warn!("sd: no card ({e:?})");
+        if !matches!(e, sd::SdError::NoCard) {
+            slot.cant_read();
+        }
         return Card::Missing(Seeker::new(card, slot));
     }
     let (start, sectors) = match disk::find_volume(&mut card) {
@@ -1125,8 +1128,9 @@ async fn ui_loop(
                 if let Some(storage) = ui.storage_mut().look() {
                     log::info!("sd: a card came, starting over with it");
                     ui.start_over(storage);
-                    // They aimed at a screen that's gone. Holding POWER has a signal of its own.
-                    links.events.clear();
+                    // A finger that's down aimed at a screen that's gone, and
+                    // no input was read meanwhile.
+                    links.drop_presses.signal(Dropped::AllButPowerHold);
                     continue;
                 }
                 background_work(&mut ui, links, shown);
@@ -1204,9 +1208,14 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
     ui.set_drive(end);
     // The error stays until the user has read it, or put a card in. The one
     // that failed has to go first, so this can't restart again and again.
-    let mut slot = Slot::new();
-    slot.cant_use();
-    let mut seeker = card.map(|card| Seeker::new(card, slot));
+    // Another card is new already.
+    let mut seeker = card.map(|card| {
+        let mut slot = Slot::new();
+        if !card.swapped() {
+            slot.cant_use();
+        }
+        Seeker::new(card, slot)
+    });
     while end == UsbDrive::Failed && !ui.left_drive() && !sleeps(ui, view.links) {
         if seeker.as_mut().is_some_and(Seeker::look) {
             ui.set_drive(UsbDrive::Closing);

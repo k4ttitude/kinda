@@ -25,6 +25,7 @@ impl Watch {
     /// Checks the card. `answers` asks for its status. One miss may be a bus
     /// error, so only the second in a row counts, and then only if
     /// `find_again` can't identify the same card either.
+    #[must_use]
     pub fn still_there<C>(&mut self, card: &mut C, answers: impl Fn(&mut C) -> bool, find_again: impl Fn(&mut C) -> bool) -> bool {
         if answers(card) {
             self.missed = false;
@@ -71,12 +72,14 @@ impl Slot {
     }
 
     /// How long to wait until the next look.
+    #[must_use]
     pub fn wait_ms(&self) -> u32 {
         self.wait_ms
     }
 
     /// Looks into the slot. True if a card came: mount it, and say how that
     /// went with `cant_use` or `cant_read` if it failed.
+    #[must_use]
     pub fn look<C>(&mut self, card: &mut C, answers: impl Fn(&mut C) -> bool, probe: impl Fn(&mut C) -> Probe) -> bool {
         if self.occupied {
             self.occupied = answers(card);

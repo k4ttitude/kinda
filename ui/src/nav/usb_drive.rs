@@ -3,7 +3,7 @@
 //! restarts Kinda when it's over, so nothing read from the card before the
 //! PC had it is ever used, or saved, after.
 
-use super::{Refresh, Screen, Ui};
+use super::{Overlay, Refresh, Screen, Ui};
 use crate::storage::Storage;
 
 /// Where the USB drive stands.
@@ -47,7 +47,10 @@ impl<S: Storage> Ui<S> {
     }
 
     /// A card came while there was none: starts over from it, as at a start.
-    /// What was set meanwhile (the light, a control) stays, and is saved.
+    /// What was set meanwhile in the device settings (the light, controls)
+    /// and the status bar stays, and is saved. Typography comes from the
+    /// card: nothing notes which of its values changed, so keeping one would
+    /// put defaults over all the others.
     pub fn start_over(&mut self, storage: S) {
         let mut new = Self::new(storage);
         new.version = self.version;
@@ -60,6 +63,15 @@ impl<S: Storage> Ui<S> {
         new.device = self.device_unsaved.merged(&self.device, new.device);
         new.device_unsaved = self.device_unsaved;
         new.save_device();
+        if !self.status_bar_unsaved.is_empty() {
+            // Read again, into the changes, the way a late first read is.
+            new.status_bar = self.status_bar.clone();
+            new.status_bar_unsaved = self.status_bar_unsaved;
+            new.status_bar_loaded = false;
+            new.save_status_bar();
+        }
+        // It's shown once per level: not seen yet, it has to stay.
+        new.overlay = self.overlay.filter(|o| matches!(o, Overlay::LowBattery(_)));
         *self = new;
     }
 
@@ -88,7 +100,8 @@ mod tests {
     use super::{super::tests::*, *};
     use crate::{
         Event, Key,
-        nav::{Overlay, Stub},
+        nav::{Action, Stub},
+        statusbar::{Edge, Edit, Item, Place, SlotId},
         power::Battery,
         storage::MemStorage,
         view::NullTarget,
@@ -283,6 +296,40 @@ mod tests {
         assert_eq!(ui.light().brightness, light.brightness, "and what was set meanwhile");
         let restarted = Ui::new(core::mem::take(ui.storage_mut()));
         assert_eq!(restarted.light().brightness, light.brightness, "saved");
+    }
+
+    #[test]
+    fn a_status_bar_edit_from_before_the_card_is_kept_and_saved() {
+        const PATH: &str = "/.kinda/statusbar.conf";
+        let card = MemStorage::with(&[(PATH, b"top: right=clock\nbottom: left=chapter_title right=book_percent\n")]);
+        let (top, bottom) = (SlotId { edge: Edge::Top, place: Place::Left }, SlotId { edge: Edge::Bottom, place: Place::Left });
+        // Without a card no write works.
+        let mut ui = Ui::new(MemStorage { fail_writes: true, ..MemStorage::default() });
+        let item = ui.status_bar.offered(top).next().unwrap();
+        ui.act(Action::EditBar(Edit::Add(top, item)));
+        ui.persist();
+        assert!(!ui.status_bar_unsaved.is_empty());
+        let edited = ui.status_bar.items(top).to_vec();
+
+        ui.start_over(card);
+        assert!(ui.status_bar_unsaved.is_empty(), "saved");
+        let again = Ui::new(core::mem::take(ui.storage_mut()));
+        for ui in [&ui, &again] {
+            assert_eq!(ui.status_bar.items(top), edited, "what was edited");
+            assert_eq!(ui.status_bar.items(bottom), [Item::ChapterTitle], "what the card had");
+        }
+    }
+
+    #[test]
+    fn a_low_battery_warning_stays_until_its_read() {
+        let mut ui = new();
+        ui.set_battery(Some(Battery { percent: 5, charging: false }));
+        assert!(matches!(ui.overlay(), Some(Overlay::LowBattery(5))));
+        ui.start_over(MemStorage::default());
+        assert!(matches!(ui.overlay(), Some(Overlay::LowBattery(5))));
+        rendered(&mut ui);
+        ui.handle(Event::Key(Key::Boot));
+        assert_eq!(ui.overlay(), None);
     }
 
     #[test]

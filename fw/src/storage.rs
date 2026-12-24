@@ -81,16 +81,25 @@ impl<'d> SdStorage<'d> {
     }
 
     /// Unmounts the volume and gives the card back, with every write on it.
-    /// `None` if a write is still in memory because the card didn't take it,
-    /// or after `close`, when nobody can tell.
-    pub fn into_card(mut self) -> Option<Card<'d>> {
+    /// The error is the card without that promise: it didn't take a write,
+    /// which is lost now, or `close` ran before, and nobody can tell.
+    pub fn into_card(mut self) -> Result<Card<'d>, Option<Card<'d>>> {
         // `close` alone wouldn't do: it can only log that a write failed.
-        if let Err(e) = self.fs.as_ref()?.flush() {
-            log::error!("sd: the last writes failed ({e:?})");
-            return None;
-        }
+        let stored = match self.fs.as_ref().map(FileSystem::flush) {
+            Some(Ok(())) => true,
+            Some(Err(e)) => {
+                log::error!("sd: the last writes failed ({e:?})");
+                false
+            }
+            None => false,
+        };
+        // The disk tries what's left once more, on this card only (see
+        // `sd::Card::swapped`), and forgets it.
         self.close();
-        unshared(self.card)
+        match unshared(self.card) {
+            Some(card) if stored => Ok(card),
+            card => Err(card),
+        }
     }
 
     fn fs(&self) -> Result<&Fs<'d>, StorageError> {
