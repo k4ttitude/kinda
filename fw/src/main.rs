@@ -45,7 +45,7 @@ use kinda_panel::{
 };
 use embassy_futures::{
     join::join3,
-    select::{Either, Either4, select, select4},
+    select::{Either, Either4, select, select3, select4},
     yield_now,
 };
 use embassy_sync::{
@@ -62,7 +62,7 @@ use kinda_ui::{
     nav::Drive as UsbDrive,
     storage::{NoCard, Storage, StorageError},
 };
-use kinda_usb::session::End;
+use kinda_usb::{session::End, watch::Slot};
 use static_cell::ConstStaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -89,6 +89,12 @@ const GAUGE_POLL: Duration = Duration::from_secs(30);
 /// counts on from the main crystal: even 50 ppm off, that's 0.2 s an hour,
 /// so an hour keeps the shown minute right at one 0.3 ms read.
 const RTC_SYNC: Duration = Duration::from_secs(60 * 60);
+/// A look for a card that takes longer than this gets a line in the log: the
+/// input poller stops meanwhile.
+const SLOW_LOOK: Duration = Duration::from_millis(20);
+/// How long a PC still hears that the card is gone, so that it closes the
+/// disk by itself: Linux asks every 2 s.
+const GONE_GRACE: Duration = Duration::from_millis(2500);
 /// How soon a failed read is tried again. Unlike `RTC_SYNC`, which waits for
 /// the loop to wake for something else, this wakes it: the clock may be blank
 /// till then.
@@ -179,7 +185,7 @@ async fn main(_spawner: Spawner) {
         .with_data3(peripherals.GPIO23);
     // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
     static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
-    let storage = mount_card(sd::Card::new(slot, BOUNCE.take()), settled_at);
+    let storage = mount_card(sd::Card::new(slot, BOUNCE.take()), Slot::new(), settled_at);
     // Untouched until the user opens the USB drive.
     let usb_port = usb::Port { controller: peripherals.USB_HS, switch: peripherals.GPIO36 };
 
@@ -236,44 +242,97 @@ async fn main(_spawner: Spawner) {
 #[expect(clippy::large_enum_variant, reason = "one value for the whole run")]
 enum Card<'d> {
     Mounted(storage::SdStorage<'d>),
-    /// No card, or none with a FAT volume. The slot stays here: the USB
-    /// drive looks for a card in it again, and can show a PC one that Kinda
-    /// can't read.
-    Missing(sd::Card<'d>),
+    /// No card, or none with a FAT volume: Kinda keeps looking for one, and
+    /// the USB drive can show a PC one that Kinda can't read.
+    Missing(Seeker<'d>),
     /// The USB drive has the card, or had it.
     Lent,
 }
 
+/// Looks for a card in the slot, now and then.
+struct Seeker<'d> {
+    card: sd::Card<'d>,
+    slot: Slot,
+    /// When to look next.
+    due: Instant,
+}
+
+impl<'d> Seeker<'d> {
+    fn new(card: sd::Card<'d>, slot: Slot) -> Self {
+        Self { card, slot, due: Instant::now() + Duration::from_millis(u64::from(slot.wait_ms())) }
+    }
+
+    /// Looks for a card if it's time to; true if one came.
+    fn look(&mut self) -> bool {
+        if Instant::now() < self.due {
+            return false;
+        }
+        let started = Instant::now();
+        let came = self.slot.look(&mut self.card, sd::Card::answers, sd::Card::probe);
+        let took = started.elapsed();
+        if came || took > SLOW_LOOK {
+            log::info!("sd: looked for a card in {} us, found: {came}", took.as_micros());
+        }
+        self.due = Instant::now() + Duration::from_millis(u64::from(self.slot.wait_ms()));
+        came
+    }
+}
+
 impl<'d> Card<'d> {
+    /// When to look for a card next; `None` if there's one.
+    fn look_at(&self) -> Option<Instant> {
+        match self {
+            Card::Missing(seeker) => Some(seeker.due),
+            Card::Mounted(_) | Card::Lent => None,
+        }
+    }
+
+    /// Looks for a card if there was none and it's time to, and mounts one
+    /// that came. Returns the storage if that worked. `self` is `Lent` then.
+    fn look(&mut self) -> Option<Self> {
+        let Card::Missing(seeker) = self else { return None };
+        if !seeker.look() {
+            return None;
+        }
+        let Card::Missing(Seeker { card, slot, .. }) = core::mem::replace(self, Card::Lent) else { return None };
+        match mount_card(card, slot, Instant::now()) {
+            mounted @ Card::Mounted(_) => Some(mounted),
+            missing @ (Card::Missing(_) | Card::Lent) => {
+                *self = missing;
+                None
+            }
+        }
+    }
+
     /// Whether there's a card to share. Looks for one if there was none.
     fn found(&mut self) -> bool {
         match self {
             Card::Mounted(_) => true,
-            Card::Missing(card) => card.init(|| true).inspect_err(|e| log::warn!("usb: no card ({e:?})")).is_ok(),
+            Card::Missing(seeker) => seeker.card.init(|| true).inspect_err(|e| log::warn!("usb: no card ({e:?})")).is_ok(),
             Card::Lent => false,
         }
     }
 
-    /// Takes the card out, unmounted, with its size in blocks. `None` if it
-    /// can't be shared.
-    fn lend(&mut self) -> Option<(sd::Card<'d>, u32)> {
+    /// Takes the card out, unmounted, with its size in blocks. If it can't be
+    /// shared, only the card, if that's still known.
+    fn lend(&mut self) -> Result<(sd::Card<'d>, u32), Option<sd::Card<'d>>> {
         let mut card = match core::mem::replace(self, Card::Lent) {
-            Card::Mounted(storage) => storage.into_card()?,
-            Card::Missing(card) => card,
-            Card::Lent => return None,
+            Card::Mounted(storage) => storage.into_card().ok_or(None)?,
+            Card::Missing(seeker) => seeker.card,
+            Card::Lent => return Err(None),
         };
         // Again, for the size of the card that's in the slot now.
         if let Err(e) = card.init(|| true) {
             log::error!("usb: the card went ({e:?})");
-            return None;
+            return Err(Some(card));
         }
-        let blocks = card.blocks()?;
+        let Some((blocks, last)) = card.blocks().and_then(|n| Some((n, n.checked_sub(1)?))) else { return Err(Some(card)) };
         // A size that's too large would show up only when a PC fills the card.
-        match card.read_bounce(blocks.checked_sub(1)?, 1) {
-            Ok(()) => Some((card, blocks)),
+        match card.read_bounce(last, 1) {
+            Ok(()) => Ok((card, blocks)),
             Err(e) => {
                 log::error!("usb: the last of {blocks} blocks can't be read ({e:?})");
-                None
+                Err(Some(card))
             }
         }
     }
@@ -336,22 +395,25 @@ impl Storage for Card<'_> {
     }
 }
 
-/// Identifies the card, finds its FAT volume and mounts it.
-fn mount_card(mut card: sd::Card<'_>, settled_at: Instant) -> Card<'_> {
+/// Identifies the card, finds its FAT volume and mounts it. `slot` keeps how
+/// earlier tries went.
+fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, settled_at: Instant) -> Card<'_> {
     let started = Instant::now();
     if let Err(e) = card.init(|| Instant::now() >= settled_at) {
         log::warn!("sd: no card ({e:?})");
-        return Card::Missing(card);
+        return Card::Missing(Seeker::new(card, slot));
     }
     let (start, sectors) = match disk::find_volume(&mut card) {
         Ok(disk::Volume::Fat { start, sectors }) => (start, sectors),
         Ok(other) => {
             log::warn!("sd: {other:?} volume; Kinda reads FAT32");
-            return Card::Missing(card);
+            slot.cant_use();
+            return Card::Missing(Seeker::new(card, slot));
         }
         Err(e) => {
             log::warn!("sd: reading the partition table failed ({e:?})");
-            return Card::Missing(card);
+            slot.cant_read();
+            return Card::Missing(Seeker::new(card, slot));
         }
     };
     match storage::SdStorage::mount(card, start, sectors) {
@@ -361,7 +423,12 @@ fn mount_card(mut card: sd::Card<'_>, settled_at: Instant) -> Card<'_> {
         }
         Err((e, card)) => {
             log::warn!("sd: mount failed ({e:?})");
-            card.map_or(Card::Lent, Card::Missing)
+            if matches!(e, fatfs::Error::Io(_)) {
+                slot.cant_read();
+            } else {
+                slot.cant_use();
+            }
+            card.map_or(Card::Lent, |card| Card::Missing(Seeker::new(card, slot)))
         }
     }
 }
@@ -1038,8 +1105,9 @@ async fn ui_loop(
         draw_ahead(&mut ui, view.screen, !power.signaled() && events.is_empty());
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = (ui.screen(), ui.overlay(), ui.modal());
+        let look_at = ui.storage_mut().look_at();
         let deadline = async {
-            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).min() {
+            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).chain(look_at).min() {
                 Some(at) => Timer::at(at).await,
                 None => core::future::pending().await,
             }
@@ -1053,6 +1121,14 @@ async fn ui_loop(
                 continue;
             }
             Either4::Fourth(()) => {
+                // Here only: no event is queued, and no panel update runs.
+                if let Some(storage) = ui.storage_mut().look() {
+                    log::info!("sd: a card came, starting over with it");
+                    ui.start_over(storage);
+                    // They aimed at a screen that's gone. Holding POWER has a signal of its own.
+                    links.events.clear();
+                    continue;
+                }
                 background_work(&mut ui, links, shown);
                 continue;
             }
@@ -1112,22 +1188,38 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
         return;
     }
     ui.lend_card();
-    let end = match (ui.storage_mut().lend(), port.take()) {
-        (Some((mut card, blocks)), Some(port)) => {
+    let (end, card) = match (ui.storage_mut().lend(), port.take()) {
+        (Ok((mut card, blocks)), Some(port)) => {
             let end = share_card(ui, view, port, &mut card, blocks, critical).await;
             // The PC's last writes, if its command was cut short.
             if let Err(e) = card.wait_stored() {
                 log::warn!("usb: the card may not have stored the last blocks ({e:?})");
             }
-            end
+            (end, Some(card))
         }
         // The port is only gone after a session, and Kinda restarts then.
-        _ => UsbDrive::Failed,
+        (Ok((card, _)), None) => (UsbDrive::Failed, Some(card)),
+        (Err(card), _) => (UsbDrive::Failed, card),
     };
     ui.set_drive(end);
-    // The error stays until the user has read it.
+    // The error stays until the user has read it, or put a card in. The one
+    // that failed has to go first, so this can't restart again and again.
+    let mut slot = Slot::new();
+    slot.cant_use();
+    let mut seeker = card.map(|card| Seeker::new(card, slot));
     while end == UsbDrive::Failed && !ui.left_drive() && !sleeps(ui, view.links) {
-        lap(ui, view, critical, core::future::pending()).await;
+        if seeker.as_mut().is_some_and(Seeker::look) {
+            ui.set_drive(UsbDrive::Closing);
+            break;
+        }
+        let due = seeker.as_ref().map(|s| s.due);
+        let look = async {
+            match due {
+                Some(at) => Timer::at(at).await,
+                None => core::future::pending().await,
+            }
+        };
+        lap(ui, view, critical, look).await;
     }
     if sleeps(ui, view.links) {
         view.links.power.signal(());
@@ -1151,21 +1243,35 @@ fn sleeps<S: Storage>(ui: &Ui<S>, links: &Links) -> bool {
 async fn share_card(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: usb::Port<'_>, card: &mut sd::Card<'_>, blocks: u32, critical: &mut bool) -> UsbDrive {
     let link = usb::Link::new();
     let mut session = pin!(usb::run(port, card, blocks, &link));
+    // Set once the card is gone: until when the PC hears so.
+    let mut gone_until: Option<Instant> = None;
     let end = loop {
         match link.end() {
             Some(End::Ejected) => break UsbDrive::Ejected,
             Some(End::Unplugged) => break UsbDrive::Closing,
-            Some(End::CardGone) => break UsbDrive::Failed,
+            Some(End::CardGone) => {
+                let until = *gone_until.get_or_insert_with(|| Instant::now() + GONE_GRACE);
+                if Instant::now() >= until || ui.left_drive() || sleeps(ui, view.links) {
+                    break UsbDrive::Failed;
+                }
+                ui.set_drive(UsbDrive::Failed);
+            }
             None if ui.left_drive() || sleeps(ui, view.links) => break UsbDrive::Closing,
             None => {}
         }
-        if link.connected() {
+        if link.connected() && gone_until.is_none() {
             ui.set_drive(UsbDrive::Connected);
         }
         // The session runs only while `lap` waits, not while it draws: a
         // card transfer (3 ms) inside a panel update would hold a phase back.
+        let grace = async {
+            match gone_until {
+                Some(until) => Timer::at(until).await,
+                None => core::future::pending().await,
+            }
+        };
         let news = async {
-            select(session.as_mut(), link.changed()).await;
+            select3(session.as_mut(), link.changed(), grace).await;
         };
         if let Some(reading) = lap(ui, view, critical, news).await {
             link.note(usb::Event::Power(reading.usb));

@@ -46,6 +46,23 @@ impl<S: Storage> Ui<S> {
         &mut self.storage
     }
 
+    /// A card came while there was none: starts over from it, as at a start.
+    /// What was set meanwhile (the light, a control) stays, and is saved.
+    pub fn start_over(&mut self, storage: S) {
+        let mut new = Self::new(storage);
+        new.version = self.version;
+        new.power = core::mem::take(&mut self.power);
+        (new.now, new.now_set_ms) = (self.now, self.now_set_ms);
+        // Putting a card in is an input: the card's own sleep time, perhaps a
+        // shorter one, counts from now.
+        (new.clock_ms, new.input_ms) = (self.clock_ms, self.clock_ms);
+        new.sleep_wanted = self.sleep_wanted;
+        new.device = self.device_unsaved.merged(&self.device, new.device);
+        new.device_unsaved = self.device_unsaved;
+        new.save_device();
+        *self = new;
+    }
+
     /// Shows where the drive stands.
     pub fn set_drive(&mut self, drive: Drive) {
         // Under the lock screen too, if the power cut failed.
@@ -233,6 +250,39 @@ mod tests {
         assert_eq!(ui.screen(), Screen::Files);
         tap(&mut ui, ROW.0, ROW.1);
         assert!(ui.wants_drive(), "it can be tried again");
+    }
+
+    #[test]
+    fn a_card_that_comes_later_is_read_as_at_a_start() {
+        // A card with a book in progress and settings of its own.
+        let mut ui = reading();
+        ui.act(super::super::Action::SetSleepAfter(5));
+        ui.handle(Event::Key(Key::Home));
+        let card = core::mem::take(ui.storage_mut());
+
+        // Kinda starts without one, runs for 9 minutes, and gets the light set.
+        let mut ui = Ui::new(MemStorage::default());
+        assert!(ui.shelf.current.is_none());
+        ui.set_version("1.2.3");
+        ui.set_battery(Some(Battery { percent: 60, charging: false }));
+        ui.handle(Event::PullDown);
+        ui.handle(Event::Key(Key::VolumeUp));
+        ui.handle(Event::PullUp);
+        ui.tick(9 * 60_000);
+        let light = ui.light();
+        ui.device_unsaved.brightness = true;
+
+        ui.start_over(card);
+        assert_eq!(ui.screen(), Screen::Home);
+        assert_eq!(ui.shelf.current.as_ref().map(|r| r.path.as_str()), Some("/b.txt"));
+        assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
+        assert_eq!((ui.version, ui.battery().map(|b| b.percent)), (Some("1.2.3"), Some(60)));
+        ui.tick(9 * 60_000 + 1);
+        assert!(!ui.wants_sleep(), "idle for longer than this card's sleep time");
+        assert_eq!(ui.device.power.sleep_after_min, 5, "the card's own settings");
+        assert_eq!(ui.light().brightness, light.brightness, "and what was set meanwhile");
+        let restarted = Ui::new(core::mem::take(ui.storage_mut()));
+        assert_eq!(restarted.light().brightness, light.brightness, "saved");
     }
 
     #[test]

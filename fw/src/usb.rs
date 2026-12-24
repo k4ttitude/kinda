@@ -17,13 +17,13 @@ use core::{cell::Cell, future::Future, pin::Pin, task::Poll};
 use embassy_futures::{
     join::join,
     poll_once,
-    select::{Either, Either3, select, select3},
+    select::{Either, Either3, Either4, select, select3, select4},
 };
 use embassy_sync::{
     blocking_mutex::{self, raw::NoopRawMutex},
     signal::Signal,
 };
-use embassy_time::{Duration, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::{
     Builder, Config, Handler, UsbVersion,
     control::{InResponse, OutResponse, Recipient, Request, RequestType},
@@ -41,9 +41,10 @@ use esp_hal::{
 };
 use kinda_usb::{
     PACKET, bot,
-    scsi::{Blocks, Disk, SERIAL_LEN},
+    scsi::{Blocks, Disk, SERIAL_LEN, Sense},
     session::{End, Session},
-    transport::{self, CardError, Disconnected, Pipe},
+    transport::{self, CardError, Disconnected, Outcome, Pipe},
+    watch::{WATCH_MS, Watch},
 };
 
 use crate::sd::{self, SdError};
@@ -327,24 +328,69 @@ pub async fn finish(mut session: Pin<&mut impl Future<Output = ()>>, link: &Link
     }
 }
 
+/// The checks that the card is still in, between the PC's commands: a PC
+/// that only has the disk open reads nothing for minutes.
+struct CardWatch {
+    watch: Watch,
+    /// `None` once the card is gone.
+    next: Option<Instant>,
+}
+
+impl CardWatch {
+    fn new() -> Self {
+        Self { watch: Watch::new(), next: Some(Instant::now()) }
+    }
+
+    /// Waits until the next check.
+    async fn due(&self) {
+        match self.next {
+            Some(at) => Timer::at(at).await,
+            None => core::future::pending().await,
+        }
+    }
+
+    /// Checks the card. If it's gone, the PC hears so from now on, and the
+    /// session is over.
+    fn check(&mut self, card: &mut SharedCard<'_, '_>, disk: &mut Disk, link: &Link) {
+        if self.watch.still_there(&mut *card.0, sd::Card::answers, sd::Card::find_again) {
+            self.next = Some(Instant::now() + Duration::from_millis(u64::from(WATCH_MS)));
+        } else {
+            self.next = None;
+            disk.fail(Sense::NO_MEDIUM);
+            disk.remove();
+            link.note(Event::Command(Outcome::CardGone));
+        }
+    }
+}
+
 /// Runs the PC's commands until Kinda wants the card (`finish`).
 async fn serve<I: EndpointIn, O: EndpointOut>(mut bulk: Bulk<I, O>, mut disk: Disk, mut card: SharedCard<'_, '_>, link: &Link) {
     let mut packet = [0; PACKET];
+    let mut watch = CardWatch::new();
     loop {
         // Until the PC sets the device up.
-        let enabled = join(bulk.from_pc.wait_enabled(), bulk.to_pc.wait_enabled());
-        if let Either::First(()) = select(link.stop.wait(), enabled).await {
-            return;
+        loop {
+            let enabled = join(bulk.from_pc.wait_enabled(), bulk.to_pc.wait_enabled());
+            match select3(link.stop.wait(), enabled, watch.due()).await {
+                Either3::First(()) => return,
+                Either3::Second(_) => break,
+                Either3::Third(()) => watch.check(&mut card, &mut disk, link),
+            }
         }
         link.abort.reset();
         // A packet left from before a reset isn't a command. The PC sends
         // none until it has asked about the units, so this drops no new one.
         while let Poll::Ready(Ok(_)) = poll_once(bulk.read(&mut packet)) {}
         loop {
-            let n = match select3(link.stop.wait(), link.abort.wait(), bulk.read(&mut packet)).await {
-                Either3::First(()) => return,
-                Either3::Second(()) | Either3::Third(Err(Disconnected)) => break,
-                Either3::Third(Ok(n)) => n,
+            let n = match select4(link.stop.wait(), link.abort.wait(), bulk.read(&mut packet), watch.due()).await {
+                Either4::First(()) => return,
+                Either4::Second(()) | Either4::Third(Err(Disconnected)) => break,
+                Either4::Third(Ok(n)) => n,
+                // No command runs here, so no transfer either.
+                Either4::Fourth(()) => {
+                    watch.check(&mut card, &mut disk, link);
+                    continue;
+                }
             };
             let Some(command) = packet.get(..n).and_then(bot::Command::parse) else {
                 // The PC gets no answer, and resets the device when it has

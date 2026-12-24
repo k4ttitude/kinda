@@ -1010,13 +1010,13 @@ def usb_closing():
 
 @page("20-usb-no-card.html", "USB drive, no SD card")
 def usb_no_card():
-    return usb("sd", "No SD card", "Kinda can't find an SD card. Put one in, then open USB drive again.", back=True)
+    return usb("sd", "No SD card", "Put an SD card in. Kinda finds it by itself and shows its books.", back=True)
 
 
 @page("20-usb-failed.html", "USB drive, card error")
 def usb_failed():
     return usb("alert", "The USB drive stopped",
-               "The SD card gave an error or was taken out. Check that it's in, then go back: Kinda restarts to read it.", back=True)
+               "The SD card gave an error or was taken out. Put it back in and Kinda restarts, or go back to restart now.", back=True)
 
 
 # ================================================================ check and output

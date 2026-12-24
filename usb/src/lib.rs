@@ -22,6 +22,7 @@ pub mod scsi;
 pub mod session;
 pub mod store;
 pub mod transport;
+pub mod watch;
 
 /// Bytes in a block, on the card and on USB.
 pub const BLOCK: usize = 512;

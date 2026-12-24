@@ -8,6 +8,8 @@
 //! placeholder in esp-hal's metadata), so transfers go through a bounce
 //! buffer in internal SRAM.
 
+use kinda_usb::watch::Probe;
+
 use esp_hal::{
     Blocking,
     delay::Delay,
@@ -200,6 +202,29 @@ impl<'d> Card<'d> {
     /// CMD13: the card's status (R1).
     fn status(&mut self) -> Result<u32, SdError> {
         Ok(self.slot.command_blocking(13, self.id.rca << 16, ResponseLen::Short, true, NO_FLAGS)?[0])
+    }
+
+    /// Whether the card answers: one status request (CMD13), a few µs. Only
+    /// between transfers.
+    pub fn answers(&mut self) -> bool {
+        self.status().is_ok()
+    }
+
+    /// Whether the same card can be identified again after it stopped
+    /// answering.
+    pub fn find_again(&mut self) -> bool {
+        self.recover();
+        !self.swapped && self.answers()
+    }
+
+    /// Tries once to identify a card in the slot. Blocks for about a
+    /// millisecond if it's empty, up to 1.5 s while a card starts.
+    pub fn probe(&mut self) -> Probe {
+        match self.init(|| true) {
+            Ok(()) => Probe::Card,
+            Err(SdError::NoCard) => Probe::Empty,
+            Err(SdError::InitTimeout | SdError::Bus(_) | SdError::Busy | SdError::Swapped) => Probe::Broken,
+        }
     }
 
     /// Waits until the card has finished programming and takes commands

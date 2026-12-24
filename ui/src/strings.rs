@@ -191,9 +191,9 @@ pub const USB_EJECTED: &str = "Ejected";
 pub const USB_EJECTED_BODY: &str = "You can unplug the cable. Kinda restarts to show your files.";
 pub const USB_CLOSING: &str = "Reading the SD card";
 pub const USB_CLOSING_BODY: &str = "Kinda restarts to show your files.";
-pub const USB_NO_CARD_BODY: &str = "Kinda can't find an SD card. Put one in, then open USB drive again.";
+pub const USB_NO_CARD_BODY: &str = "Put an SD card in. Kinda finds it by itself and shows its books.";
 pub const USB_FAILED: &str = "The USB drive stopped";
-pub const USB_FAILED_BODY: &str = "The SD card gave an error or was taken out. Check that it's in, then go back: Kinda restarts to read it.";
+pub const USB_FAILED_BODY: &str = "The SD card gave an error or was taken out. Put it back in and Kinda restarts, or go back to restart now.";
 
 pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
