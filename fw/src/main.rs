@@ -1255,6 +1255,10 @@ async fn ui_loop(
             Either4::Fourth(()) => {
                 #[cfg(feature = "remote")]
                 if let Ok(request) = links.requests.try_receive() {
+                    if remote::restarts(&request) {
+                        // It saves first, as power-off does.
+                        settle_card(&mut ui);
+                    }
                     remote::serve(&mut ui, request);
                     continue;
                 }
@@ -1370,6 +1374,9 @@ fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge
 /// longer used.
 async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Option<usb::Port<'_>>, critical: &mut bool) {
     let shown = (ui.screen(), ui.overlay(), ui.modal());
+    // Taken here, so it doesn't wait for a later drive if there's no card.
+    #[cfg(feature = "remote")]
+    let limit = remote::take_drive_limit();
     settle_card(ui);
     if !ui.wants_drive() {
         // A card was put in or taken out just now, and Home shows. Taps that
@@ -1385,7 +1392,17 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
     ui.lend_card();
     let (end, card) = match (ui.storage_mut().lend(), port.take()) {
         (Ok((mut card, blocks)), Some(port)) => {
-            let end = share_card(ui, view, port, &mut card, blocks, critical).await;
+            let end = share_card(
+                ui,
+                view,
+                port,
+                &mut card,
+                blocks,
+                critical,
+                #[cfg(feature = "remote")]
+                limit,
+            )
+            .await;
             // The PC's last writes, if its command was cut short.
             if let Err(e) = card.wait_stored() {
                 log::warn!("usb: the card may not have stored the last blocks ({e:?})");
@@ -1440,10 +1457,18 @@ fn sleeps<S: Storage>(ui: &Ui<S>, links: &Links) -> bool {
 /// pulled, the card fails, or the user leaves or puts Kinda to sleep.
 /// Returns what the drive's screen says next. The PC no longer has the card
 /// when this returns.
-async fn share_card(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: usb::Port<'_>, card: &mut sd::Card<'_>, blocks: u32, critical: &mut bool) -> UsbDrive {
+async fn share_card(
+    ui: &mut Ui<Card<'_>>,
+    view: &mut View<'_, '_>,
+    port: usb::Port<'_>,
+    card: &mut sd::Card<'_>,
+    blocks: u32,
+    critical: &mut bool,
+    #[cfg(feature = "remote")] limit: Option<Duration>,
+) -> UsbDrive {
     let link = usb::Link::new();
     #[cfg(feature = "remote")]
-    let (link, until) = remote::limit(link);
+    let (link, until) = remote::protect(link, limit);
     let mut session = pin!(usb::run(port, card, blocks, &link));
     // Set once the card is gone: until when the PC hears so.
     let mut gone_until: Option<Instant> = None;

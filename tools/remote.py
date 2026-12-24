@@ -56,23 +56,32 @@ class Device:
         self.port = port or find_port()
         self.fd = None
         self.buffer = b""
+        # The number of the last command, and the build that runs, from the
+        # last restart.
+        self.number = 0
+        self.build = None
         self._open(5)
 
     def _open(self, timeout):
         end = time.monotonic() + timeout
         while True:
+            fd = None
             try:
                 fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                mode = termios.tcgetattr(fd)
+                mode[0] = mode[1] = mode[3] = 0  # raw: no echo, no translation
+                # Without HUPCL, closing the port doesn't reset the device.
+                mode[2] = (mode[2] | termios.CLOCAL | termios.CREAD | termios.CS8) & ~termios.HUPCL
+                termios.tcsetattr(fd, termios.TCSANOW, mode)
                 break
-            except OSError as e:
+            # The port can go again right after it came. `termios.error` is
+            # no `OSError`.
+            except (OSError, termios.error) as e:
+                if fd is not None:
+                    os.close(fd)
                 if time.monotonic() > end:
-                    raise Error(f"can't open {self.port}: {e.strerror}") from e
+                    raise Error(f"can't open {self.port}: {e.args[-1]}") from e
                 time.sleep(0.1)
-        mode = termios.tcgetattr(fd)
-        mode[0] = mode[1] = mode[3] = 0  # raw: no echo, no translation
-        # Without HUPCL, closing the port doesn't reset the device.
-        mode[2] = (mode[2] | termios.CLOCAL | termios.CREAD | termios.CS8) & ~termios.HUPCL
-        termios.tcsetattr(fd, termios.TCSANOW, mode)
         self.fd, self.buffer = fd, b""
 
     def close(self):
@@ -115,16 +124,25 @@ class Device:
         raise Error(f"no {what or pattern.pattern!r} within {timeout} s")
 
     def send(self, command, timeout=15, seen=None):
-        """Sends one command and returns its answer."""
-        data = command.encode() + b"\n"
-        while data:
-            if not select.select([], [self.fd], [], 5)[1]:
-                raise Error("the device takes no input: is the firmware built with the remote feature?")
-            data = data[os.write(self.fd, data):]
-        match = self.wait(r"^remote: (ok|error)\b ?(.*)", timeout, f"answer to {command!r}: firmware without the remote feature, or a USB drive is open", seen)
-        if match[1] == "error":
-            raise Error(f"{command!r}: {match[2]}")
-        return match[2]
+        """Sends one command and returns its answer. The answer repeats the
+        command's number, so a late one to an earlier command doesn't count.
+        Only a line that Kinda couldn't read gets an error without one."""
+        if self.fd is None:
+            self._open(5)
+        self.number += 1
+        data = f"#{self.number} {command}\n".encode()
+        try:
+            while data:
+                if not select.select([], [self.fd], [], 5)[1]:
+                    raise Error("the device takes no input: is the firmware built with the remote feature?")
+                data = data[os.write(self.fd, data):]
+        except OSError as e:
+            self.close()
+            raise Error(f"{command!r} wasn't sent, the port is gone: {e.strerror}") from e
+        match = self.wait(rf"^remote: (?:#{self.number} (ok|error)|(error))\b ?(.*)", timeout, f"answer to {command!r}: firmware without the remote feature, or a USB drive is open", seen)
+        if match[1] != "ok":
+            raise Error(f"{command!r}: {match[3]}")
+        return match[3]
 
     def hello(self):
         """Makes sure Kinda answers. While nobody reads the port, its log
@@ -136,17 +154,20 @@ class Device:
             except Error:
                 if attempt == 2:
                     raise
-        # An answer to an earlier try may still come.
-        for _ in self.lines(0.2):
-            pass
 
     def restart_into(self, sandbox):
         """Restarts with the test copies of Kinda's files, or without."""
         self.send(f"sandbox {'on' if sandbox else 'off'}")
-        files = self.wait(r"^remote: ready, .*state files: ([^;]+);", 20, "restart")[1]
-        if (files == "test copies") != sandbox:
-            raise Error(f"restarted with {files}")
-        self.wait(r"^Home: .* drawn in", 20, "Home")
+        ready = self.wait(r"^remote: ready, test build (.+?); state files: ([^;]+);", 20, "restart")
+        self.build = ready[1]
+        if (ready[2] == "test copies") != sandbox:
+            raise Error(f"restarted with {ready[2]}")
+        # Both ways start with deleting the test folder.
+        seen = []
+        self.wait(r"^Home: .* drawn in", 20, "Home", seen)
+        if not any(line.startswith("remote: /.kinda-test is gone") for line in seen):
+            why = next((line for line in seen if line.startswith("remote: deleting ")), "no card?")
+            raise Error(f"the old test files in /.kinda-test weren't deleted: {why}")
         self.wait(r" update of gate rows ", 10, "panel update")
 
 

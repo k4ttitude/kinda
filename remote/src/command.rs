@@ -1,6 +1,7 @@
 //! What a line asks for.
 
 use alloc::string::String;
+use core::fmt;
 
 use embedded_graphics::prelude::Point;
 use kinda_ui::{Event, Key, SCREEN_SIZE, input::Swipe};
@@ -36,6 +37,28 @@ pub enum Command {
     CardReset,
     CardOut { for_ms: u32, in_ms: u32 },
     Help,
+}
+
+/// The number a line may start with, as in `#12 status`. Its answer repeats
+/// it, so a late answer isn't taken for the next line's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tag(Option<u32>);
+
+impl fmt::Display for Tag {
+    /// With a space after it, or nothing: it goes before the answer.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.map_or(Ok(()), |n| write!(f, "#{n} "))
+    }
+}
+
+/// Takes the number off `line`. One that can't be read stays, and is an
+/// unknown command then.
+pub fn tag(line: &str) -> (Tag, &str) {
+    let (first, rest) = split(line);
+    match first.strip_prefix('#').and_then(|n| n.parse().ok()) {
+        Some(n) => (Tag(Some(n)), rest),
+        None => (Tag(None), line),
+    }
 }
 
 /// Why a line is no command.
@@ -204,6 +227,22 @@ mod tests {
             let name = split(line).0.trim_end_matches(':');
             assert_ne!(parse(name), Err(BadCommand::Unknown), "{name}");
         }
+    }
+
+    #[test]
+    fn an_answer_repeats_the_lines_number() {
+        let answer = |line| {
+            let (tag, rest) = tag(line);
+            format!("{tag}{rest}")
+        };
+        assert_eq!(answer("#12  tap 1 2"), "#12 tap 1 2");
+        assert_eq!(tag("#12 tap 1 2"), (Tag(Some(12)), "tap 1 2"));
+        assert_eq!(tag("#7"), (Tag(Some(7)), ""));
+        for line in ["status", "", "#", "#x status", "#-1 status", "#4294967296 status", "# 1 status"] {
+            assert_eq!(tag(line), (Tag(None), line));
+            assert_eq!(answer(line), line);
+        }
+        assert_eq!(parse("#x status"), Err(BadCommand::Unknown));
     }
 
     #[test]

@@ -246,9 +246,15 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
    tools/page_bench.py compare before.json after.json
    ```
 
-5. Go back to the normal build: run `cargo build --release` in `fw/`, and flash it.
+5. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:
 
-The benchmark leaves the reading place, stats and settings as they were. It restarts Kinda with test copies of them in `/.kinda-test/`, and deletes that folder at the end. If it's interrupted, `tools/remote.py sandbox off` does that. Commands sent without `sandbox on` act on the real files, as a finger would.
+   ```bash
+   tools/remote.py sandbox off
+   ```
+
+   Then run `cargo build --release` in `fw/`, and flash it.
+
+The benchmark leaves the reading place, stats and settings as they were. It restarts Kinda with test copies of them in `/.kinda-test/`, and deletes that folder at the end. If the cable is pulled meanwhile, `tools/remote.py sandbox off` does that. While the test copies are in use, a PC can only read the USB drive. Commands sent without `sandbox on` act on the real files, as a finger would.
 
 `python3 tools/test_page_bench.py` tests the tools without a device.
 

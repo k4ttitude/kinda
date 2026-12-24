@@ -32,10 +32,17 @@ impl<S: Storage> Sandbox<S> {
     }
 
     /// The path to read `path` from.
-    fn source(&mut self, path: &str) -> String {
-        match test_path(path).filter(|_| self.on) {
-            Some(test) if self.inner.size(&test).is_ok() => test,
-            _ => String::from(path),
+    ///
+    /// # Errors
+    ///
+    /// The card's: whether there's a test copy isn't known then, and the
+    /// user's file could be older than what the test wrote.
+    fn source(&mut self, path: &str) -> Result<String, StorageError> {
+        let Some(test) = test_path(path).filter(|_| self.on) else { return Ok(String::from(path)) };
+        match self.inner.size(&test) {
+            Ok(_) => Ok(test),
+            Err(StorageError::NotFound) => Ok(String::from(path)),
+            Err(e @ (StorageError::NoCard | StorageError::TooBig | StorageError::Io)) => Err(e),
         }
     }
 }
@@ -79,12 +86,12 @@ impl<S: Storage> Storage for Sandbox<S> {
     }
 
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
-        let path = self.source(path);
+        let path = self.source(path)?;
         self.inner.size(&path)
     }
 
     fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
-        let path = self.source(path);
+        let path = self.source(path)?;
         self.inner.read_at(&path, offset, buf)
     }
 
@@ -107,8 +114,9 @@ mod tests {
 
     use super::*;
 
+    /// Files, and a path whose every read fails.
     #[derive(Default)]
-    struct Files(BTreeMap<String, Vec<u8>>);
+    struct Files(BTreeMap<String, Vec<u8>>, Option<&'static str>);
 
     impl Storage for Files {
         fn books(&mut self) -> Result<Vec<String>, StorageError> {
@@ -129,6 +137,9 @@ mod tests {
         }
 
         fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+            if self.1 == Some(path) {
+                return Err(StorageError::Io);
+            }
             self.0.get(path).map(|d| d.len() as u64).ok_or(StorageError::NotFound)
         }
 
@@ -149,7 +160,7 @@ mod tests {
     const STATE: &str = "/.kinda/state.json";
 
     fn card() -> Files {
-        Files([(STATE.into(), b"mine".to_vec()), ("/a.epub".into(), b"book".to_vec())].into())
+        Files([(STATE.into(), b"mine".to_vec()), ("/a.epub".into(), b"book".to_vec())].into(), None)
     }
 
     #[test]
@@ -168,6 +179,15 @@ mod tests {
         let mut files = s.inner.0;
         files.retain(|path, _| !path.starts_with(TEST_DIR));
         assert_eq!(files, card().0);
+    }
+
+    #[test]
+    fn a_test_copy_that_cant_be_read_is_an_error() {
+        let mut s = Sandbox::new(card(), true);
+        s.inner.1 = Some("/.kinda-test/state.json");
+        assert_eq!(s.size(STATE), Err(StorageError::Io));
+        assert_eq!(s.read_at(STATE, 0, &mut [0; 4]), Err(StorageError::Io), "not the user's file");
+        assert_eq!(s.read("/a.epub").unwrap(), b"book");
     }
 
     #[test]

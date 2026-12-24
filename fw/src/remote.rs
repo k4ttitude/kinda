@@ -29,7 +29,7 @@ use esp_hal::{
     timer::timg::{MwdtStage, Wdt},
 };
 use kinda_remote::{
-    command::{Command, HELP, parse},
+    command::{Command, HELP, Tag, parse, tag},
     line::Lines,
     sandbox::{Sandbox, TEST_DIR},
 };
@@ -37,8 +37,11 @@ use kinda_ui::{Ui, reader::Position, storage::Storage};
 
 use crate::{Links, storage::SdStorage, usb::Link};
 
+/// A command and the number its answer repeats.
+type Request = (Tag, Command);
+
 /// Commands for the UI loop. A full one refuses the next, and says so.
-pub type Requests = Channel<NoopRawMutex, Command, 4>;
+pub type Requests = Channel<NoopRawMutex, Request, 4>;
 
 /// A hang this long restarts Kinda. The longest known work, opening a book in
 /// a 1600-page chapter, takes 9 s.
@@ -79,6 +82,10 @@ const NEW_SANDBOX: u32 = 0x5A4D_0001;
 const SANDBOX: u32 = 0x5A4D_0002;
 /// The user's again, and the sandbox's files go.
 const CLEAN_UP: u32 = 0x5A4D_0003;
+/// The build that set `FILES`. Another one flashed since cleans up: its
+/// user didn't ask for a sandbox.
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut FILES_BUILD: u32 = 0;
 
 fn files() -> u32 {
     // SAFETY: only the main task on core 0 touches it, and never through a reference.
@@ -88,6 +95,20 @@ fn files() -> u32 {
 fn set_files(value: u32) {
     // SAFETY: as in `files`.
     unsafe { (&raw mut FILES).write_volatile(value) }
+    // SAFETY: as in `files`.
+    unsafe { (&raw mut FILES_BUILD).write_volatile(build()) }
+}
+
+/// Whether Kinda's own files are test copies.
+fn sandboxed() -> bool {
+    matches!(files(), NEW_SANDBOX | SANDBOX)
+}
+
+/// The start of the ELF file's SHA-256, which espflash writes into the
+/// image: `sha256sum` of a build's ELF starts with the same digits.
+fn build() -> u32 {
+    let [a, b, c, d, ..] = *crate::ESP_APP_DESC.app_elf_sha256();
+    u32::from_be_bytes([a, b, c, d])
 }
 
 /// `card`'s files, or test copies of Kinda's own while the sandbox is on.
@@ -95,7 +116,11 @@ pub fn sandbox(mut card: SdStorage<'_>) -> Sandbox<SdStorage<'_>> {
     let mode = files();
     if matches!(mode, NEW_SANDBOX | CLEAN_UP) {
         match card.delete_folder(TEST_DIR) {
-            Ok(()) => set_files(if mode == NEW_SANDBOX { SANDBOX } else { USERS }),
+            Ok(()) => {
+                // `tools/remote.py` waits for this line.
+                log::info!("remote: {TEST_DIR} is gone");
+                set_files(if mode == NEW_SANDBOX { SANDBOX } else { USERS });
+            }
             // Tried again at the next mount.
             Err(e) => log::warn!("remote: deleting {TEST_DIR} failed ({e:?})"),
         }
@@ -113,8 +138,14 @@ impl Remote {
     pub fn start(mut watchdog: Wdt<TIMG0<'static>>) -> Self {
         watchdog.set_timeout(MwdtStage::Stage0, esp_hal::time::Duration::from_secs(WATCHDOG_S));
         watchdog.enable();
-        let files = if matches!(files(), NEW_SANDBOX | SANDBOX) { "test copies" } else { "the user's" };
-        log::warn!("remote: ready, a test build; state files: {files}; last reset: {:?}", esp_hal::system::reset_reason());
+        // SAFETY: as in `files`.
+        let set_by = unsafe { (&raw const FILES_BUILD).read_volatile() };
+        if matches!(files(), NEW_SANDBOX | SANDBOX) && set_by != build() {
+            log::warn!("remote: another build's sandbox ends");
+            set_files(CLEAN_UP);
+        }
+        let files = if sandboxed() { "test copies" } else { "the user's" };
+        log::warn!("remote: ready, test build {:08x} of {}; state files: {files}; last reset: {:?}", build(), env!("CARGO_PKG_VERSION"), esp_hal::system::reset_reason());
         Self { lines: Lines::new(), watchdog }
     }
 
@@ -125,12 +156,20 @@ impl Remote {
         for _ in 0..PORT_BYTES {
             let Some(byte) = read_byte() else { break };
             match self.lines.push(byte) {
-                None => {}
+                None => continue,
                 Some(Err(e)) => log::warn!("remote: error {e:?}"),
-                Some(Ok(line)) => match parse(line) {
-                    Ok(command) => take(command, links),
-                    Err(e) => log::warn!("remote: error {}", e.text()),
-                },
+                Some(Ok(line)) => {
+                    let (tag, line) = tag(line);
+                    match parse(line) {
+                        Ok(command) => take(tag, command, links),
+                        Err(e) => log::warn!("remote: {tag}error {}", e.text()),
+                    }
+                }
+            }
+            // The answers of many lines in one poll would start a phase late.
+            // The rest waits in the port, and then in the PC.
+            if links.updating.running() {
+                break;
             }
         }
     }
@@ -146,7 +185,7 @@ fn read_byte() -> Option<u8> {
 }
 
 /// Does `command`, or passes it on to the UI loop.
-fn take(command: Command, links: &Links) {
+fn take(tag: Tag, command: Command, links: &Links) {
     let now = Instant::now();
     let sent = match command {
         Command::Input(event) => links.events.try_send(event).is_ok(),
@@ -159,59 +198,75 @@ fn take(command: Command, links: &Links) {
             change(|t| (t.reset_at, t.out) = (Some(from), Some((from, from + Duration::from_millis(u64::from(for_ms))))));
             true
         }
-        Command::Help => {
-            for line in HELP {
-                log::info!("remote: {line}");
-            }
-            true
-        }
-        command @ (Command::Open { .. } | Command::Status | Command::Sandbox(_) | Command::Drive { .. }) => {
+        command @ (Command::Open { .. } | Command::Status | Command::Sandbox(_) | Command::Drive { .. } | Command::Help) => {
             // It answers when it's done.
-            if links.requests.try_send(command).is_err() {
-                log::warn!("remote: error busy");
+            if links.requests.try_send((tag, command)).is_err() {
+                log::warn!("remote: {tag}error busy");
             }
             return;
         }
     };
     if sent {
-        log::info!("remote: ok");
+        log::info!("remote: {tag}ok");
     } else {
-        log::warn!("remote: error the event queue is full");
+        log::warn!("remote: {tag}error the event queue is full");
     }
 }
 
-/// Does what needs the UI.
-pub fn serve<S: Storage>(ui: &mut Ui<S>, request: Command) {
-    match request {
+/// Whether `request` ends with a restart, and so saves first.
+pub fn restarts(request: &Request) -> bool {
+    matches!(request.1, Command::Sandbox(_))
+}
+
+/// Does what needs the UI, or no panel update running.
+pub fn serve<S: Storage>(ui: &mut Ui<S>, (tag, command): Request) {
+    match command {
         Command::Open { chapter, offset, path } => match ui.open_at(&path, Position { chapter, offset }) {
-            Ok(()) => log::info!("remote: ok {}", ui.describe()),
-            Err(why) => log::warn!("remote: error {why}"),
+            Ok(()) => log::info!("remote: {tag}ok {}", ui.describe()),
+            Err(why) => log::warn!("remote: {tag}error {why}"),
         },
-        Command::Status => log::info!("remote: ok {}", ui.describe()),
+        Command::Status => log::info!("remote: {tag}ok {}", ui.describe()),
         Command::Sandbox(on) => {
-            log::info!("remote: ok restarting");
+            log::info!("remote: {tag}ok restarting");
             // Saves and unmounts, as before power-off.
             ui.sleep();
             set_files(if on { NEW_SANDBOX } else { CLEAN_UP });
             esp_hal::system::software_reset();
         }
         Command::Drive { seconds } => {
-            change(|t| t.drive = Some(Duration::from_secs(u64::from(seconds))));
-            log::info!("remote: ok the drive opens, write-protected, for {seconds} s at most");
             ui.open_drive();
+            if ui.wants_drive() {
+                change(|t| t.drive = Some(Duration::from_secs(u64::from(seconds))));
+                log::info!("remote: {tag}ok the drive opens, write-protected, for {seconds} s at most");
+            } else {
+                log::warn!("remote: {tag}error the drive didn't open");
+            }
+        }
+        Command::Help => {
+            for line in HELP {
+                log::info!("remote: {line}");
+            }
+            log::info!("remote: {tag}ok");
         }
         // `take` did these.
-        Command::Input(_) | Command::CardReset | Command::CardOut { .. } | Command::Help => {}
+        Command::Input(_) | Command::CardReset | Command::CardOut { .. } => {}
     }
 }
 
-/// Write-protects a USB session that the remote control opened, and says
-/// when it ends at the latest.
-pub fn limit(mut link: Link) -> (Link, Option<Instant>) {
+/// The time limit of the drive that opens now, if the `drive` command
+/// opened it; once.
+pub fn take_drive_limit() -> Option<Duration> {
     let mut drive = None;
     change(|t| drive = t.drive.take());
-    link.write_protect = drive.is_some();
-    (link, drive.map(|limit| Instant::now() + limit))
+    drive
+}
+
+/// Write-protects a USB session that the `drive` command opened, which has a
+/// `limit`, and any session in the sandbox: a test changes nothing of the
+/// user's. Also says when it ends at the latest.
+pub fn protect(mut link: Link, limit: Option<Duration>) -> (Link, Option<Instant>) {
+    link.write_protect = limit.is_some() || sandboxed();
+    (link, limit.map(|limit| Instant::now() + limit))
 }
 
 /// Waits until `at`, or for ever.

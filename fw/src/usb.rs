@@ -85,7 +85,7 @@ pub struct Link {
     abort: Signal<NoopRawMutex, ()>,
     /// Kinda wants the card back (`finish`).
     stop: Signal<NoopRawMutex, ()>,
-    /// The PC may only read: a drive that the remote control opened.
+    /// The PC may only read: see `remote::protect`.
     #[cfg(feature = "remote")]
     pub write_protect: bool,
 }

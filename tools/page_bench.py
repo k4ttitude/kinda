@@ -19,21 +19,26 @@ import argparse
 import json
 import re
 import statistics
-import subprocess
 import sys
 
 from remote import Device, Error
 
-DRAWN = re.compile(r"^Reader: (\w+), drawn in (\d+) ms( \(drawn ahead\))?")
+# Only a page turn: the status bar's clock and battery draw as "Partial".
+DRAWN = re.compile(r"^Reader: Turn, drawn in (\d+) ms( \(drawn ahead\))?")
+ANY_DRAWN = re.compile(r"^\w.*, drawn in \d+ ms")
 UPDATE = re.compile(r"^(\w+) update of gate rows .*? in (\d+) ms")
 AHEAD = re.compile(r"^next page drawn ahead in (\d+) ms")
 LATE = re.compile(r"^a phase started (\d+) us late")
+# The longest wait for a turn, in seconds: the next chapter may be laid out.
+TURN_S = 20
+# How long the opened book gets for what runs after its first draw.
+SETTLE_S = 2
 PLACE = re.compile(r"\bchapter=(\d+) offset=(\d+) page=(\d+)/(\d+) ")
 
 
-def status(device):
+def status(device, seen=None):
     """The open page as (chapter, offset), and the settings line."""
-    text = device.send("status")
+    text = device.send("status", seen=seen)
     place = PLACE.search(text)
     if not place:
         raise Error(f"no book is open: {text}")
@@ -42,42 +47,35 @@ def status(device):
 
 def turn(device, forward):
     """Turns one page and measures it. `None` at the end of the book."""
-    seen = []
     before, _ = status(device)
-    device.send("key next" if forward else "key prev", seen=seen)
-    if not any(UPDATE.search(line) for line in seen):
-        try:
-            device.wait(UPDATE.pattern, 20, seen=seen)
-        except Error:
-            if status(device)[0] == before:
-                return None
-            raise
-    # The page after this one is drawn while Kinda is idle: let it finish, so
-    # the next turn doesn't wait for it.
-    for _, line in device.lines(0.4):
-        seen.append(line)
-    found = lambda pattern: next((m for m in map(pattern.search, seen) if m), None)
-    drawn, update, ahead = found(DRAWN), found(UPDATE), found(AHEAD)
-    if not drawn:
-        raise Error("a turn without a page draw: did a dialog open? Log: " + " | ".join(seen[-5:]))
+    device.send("key next" if forward else "key prev")
+    try:
+        drawn = device.wait(DRAWN.pattern, TURN_S, "page turn")
+    except Error:
+        if status(device)[0] == before:
+            return None
+        raise
+    # What follows the draw is the turn's own: its update, and phases that
+    # started late in it.
+    log = []
+    update = device.wait(f"{UPDATE.pattern}|{ANY_DRAWN.pattern}", 20, "panel update", log)
+    if not update[1]:
+        raise Error(f"a turn without a panel update: does the next page look the same? Log: {log[-1]}")
+    # Kinda draws the page after this one before it answers, however long
+    # that takes. So the next turn doesn't wait for it either.
+    after = []
+    page, _ = status(device, after)
+    ahead = next(filter(None, map(AHEAD.search, after)), None)
     return {
         "forward": forward,
-        "page": status(device)[0],
-        "draw_ms": int(drawn[2]),
-        "drawn_ahead": bool(drawn[3]),
+        "page": page,
+        "draw_ms": int(drawn[1]),
+        "drawn_ahead": bool(drawn[2]),
         "ahead_ms": int(ahead[1]) if ahead else None,
         "update": update[1],
         "update_ms": int(update[2]),
-        "late_us": [int(m[1]) for m in map(LATE.search, seen) if m],
+        "late_us": [int(m[1]) for m in map(LATE.search, log) if m],
     }
-
-
-def version():
-    """The commit the tools are at, as a label."""
-    try:
-        return subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "?"
 
 
 def run(args):
@@ -89,7 +87,7 @@ def run(args):
         device.restart_into(True)
         device.send(f"open {args.chapter} {args.offset} {args.book}", timeout=60)
         device.wait(UPDATE.pattern, 20, "panel update")
-        for _ in device.lines(2):
+        for _ in device.lines(SETTLE_S):
             pass
         start, look = status(device)
         turns = []
@@ -104,6 +102,9 @@ def run(args):
         # A setting changed by hand meanwhile would make the numbers useless.
         if status(device)[1] != look:
             raise Error("the settings changed during the run")
+        if not turns:
+            raise Error(f"no page turned from {start}: is it the book's only page?")
+        build = device.build
     finally:
         if sandbox:
             try:
@@ -111,7 +112,7 @@ def run(args):
             except Error as e:
                 print(f"Kinda still uses test copies of its files ({e}). Run: tools/remote.py sandbox off", file=sys.stderr)
         device.close()
-    result = {"label": args.label or version(), "book": args.book, "start": start, "look": look, "turns": turns}
+    result = {"label": args.label or build, "build": build, "book": args.book, "start": start, "look": look, "turns": turns}
     with open(args.output, "w") as file:
         json.dump(result, file, indent=1)
     print(f"{len(turns)} turns from {start}, saved to {args.output}")
@@ -132,8 +133,13 @@ def summary(results):
         draws, updates = medians(result)
         parts = [f"{len(draws)} draws, median {statistics.median(draws):g} ms, longest {max(draws)} ms"] if draws else []
         parts += [f"{kind} update {statistics.median(ms):g} ms ({len(ms)})" for kind, ms in sorted(updates.items())]
+        parts += [f"{ahead_count(result)} of {len(result['turns'])} turns drawn ahead"]
         parts += [f"{sum(len(t['late_us']) for t in result['turns'])} late phases"]
         print(f"{result['label']}: " + "; ".join(parts))
+
+
+def ahead_count(result):
+    return sum(t["drawn_ahead"] for t in result["turns"])
 
 
 def differences(a, b):
@@ -159,6 +165,11 @@ def compare(args):
         draw = [None if t["drawn_ahead"] else t["draw_ms"] for t in (x, y)]
         print(f"{i:4} {'>' if x['forward'] else '<'} {str(tuple(x['page'])):<22} {pair(*draw)}  {pair(x['ahead_ms'], y['ahead_ms'])}  {pair(x['update_ms'], y['update_ms'])}")
     summary([a, b])
+    # The same pages and settings, but not the same work.
+    if kinds := [i for i, (x, y) in enumerate(zip(a["turns"], b["turns"]), 1) if x["update"] != y["update"]]:
+        print(f"Another kind of panel update in turns {', '.join(map(str, kinds))}: don't compare their update times.")
+    if ahead_count(a) != ahead_count(b):
+        print(f"Turns drawn ahead went from {ahead_count(a)} to {ahead_count(b)}: a turn that isn't waits for its draw.")
 
 
 def main():
@@ -169,7 +180,7 @@ def main():
     p.add_argument("--chapter", type=int, default=0, help="the chapter to start in, from 0 (tools/remote.py status says which one is open)")
     p.add_argument("--offset", type=int, default=0, help="where in the chapter, in bytes of its text")
     p.add_argument("--turns", type=int, default=10, help="pages forward, then as many back")
-    p.add_argument("--label", help="a name for this build, else the commit checked out")
+    p.add_argument("--label", help="a name for this build, else its id: what sha256sum of its ELF file starts with")
     p.add_argument("--port", help="the serial port, if it isn't found")
     p.add_argument("-o", "--output", required=True, help="where to save the numbers (JSON)")
     p.set_defaults(run=run)
