@@ -1,5 +1,18 @@
 {
   "env": {
     "PONYTAIL_DEFAULT_MODE": "off"
+  },
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/clean-builds.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
   }
 }
