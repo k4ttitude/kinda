@@ -93,6 +93,7 @@ Kinda is written in Rust. The same UI code runs on the device and in the desktop
 | `sim/` | `kinda-sim` | Desktop simulator. It runs `kinda-ui` in an SDL2 window. |
 | `panel/` | `kinda-panel` | Panel images and waveform frames, built without hardware so the host can test them. |
 | `usb/` | `kinda-usb` | The USB drive's protocol and states, built without hardware so the host can test them. |
+| `remote/` | `kinda-remote` | The commands of the remote control for tests. Only firmware built with the `remote` feature has it. |
 | `fw/` | `kinda-fw` | The firmware. It is its own workspace for the `riscv32imafc-unknown-none-elf` target, pinned to esp-hal commit `4eafe04`. |
 | `design/` | | HTML mockups of every screen. |
 | `site/` | | Kinda's web page, which can also install the firmware. |
@@ -212,6 +213,44 @@ espflash flash --chip esp32s31 --flash-freq 80mhz --flash-mode qio --port /dev/t
 ```bash
 espflash monitor --chip esp32s31 --port /dev/ttyACM0
 ```
+
+### Test on the device
+
+Firmware built with the `remote` feature takes commands over the USB cable: taps, swipes, keys, and a few for tests. A normal build and the releases don't have it. The tools need only Python 3.
+
+1. In `fw/`, build with the feature, and flash as above:
+
+   ```bash
+   cargo build --release --features remote
+   ```
+
+2. Send commands from the repo's root. `help` lists them all, and `--log` prints the log:
+
+   ```bash
+   tools/remote.py key next
+   ```
+
+   ```bash
+   tools/remote.py --log 10 tap 342 600
+   ```
+
+3. Measure page turns: ten forward and ten back, from the start of a chapter.
+
+   ```bash
+   tools/page_bench.py run --book /books/a.epub --chapter 3 -o before.json
+   ```
+
+4. Flash the other build, measure again into `after.json`, and compare the two page by page:
+
+   ```bash
+   tools/page_bench.py compare before.json after.json
+   ```
+
+5. Go back to the normal build: run `cargo build --release` in `fw/`, and flash it.
+
+The benchmark leaves the reading place, stats and settings as they were. It restarts Kinda with test copies of them in `/.kinda-test/`, and deletes that folder at the end. If it's interrupted, `tools/remote.py sandbox off` does that. Commands sent without `sandbox on` act on the real files, as a finger would.
+
+`python3 tools/test_page_bench.py` tests the tools without a device.
 
 ### Releases
 

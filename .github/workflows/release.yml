@@ -32,7 +32,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (firmware)
         working-directory: fw
-        run: cargo clippy --release -- -D warnings
+        run: |
+          cargo clippy --release -- -D warnings
+          # The test build's remote control. The released image is built without it, below.
+          cargo clippy --release --features remote -- -D warnings
 
   release:
     needs: check
