@@ -47,11 +47,20 @@ pub struct SdStorage<'d> {
 
 /// What tells one card from another. Cheap cards may share the id register,
 /// so the size and the volume's serial number count too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct CardId {
     cid: [u32; 4],
     blocks: Option<u32>,
     volume: u32,
+}
+
+impl CardId {
+    /// Whether both are the same card with the same volume. A size that
+    /// couldn't be read says nothing.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let sizes_differ = self.blocks.zip(other.blocks).is_some_and(|(a, b)| a != b);
+        self.cid == other.cid && self.volume == other.volume && !sizes_differ
+    }
 }
 
 /// The card, when nothing else holds it any more.
@@ -130,6 +139,12 @@ impl<'d> SdStorage<'d> {
     pub fn id(&self) -> CardId {
         let card = self.card.borrow();
         CardId { cid: card.cid(), blocks: card.blocks(), volume: self.volume }
+    }
+
+    /// Refuses every read and write from now on: the card has to be mounted
+    /// again.
+    pub fn refuse(&mut self) {
+        self.card.borrow_mut().refuse();
     }
 
     /// Lets go of a card that was out, and of all that's remembered of it.

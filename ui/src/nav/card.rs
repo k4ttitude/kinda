@@ -6,11 +6,16 @@
 //! and what couldn't be saved waits in memory. Every other screen goes to
 //! Home, which says there's no card.
 
-use alloc::string::String;
+use alloc::{rc::Rc, string::String};
 
 use super::{DeviceChanges, Drive, Overlay, Refresh, Screen, Ui, save_typography_to, stats::Noted};
 use crate::{
-    reader::{OpenError, engine::Render, layout::Settings, progress},
+    reader::{
+        OpenError,
+        engine::{FontEngine, Render},
+        layout::Settings,
+        progress,
+    },
     ruled,
     screens::{LibraryPage, RowState, Shelf},
     statusbar::{self, Changes},
@@ -83,8 +88,11 @@ impl<S: Storage> Ui<S> {
     }
 
     /// A card came, mounted as `storage`. Call it also when the card was
-    /// back before `card_gone`.
-    pub fn card_came(&mut self, storage: S, came: Came) {
+    /// back before `card_gone`. False if the card didn't answer long enough
+    /// to be read: what this remembers may differ from what's on it, so it
+    /// has to be refused, mounted again and passed here once more.
+    #[must_use]
+    pub fn card_came(&mut self, storage: S, came: Came) -> bool {
         let was_out = core::mem::take(&mut self.card_out);
         match came {
             Came::First => self.start_over(storage),
@@ -96,13 +104,14 @@ impl<S: Storage> Ui<S> {
             }
             Came::Same => {
                 if let Err(storage) = self.same_card(storage, was_out) {
-                    // Out again before it was read: all that waits still
-                    // waits, and the firmware notices the card once more.
+                    // All that waits still waits.
                     self.storage = storage;
                     self.card_out = true;
+                    return false;
                 }
             }
         }
+        true
     }
 
     /// The card is back, perhaps changed on a PC: saves what waited, then
@@ -163,6 +172,11 @@ impl<S: Storage> Ui<S> {
         }
         if core::mem::take(&mut self.fonts_doubtful) {
             // Fonts were asked for while the card was out: load them again.
+            // The reader lets go of the old ones first: two sets of fonts
+            // may not fit in the heap.
+            if let Some(reader) = &mut self.reader {
+                reader.set_engine(Rc::new(FontEngine::builtin()));
+            }
             self.engine = None;
             self.restyle = self.reader.is_some();
         }
@@ -184,9 +198,12 @@ impl<S: Storage> Ui<S> {
         } else if was_out || reading || from_card(&top) || self.status_bar != old.3 {
             self.stack.clear();
             self.stack.push(Screen::Home);
+            self.waiting = None;
             self.mark(Refresh::Screen);
         }
         if let Screen::Library { page } = self.screen() {
+            // A job may name a book by its place in the old list.
+            self.waiting = None;
             self.fill_library_page(page);
             self.mark(Refresh::Screen);
         }
@@ -212,9 +229,10 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Whether the reading history on the card is the one the tracker last
-    /// read or wrote.
+    /// read or wrote. One that can't be read counts as another: keeping the
+    /// file is worth more than the minutes that are only in memory.
     fn history_is_ours(&self, storage: &mut S) -> Result<bool, CardOut> {
-        match super::stats::history_mark(storage) {
+        match super::stats::history_mark(storage).or_else(|_| super::stats::history_mark(storage)) {
             Ok(mark) => Ok(self.stats.is_some() && mark == self.history_seen),
             Err(StorageError::NoCard) => Err(CardOut),
             Err(StorageError::Io | StorageError::NotFound | StorageError::TooBig) => Ok(false),
@@ -312,7 +330,7 @@ mod tests {
             assert_eq!((ui.screen(), ui.shelf.state), (Screen::Home, RowState::NoCard), "{screen:?}");
             assert!(ui.shelf.current.is_none());
             assert_eq!(rendered(&mut ui), Some(Refresh::Screen));
-            ui.card_came(card, Came::Same);
+            assert!(ui.card_came(card, Came::Same));
             assert_eq!(ui.screen(), Screen::Home);
             assert_eq!(ui.shelf.current.as_ref().map(|r| r.path.as_str()), Some(BOOK));
         }
@@ -336,7 +354,7 @@ mod tests {
 
         let at = place(&ui);
         assert_ne!(saved_place(&card), Some(at));
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!((ui.screen(), ui.overlay(), place(&ui)), (Screen::Reader, None, at));
         assert_eq!(saved_place(ui.storage_mut()), Some(at), "the place that waited is saved");
     }
@@ -356,7 +374,7 @@ mod tests {
         rendered(&mut ui);
         assert!(last > 0);
         assert_eq!((ui.screen(), ui.overlay(), place(&ui)), (Screen::Reader, Some(Overlay::CardOut), at));
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         ui.act(Action::Open(Screen::GoTo { mode: super::super::GoMode::Percent, value: 0 }));
         ui.act(Action::GoStep(100));
         ui.act(Action::GoConfirm);
@@ -370,7 +388,7 @@ mod tests {
         turn(&mut ui, 2);
         let at = place(&ui);
         let card = core::mem::take(ui.storage_mut());
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         let Ok(refresh) = ui.render(&mut NullTarget);
         assert_eq!((refresh, ui.screen(), place(&ui)), (None, Screen::Reader, at));
 
@@ -380,7 +398,7 @@ mod tests {
         rendered(&mut ui);
         let mut card = core::mem::take(ui.storage_mut());
         card.files.insert("/new.txt".into(), b"hello".to_vec());
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.screen(), Screen::Settings);
         ui.act(Action::Back);
         assert!(ui.shelf.row.iter().any(|r| r.path == "/new.txt"));
@@ -398,7 +416,7 @@ mod tests {
                 None => card.files.remove(BOOK),
             };
             let before = saved_place(&card);
-            ui.card_came(card, Came::Same);
+            assert!(ui.card_came(card, Came::Same));
             assert_eq!(ui.screen(), Screen::Home);
             assert!(ui.reader().is_none());
             assert_eq!(saved_place(ui.storage_mut()), before, "the old text's place isn't saved over it");
@@ -410,7 +428,7 @@ mod tests {
         let mut ui = reading();
         let mut card = pull(&mut ui);
         card.files.get_mut(BOOK).unwrap().iter_mut().rev().take(5).for_each(|b| *b = b'x');
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.screen(), Screen::Home);
     }
 
@@ -428,7 +446,7 @@ mod tests {
         ui.handle(Event::PullUp);
         let brightness = ui.light().brightness;
 
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.screen(), Screen::Reader);
         let on_card = Device::load(ui.storage_mut()).unwrap();
         for device in [&ui.device, &on_card] {
@@ -451,7 +469,7 @@ mod tests {
         ui.handle(Event::Key(Key::Home));
         assert_eq!((ui.screen(), ui.shelf.state), (Screen::Home, RowState::NoCard));
         card.fail_writes = false;
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.stats.as_ref().unwrap().book(BOOK).map(|b| b.minutes), Some(3));
         assert_ne!(saved_place(ui.storage_mut()), None, "and the place");
     }
@@ -464,7 +482,7 @@ mod tests {
         let size = ui.settings.size;
         assert!(ui.step(super::super::Stepped::Size, 4));
         ui.persist();
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.settings.size, size + 4);
         assert_eq!(Ui::new(core::mem::take(ui.storage_mut())).settings.size, size + 4);
     }
@@ -483,7 +501,7 @@ mod tests {
         // The other card even has a book at the same path.
         let other = MemStorage::with(&[(BOOK, b"Another book."), ("/.kinda/state.json", br#"{"recent":[]}"#)]);
         let files = other.files.clone();
-        ui.card_came(other, Came::Other);
+        assert!(ui.card_came(other, Came::Other));
         assert_eq!(ui.screen(), Screen::Home);
         rendered(&mut ui);
         ui.persist();
@@ -504,7 +522,7 @@ mod tests {
     fn a_card_that_goes_again_while_its_read_changes_nothing() {
         let mut ui = reading();
         pull(&mut ui);
-        ui.card_came(MemStorage::no_card(), Came::Same);
+        assert!(!ui.card_came(MemStorage::no_card(), Came::Same), "not taken");
         assert_eq!((ui.screen(), ui.card_out), (Screen::Reader, true));
     }
 
@@ -528,7 +546,7 @@ mod tests {
         for told in [true, false] {
             let swap = |ui: &mut Ui| {
                 let card = if told { pull(ui) } else { core::mem::take(ui.storage_mut()) };
-                ui.card_came(card, Came::Same);
+                assert!(ui.card_came(card, Came::Same));
             };
             // Back to it from a book, opened from the list or its details.
             for details in [false, true] {
@@ -561,7 +579,7 @@ mod tests {
         ui.act(Action::OpenBook(1));
         rendered(&mut ui);
         assert_eq!(ui.screen(), Screen::Notice);
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(ui.screen(), Screen::Home);
         assert!(!ui.shelf.row.is_empty());
     }
@@ -576,11 +594,11 @@ mod tests {
         ui.step(super::super::Stepped::Size, 4);
         ui.handle(Event::Key(Key::Home));
         for _ in 0..2 {
-            ui.card_came(MemStorage::no_card(), Came::Same);
+            assert!(!ui.card_came(MemStorage::no_card(), Came::Same), "not taken");
             assert!(ui.card_out);
             ui.card_gone();
         }
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         assert_eq!(saved_place(ui.storage_mut()), Some(at));
         assert_eq!(Ui::new(core::mem::take(ui.storage_mut())).settings.size, size);
     }
@@ -596,7 +614,7 @@ mod tests {
         turn(&mut ui, 1);
         let mut card = pull(&mut ui);
         card.files.insert(HISTORY.into(), br#"{"last_session":9,"minutes":5000,"goal_min":45,"days":[],"books":[]}"#.to_vec());
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         ui.set_time(Some(nine.plus_minutes(5)));
         turn(&mut ui, 1);
         ui.handle(Event::Key(Key::Home));
@@ -611,7 +629,7 @@ mod tests {
         turn(&mut ui, 1);
         let mut card = pull(&mut ui);
         progress::update_state(&mut card, |state| (state.size, state.justify) = (Some(40), Some(false))).unwrap();
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         rendered(&mut ui);
         assert_eq!((ui.screen(), ui.settings.size, ui.settings.justify), (Screen::Reader, 40, false));
         ui.act(Action::SetHyphenation(!ui.settings.hyphenate));
@@ -635,13 +653,13 @@ mod tests {
         let card = pull(&mut ui);
         let other = crate::fonts::Family { name: "Other".into(), ..card_font.clone() };
         ui.pick_font(&other);
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         rendered(&mut ui);
         assert_eq!(ui.engine().family(), card_font.name, "the card's font is back");
         // The built-in one works without it, and stays.
         let card = pull(&mut ui);
         ui.pick_font(&family);
-        ui.card_came(card, Came::Same);
+        assert!(ui.card_came(card, Came::Same));
         rendered(&mut ui);
         assert_eq!(ui.engine().family(), crate::fonts::BUILTIN);
         assert_eq!(Ui::new(core::mem::take(ui.storage_mut())).engine().family(), crate::fonts::BUILTIN);

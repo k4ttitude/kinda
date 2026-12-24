@@ -292,7 +292,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         ui.storage_mut().out = true;
                         ui.card_gone();
                     } else {
-                        ui.card_came(DirStorage::new(sd.clone()), Came::Same);
+                        println!("card read: {}", ui.card_came(DirStorage::new(sd.clone()), Came::Same));
                     }
                 }
                 SdlEvent::KeyDown { keycode: Some(Keycode::U), repeat: false, .. } => match ui.screen() {
@@ -640,7 +640,7 @@ fn card_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
                 ui.card_gone();
             }
             1 => ui.handle(Event::Key(Key::Home)),
-            _ => ui.card_came(DirStorage::new(card.clone()), Came::Same),
+            _ => assert!(ui.card_came(DirStorage::new(card.clone()), Came::Same), "the folder can be read"),
         }
         let (refresh, modeled) = settle(&mut ui, &mut fb, &mut model, &mut ms);
         let path = dir.join(format!("{:02}-{name}.pgm", n + i));

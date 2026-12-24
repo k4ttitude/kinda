@@ -89,6 +89,8 @@ const GAUGE_POLL: Duration = Duration::from_secs(30);
 /// counts on from the main crystal: even 50 ppm off, that's 0.2 s an hour,
 /// so an hour keeps the shown minute right at one 0.3 ms read.
 const RTC_SYNC: Duration = Duration::from_secs(60 * 60);
+/// A mounted card that lasts this long is a good one.
+const HELD: Duration = Duration::from_secs(3);
 /// A look for a card that takes longer than this gets a line in the log: the
 /// input poller stops meanwhile.
 const SLOW_LOOK: Duration = Duration::from_millis(20);
@@ -255,12 +257,15 @@ struct Mounted<'d> {
     watch: Watch,
     /// When to ask next.
     due: Instant,
+    /// When it was mounted, and how the tries before that went.
+    since: Instant,
+    slot: Slot,
 }
 
 impl<'d> Mounted<'d> {
-    fn new(storage: storage::SdStorage<'d>) -> Self {
+    fn new(storage: storage::SdStorage<'d>, slot: Slot) -> Self {
         let watch = Watch::new();
-        Self { storage, due: after_ms(watch.idle_ms()), watch }
+        Self { storage, due: after_ms(watch.idle_ms()), watch, since: Instant::now(), slot }
     }
 
     /// Asks the card, if it's time to. False once it's gone, also if it's
@@ -336,13 +341,19 @@ impl<'d> Card<'d> {
             gone = true;
             let Card::Mounted(m) = core::mem::replace(self, Card::Lent) else { return CardChange::None };
             let last = Some(m.storage.id());
+            let (mut slot, held) = (m.slot, m.since.elapsed() >= HELD);
             // Always the only holder: the disk under it went with the mount.
             let Some(card) = m.storage.abandon() else { return CardChange::Gone };
             log::warn!("sd: the card is out");
-            let mut seeker = Seeker::new(card, Slot::new(), last);
-            // Perhaps it's back already.
-            seeker.due = Instant::now();
-            *self = Card::Missing(seeker);
+            *self = Card::Missing(if held {
+                // Perhaps it's back already.
+                Seeker { due: Instant::now(), ..Seeker::new(card, Slot::new(), last) }
+            } else {
+                // Gone right after it came, perhaps again and again: each
+                // round takes a while, so the next one comes later.
+                slot.cant_read();
+                Seeker::new(card, slot, last)
+            });
         }
         let nothing_new = if gone { CardChange::Gone } else { CardChange::None };
         let Card::Missing(seeker) = self else { return nothing_new };
@@ -354,7 +365,7 @@ impl<'d> Card<'d> {
             Card::Mounted(m) => {
                 let came = match last {
                     None => Came::First,
-                    Some(id) if id == m.storage.id() => Came::Same,
+                    Some(id) if id.is_same(&m.storage.id()) => Came::Same,
                     Some(_) => Came::Other,
                 };
                 CardChange::Came(Card::Mounted(m), came)
@@ -383,7 +394,8 @@ impl<'d> Card<'d> {
     /// Whether there's a card to share. Looks for one if there was none.
     fn found(&mut self) -> bool {
         match self {
-            Card::Mounted(m) => m.storage.answers(),
+            // `settle_card` asked it just now, and `lend` identifies it again.
+            Card::Mounted(m) => !m.storage.lost(),
             Card::Missing(seeker) => seeker.card.init(|| true).inspect_err(|e| log::warn!("usb: no card ({e:?})")).is_ok(),
             Card::Lent => false,
         }
@@ -510,7 +522,7 @@ fn mount_card(mut card: sd::Card<'_>, mut slot: Slot, last: Option<storage::Card
     match storage::SdStorage::mount(card, start, sectors) {
         Ok(s) => {
             log::info!("sd: mounted in {} ms", started.elapsed().as_millis());
-            Card::Mounted(Mounted::new(s))
+            Card::Mounted(Mounted::new(s, slot))
         }
         Err((e, card)) => {
             log::warn!("sd: mount failed ({e:?})");
@@ -1242,7 +1254,12 @@ fn update_card(ui: &mut Ui<Card<'_>>) -> bool {
         CardChange::Gone => ui.card_gone(),
         CardChange::Came(card, came) => {
             log::info!("sd: a card came ({came:?})");
-            ui.card_came(card, came);
+            if !ui.card_came(card, came)
+                && let Card::Mounted(m) = ui.storage_mut()
+            {
+                log::warn!("sd: the card went before it was read");
+                m.storage.refuse();
+            }
         }
     }
     true
@@ -1309,9 +1326,13 @@ fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge
 /// Or Kinda goes to sleep: `power` is signaled, and the card is stored and no
 /// longer used.
 async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Option<usb::Port<'_>>, critical: &mut bool) {
+    let shown = (ui.screen(), ui.overlay(), ui.modal());
     settle_card(ui);
     if !ui.wants_drive() {
-        // A card was put in just now, and the UI started over with it.
+        // A card was put in or taken out just now, and Home shows. Taps that
+        // queued while the drive's screen was drawn didn't aim at that.
+        handle_queued(ui, view.links, shown);
+        view.links.drop_presses.signal(Dropped::AllButPowerHold);
         return;
     }
     if !ui.storage_mut().found() {
