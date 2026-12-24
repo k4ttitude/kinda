@@ -1,0 +1,173 @@
+//! Test copies of Kinda's own files, so a test changes nothing of the
+//! user's: writes to `/.kinda/` go to `/.kinda-test/`, and reads look there
+//! first. A test so starts from the user's settings, fonts and covers, and
+//! `/.kinda/` is never written.
+
+use alloc::{format, string::String, vec::Vec};
+
+use kinda_ui::storage::{Storage, StorageError};
+
+/// Kinda's folder.
+const REAL: &str = "/.kinda/";
+/// Where a test's files go. Hidden from the library, as every folder with a
+/// dot is.
+pub const TEST_DIR: &str = "/.kinda-test";
+
+/// Storage that keeps `/.kinda/` as it is while `on`.
+pub struct Sandbox<S> {
+    pub inner: S,
+    on: bool,
+}
+
+/// `path` in the test folder, if it's in Kinda's.
+fn test_path(path: &str) -> Option<String> {
+    path.strip_prefix(REAL).map(|rest| format!("{TEST_DIR}/{rest}"))
+}
+
+impl<S: Storage> Sandbox<S> {
+    pub fn new(inner: S, on: bool) -> Self {
+        Self { inner, on }
+    }
+
+    /// The path to read `path` from.
+    fn source(&mut self, path: &str) -> String {
+        match test_path(path).filter(|_| self.on) {
+            Some(test) if self.inner.size(&test).is_ok() => test,
+            _ => String::from(path),
+        }
+    }
+}
+
+impl<S: Storage> Storage for Sandbox<S> {
+    fn books(&mut self) -> Result<Vec<String>, StorageError> {
+        self.inner.books()
+    }
+
+    fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+        self.inner.fonts()
+    }
+
+    fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError> {
+        self.inner.files(dir, keep, max)
+    }
+
+    /// Deleting only happens in the test folder; a book isn't deleted at
+    /// all, and that's an error, so a test can't miss it.
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        match test_path(path) {
+            _ if !self.on => self.inner.remove(path),
+            Some(test) => self.inner.remove(&test),
+            None => Err(StorageError::Io),
+        }
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        let path = self.source(path);
+        self.inner.size(&path)
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        let path = self.source(path);
+        self.inner.read_at(&path, offset, buf)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        match test_path(path) {
+            _ if !self.on => self.inner.write(path, data),
+            Some(test) => self.inner.write(&test, data),
+            None => Err(StorageError::Io),
+        }
+    }
+
+    fn close(&mut self) {
+        self.inner.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeMap;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Files(BTreeMap<String, Vec<u8>>);
+
+    impl Storage for Files {
+        fn books(&mut self) -> Result<Vec<String>, StorageError> {
+            Ok(Vec::new())
+        }
+
+        fn fonts(&mut self) -> Result<Vec<String>, StorageError> {
+            Ok(Vec::new())
+        }
+
+        fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+            Ok(Vec::new())
+        }
+
+        fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+            self.0.remove(path);
+            Ok(())
+        }
+
+        fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+            self.0.get(path).map(|d| d.len() as u64).ok_or(StorageError::NotFound)
+        }
+
+        fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+            let data = self.0.get(path).ok_or(StorageError::NotFound)?;
+            let from = data.get(offset as usize..).unwrap_or_default();
+            let n = buf.len().min(from.len());
+            buf[..n].copy_from_slice(&from[..n]);
+            Ok(n)
+        }
+
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+            self.0.insert(path.into(), data.into());
+            Ok(())
+        }
+    }
+
+    const STATE: &str = "/.kinda/state.json";
+
+    fn card() -> Files {
+        Files([(STATE.into(), b"mine".to_vec()), ("/a.epub".into(), b"book".to_vec())].into())
+    }
+
+    #[test]
+    fn a_test_reads_the_users_files_and_writes_its_own() {
+        let mut s = Sandbox::new(card(), true);
+        assert_eq!(s.read(STATE).unwrap(), b"mine");
+        s.write(STATE, b"test").unwrap();
+        assert_eq!(s.read(STATE).unwrap(), b"test");
+        s.write("/.kinda/progress/1.json", b"new").unwrap();
+        s.remove(STATE).unwrap();
+        assert_eq!(s.read(STATE).unwrap(), b"mine", "without its own it sees the user's again");
+        assert_eq!(s.write("/a.epub", b""), Err(StorageError::Io));
+        assert_eq!(s.remove("/a.epub"), Err(StorageError::Io));
+        assert_eq!(s.read("/a.epub").unwrap(), b"book");
+        // Next to what the test made, the card is as it was.
+        let mut files = s.inner.0;
+        files.retain(|path, _| !path.starts_with(TEST_DIR));
+        assert_eq!(files, card().0);
+    }
+
+    #[test]
+    fn switched_off_it_changes_nothing() {
+        let mut s = Sandbox::new(card(), false);
+        s.inner.write("/.kinda-test/state.json", b"old test").unwrap();
+        assert_eq!(s.read(STATE).unwrap(), b"mine");
+        s.write(STATE, b"mine too").unwrap();
+        s.remove("/a.epub").unwrap();
+        assert_eq!(s.inner.0.get(STATE).unwrap(), b"mine too");
+        assert!(!s.inner.0.contains_key("/a.epub"));
+    }
+
+    #[test]
+    fn only_kindas_folder_is_moved() {
+        assert_eq!(test_path("/.kinda/a/b"), Some("/.kinda-test/a/b".into()));
+        assert_eq!(test_path("/.kinda-test/a"), None);
+        assert_eq!(test_path("/books/.kinda/a"), None);
+    }
+}

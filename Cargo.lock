@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kinda-remote"
+version = "0.6.1"
+dependencies = [
+ "embedded-graphics",
+ "kinda-ui",
+]
+
+[[package]]
 name = "kinda-sim"
 version = "0.6.1"
 dependencies = [

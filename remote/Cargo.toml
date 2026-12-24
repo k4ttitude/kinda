@@ -1,0 +1,14 @@
+[package]
+name = "kinda-remote"
+description = "Kinda's test remote control: the commands a PC sends over the serial port, without hardware, so the host can test them."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+embedded-graphics.workspace = true
+kinda-ui = { path = "../ui" }
+
+[lints]
+workspace = true
