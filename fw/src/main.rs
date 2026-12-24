@@ -1119,7 +1119,6 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
             if let Err(e) = card.wait_stored() {
                 log::warn!("usb: the card may not have stored the last blocks ({e:?})");
             }
-            log::info!("usb: over ({end:?}), the port has the log again");
             end
         }
         // The port is only gone after a session, and Kinda restarts then.
@@ -1135,8 +1134,8 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
         return;
     }
     view.redraw(ui).await;
-    // The panel is off after its update. For the log's last lines.
-    Timer::after(Duration::from_millis(50)).await;
+    // The panel is off after its update. The port is back at once, but log
+    // lines only show again after the restart.
     esp_hal::system::software_reset();
 }
 

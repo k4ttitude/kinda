@@ -31,12 +31,12 @@ impl<S: Storage> Ui<S> {
         self.screen() == Screen::UsbDrive(Drive::Waiting) && !self.card_lent
     }
 
-    /// Saves everything and closes the card, for good: this `Ui` reads and
-    /// writes no file after it.
+    /// Saves everything, for good: this `Ui` reads and writes no file after
+    /// it. Whoever takes the card out of the storage closes it, and hears if
+    /// that fails.
     pub fn lend_card(&mut self) {
         self.close_session();
         self.flush();
-        self.storage.close();
         self.card_lent = true;
         self.drive_left = false;
     }
@@ -52,6 +52,8 @@ impl<S: Storage> Ui<S> {
         let shown = self.stack.iter_mut().find(|s| matches!(s, Screen::UsbDrive(_)));
         if let Some(screen) = shown.filter(|s| **s != Screen::UsbDrive(drive)) {
             *screen = Screen::UsbDrive(drive);
+            // The sleep time counts from here: the user has yet to read it.
+            self.input_ms = self.clock_ms;
             self.mark(Refresh::Screen);
         }
     }
@@ -197,6 +199,17 @@ mod tests {
         assert!(!ui.wants_sleep());
         ui.handle(Event::KeyHold(Key::Power));
         assert!(ui.wants_sleep(), "holding POWER still sleeps");
+    }
+
+    #[test]
+    fn an_error_after_a_long_copy_stays_to_be_read() {
+        let mut ui = lent();
+        ui.set_drive(Drive::Connected);
+        ui.tick(3 * 3_600_000);
+        ui.set_drive(Drive::Failed);
+        ui.tick(3 * 3_600_000 + 1000);
+        assert!(!ui.wants_sleep());
+        assert!(ui.deadline().is_some(), "but not for ever");
     }
 
     #[test]

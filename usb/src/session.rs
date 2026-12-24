@@ -85,8 +85,8 @@ impl Session {
         // which a sleeping PC gives too. So the charger has to agree.
         if self.connected && self.suspended {
             if self.stopped {
-                // "Safely remove" in Linux file managers: the PC stops the
-                // disk and switches the port off, without an eject.
+                // "Safely remove" in Linux file managers (udisks): the PC
+                // stops the disk without an eject and switches the port off.
                 self.finish(End::Ejected);
             } else if self.power == Some(false) {
                 self.finish(End::Unplugged);

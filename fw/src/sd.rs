@@ -153,6 +153,14 @@ fn identify(slot: &mut Slot<'_, 0, Blocking>) -> Result<Identity, SdError> {
     Ok(Identity { block_addressed, rca, cid, blocks })
 }
 
+/// The card's status in its answer to the stop command (CMD12) that ended the
+/// last transfer. The controller keeps it in its second response register,
+/// which esp-hal doesn't return.
+fn stop_status() -> u32 {
+    // SAFETY: only reads a register that reading doesn't change.
+    unsafe { &*esp32s31::SDHOST::ptr() }.resp1().read().bits()
+}
+
 impl<'d> Card<'d> {
     /// The slot with no card found in it yet: `init` looks for one.
     pub fn new(slot: Slot<'d, 0, Blocking>, bounce: &'static mut Bounce) -> Self {
@@ -279,9 +287,14 @@ impl<'d> Card<'d> {
                 let cmd = if blocks == 1 { 17 } else { 18 };
                 self.slot.read_blocks_blocking(cmd, arg, dma, BLOCK as u16, blocks as u32)
             };
+            // For more than one block the controller stops the transfer
+            // itself, and only the card's answer to that tells of blocks it
+            // couldn't store so far. Not for reads: a card may report the
+            // end of the card when its last block is read.
+            let result = result.map(|r| if write && blocks > 1 { r[0] | stop_status() } else { r[0] });
             let result = match result {
-                Ok(r) if r[0] & R1_ERRORS != 0 => {
-                    log::warn!("sd: card status {:#010x} at block {lba}", r[0]);
+                Ok(r) if r & R1_ERRORS != 0 => {
+                    log::warn!("sd: card status {r:#010x} at block {lba}");
                     Err(SdError::Bus(Error::ResponseError))
                 }
                 Ok(_) => Ok(()),
@@ -299,7 +312,7 @@ impl<'d> Card<'d> {
         }
     }
 
-    /// The bounce buffer, for `read_bounce` and `write_bounce`.
+    /// The bounce buffer, for `read_bounce` and `store_bounce`.
     pub fn bounce(&mut self) -> &mut [u8] {
         &mut self.bounce.0
     }
@@ -309,9 +322,19 @@ impl<'d> Card<'d> {
         self.transfer(false, lba, blocks)
     }
 
-    /// Writes up to `BOUNCE_BLOCKS` blocks from the bounce buffer at `lba`.
-    pub fn write_bounce(&mut self, lba: u32, blocks: usize) -> Result<(), SdError> {
-        self.transfer(true, lba, blocks)
+    /// Writes up to `BOUNCE_BLOCKS` blocks from the bounce buffer at `lba`,
+    /// and returns once the card has stored them. A card reports a block it
+    /// couldn't store only on a later command, so this asks while the data
+    /// is still here, and writes it once more if it has to.
+    pub fn store_bounce(&mut self, lba: u32, blocks: usize) -> Result<(), SdError> {
+        self.transfer(true, lba, blocks)?;
+        match self.wait_stored() {
+            Err(SdError::Bus(_)) => {
+                self.transfer(true, lba, blocks)?;
+                self.wait_stored()
+            }
+            result => result,
+        }
     }
 
     /// Reads whole blocks from `lba` into `out` (a multiple of 512 bytes).

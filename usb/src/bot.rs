@@ -5,8 +5,6 @@
 pub const COMMAND_LEN: usize = 31;
 /// Bytes in a status wrapper.
 pub const STATUS_LEN: usize = 13;
-/// The class request that asks to drop everything and wait for a new command.
-pub const REQUEST_RESET: u8 = 0xFF;
 /// The class request for the highest logical unit number.
 pub const REQUEST_MAX_LUN: u8 = 0xFE;
 

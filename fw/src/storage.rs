@@ -81,11 +81,11 @@ impl<'d> SdStorage<'d> {
     }
 
     /// Unmounts the volume and gives the card back, with every write on it.
-    /// `None` if a write is still in memory because the card didn't take it.
+    /// `None` if a write is still in memory because the card didn't take it,
+    /// or after `close`, when nobody can tell.
     pub fn into_card(mut self) -> Option<Card<'d>> {
-        if let Some(fs) = &self.fs
-            && let Err(e) = fs.flush()
-        {
+        // `close` alone wouldn't do: it can only log that a write failed.
+        if let Err(e) = self.fs.as_ref()?.flush() {
             log::error!("sd: the last writes failed ({e:?})");
             return None;
         }

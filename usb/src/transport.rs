@@ -43,7 +43,8 @@ pub trait Card {
     fn buffer(&mut self) -> &mut [u8];
     /// Reads `run` into the start of the buffer, which has room for it.
     fn read(&mut self, run: Blocks) -> Result<(), CardError>;
-    /// Writes `run` from the start of the buffer.
+    /// Writes `run` from the start of the buffer, and returns once the card
+    /// has stored it. A later call never reports an error of this one.
     fn write(&mut self, run: Blocks) -> Result<(), CardError>;
     /// Waits until the card has stored every write.
     fn sync(&mut self) -> Result<(), CardError>;

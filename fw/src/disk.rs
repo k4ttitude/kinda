@@ -298,12 +298,13 @@ impl Write for Disk<'_> {
                 end += 1;
             }
             self.card.borrow_mut().write(first, &run)?;
-            for &i in &order[k..end] {
-                self.cache.dirty[i] = false;
-            }
             k = end;
         }
-        self.card.borrow_mut().wait_ready()?;
+        self.card.borrow_mut().wait_stored()?;
+        // Only now: after an error the next flush writes them all again.
+        for i in order {
+            self.cache.dirty[i] = false;
+        }
         Ok(())
     }
 }

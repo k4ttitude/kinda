@@ -64,7 +64,8 @@ const CONTROL_PACKET: usize = 64;
 /// of the eject has to leave, and PCs ask once more whether a disk is there.
 const EJECT_GRACE: Duration = Duration::from_millis(500);
 /// How long a command that runs when Kinda wants the card back gets to end.
-/// The longest real ones, 1 MB, take about 100 ms.
+/// Linux sends 120 KB at a time, which takes about 35 ms to write; 1 MB would
+/// take 300 ms (3.6 MB/s, measured).
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The peripherals a session takes.
@@ -133,7 +134,7 @@ impl<'d> Route<'d> {
 
 impl Drop for Route<'_> {
     fn drop(&mut self) {
-        // Then the pin is released, as it is from boot until a session.
+        // The pin stays driven, high, until the restart releases it.
         self.0.set_high();
     }
 }
@@ -175,10 +176,10 @@ impl Handler for Control<'_> {
         if !self.is_ours(req) {
             return None;
         }
-        if req.request == bot::REQUEST_RESET && req.length == 0 {
-            self.link.abort.signal(());
-            return Some(OutResponse::Accepted);
-        }
+        // Also the class's own reset (0xFF). After it the PC restarts the
+        // packet numbering of both endpoints, which the driver can't, and an
+        // answer may still wait to be sent. Refused, the PC resets the port
+        // instead, and that clears everything.
         Some(OutResponse::Rejected)
     }
 
@@ -215,10 +216,13 @@ impl<I: EndpointIn, O: EndpointOut> Pipe for Bulk<I, O> {
 
 /// The SD card, with its bounce buffer in internal SRAM as the transfer
 /// buffer: a block goes from the card's DMA to the USB FIFO without a copy
-/// in between.
+/// in between. The card and USB take turns, at 11 and 10 MB/s, so a PC reads
+/// 5 MB/s (measured).
 ///
-/// Each transfer blocks for up to 3 ms (32 KB at 25 MHz, 4 bits), as every
-/// use of the SD driver does.
+/// Each transfer blocks, as every use of the SD driver does: a read for
+/// about 3 ms (32 KB at 25 MHz, 4 bits), a write also while the card stores
+/// it, which may take 500 ms, and an error for as long as it takes to
+/// identify the card again, up to 1.5 s.
 struct SharedCard<'a, 'd>(&'a mut sd::Card<'d>);
 
 fn card_error(e: SdError) -> CardError {
@@ -238,7 +242,7 @@ impl transport::Card for SharedCard<'_, '_> {
     }
 
     fn write(&mut self, run: Blocks) -> Result<(), CardError> {
-        self.0.write_bounce(run.first, usize::from(run.count)).map_err(card_error)
+        self.0.store_bounce(run.first, usize::from(run.count)).map_err(card_error)
     }
 
     fn sync(&mut self) -> Result<(), CardError> {
@@ -299,10 +303,10 @@ pub async fn run(port: Port<'_>, card: &mut sd::Card<'_>, blocks: u32, link: &Li
     builder.handler(&mut control);
     let mut device = builder.build();
 
+    log::info!("usb: the port is a drive of {blocks} blocks from here on, without a log");
     // Last, so it's dropped first: the PC sees the cable go before the
     // controller does.
     let _route = Route::to_controller(port.switch);
-    log::info!("usb: the port is a drive of {blocks} blocks now, without a log");
     let serve = serve(Bulk { to_pc, from_pc }, Disk::new(blocks, serial), SharedCard(card), link);
     match select(device.run(), serve).await {
         Either::First(never) => never,
@@ -345,7 +349,6 @@ async fn serve<I: EndpointIn, O: EndpointOut>(mut bulk: Bulk<I, O>, mut disk: Di
             let Some(command) = packet.get(..n).and_then(bot::Command::parse) else {
                 // The PC gets no answer, and resets the device when it has
                 // waited long enough.
-                log::warn!("usb: {n} bytes that are no command");
                 continue;
             };
             let run = transport::execute(&mut disk, &command, &mut bulk, &mut card, &mut packet);
