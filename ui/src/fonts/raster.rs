@@ -94,7 +94,7 @@ impl<'a> From<&'a Bitmap> for Coverage<'a> {
 
 /// Rasterizes glyphs, reusing its outline and coverage buffers and zeno's
 /// scratch memory between them. `render` allocates nothing once the buffers
-/// have grown: the device's heap is a first-fit list in PSRAM, where an
+/// have grown: the device's heap was a first-fit list in PSRAM then, where an
 /// allocation and a free per glyph took about 13 ms a page in the
 /// profiler's two allocator call sites on a round 1 M6 build (2026-12-11),
 /// against none on the build before.

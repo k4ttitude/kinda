@@ -26,3 +26,12 @@ rustflags = [
 
 [env]
 ESP_LOG = "info"
+# The heap: TLSF finds and frees a block in constant time. The default (LLFF)
+# searches a list of free blocks in PSRAM, so freeing the 2 MB word cache of a
+# 1.3 MB chapter took 16 s of a 26 s open, and opening a small book after it
+# took 17 s (device, 2026-12-24). With TLSF: 63 ms, 9.2 s and 0.5 s.
+ESP_ALLOC_CONFIG_HEAP_ALGORITHM = "TLSF"
+# One region, the PSRAM. Each takes about 3 KB of SRAM with TLSF, and the main
+# stack gets what's left of the SRAM. The default is 3. A second region panics
+# at start.
+ESP_ALLOC_CONFIG_MAX_REGIONS = "1"

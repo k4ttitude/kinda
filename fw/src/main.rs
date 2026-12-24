@@ -942,9 +942,8 @@ async fn ui_loop<S: Storage>(
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
         let drew = if power.signaled() { None } else { draw(&mut ui, screen) };
         if let Some((refresh, how)) = drew {
-            let heap = esp_alloc::HEAP.used() / 1024;
             let (ms, how) = (drawn.elapsed().as_millis(), how.label());
-            log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}, heap {heap} KB", ui.screen());
+            log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::Screen => Change::Screen,
@@ -1035,7 +1034,10 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
         let ms = started.elapsed().as_millis();
         match loading {
             Some(job) => {
-                log::info!("{job} took {ms} ms");
+                // Only here, not on each draw: TLSF counts the heap in use by
+                // walking all its blocks, thousands after a large chapter.
+                let heap = esp_alloc::HEAP.used() / 1024;
+                log::info!("{job} took {ms} ms, heap {heap} KB");
                 links.drop_presses.signal(Dropped::AllButPowerHold);
             }
             // The library's work, or a step of a held - or +.
