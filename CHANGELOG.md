@@ -2,6 +2,13 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.7.0
+
+- Hold a word to see its definition, with StarDict dictionaries on the SD card.
+- USB drive shows the SD card as a disk on a computer.
+- Kinda notices when the SD card is taken out or put back.
+- Long chapters open faster.
+
 ## v0.6.1
 
 - Cleaner white background on the lock screen, with fewer traces of covers and text.
