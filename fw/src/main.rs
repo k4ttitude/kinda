@@ -763,6 +763,8 @@ impl Screen {
         // Core 1 wakes now, so it's spinning by the first frame: waking
         // takes up to a scheduler tick, the rails some ms.
         let mut awake = self.helper.wake();
+        #[cfg(feature = "remote")]
+        remote::hold_update().await;
         let powered = {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;
@@ -805,6 +807,8 @@ impl Screen {
         if let Err(e) = tps::power_off(bus, expander).await {
             log::error!("tps: power off failed: {e:?}");
         }
+        #[cfg(feature = "remote")]
+        remote::update_ended();
         // One line per update: the old text first, so greps for it still match.
         // The build fields are zero when the panel didn't power on.
         let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, tables, cores } = times;

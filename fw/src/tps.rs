@@ -49,12 +49,25 @@ impl From<I2cError> for PowerError {
 }
 
 fn read(bus: &mut Bus, reg: u8) -> Result<u8, I2cError> {
+    #[cfg(feature = "remote")]
+    silence()?;
     let mut v = [0u8];
     bus.write_read(ADDR, &[reg], &mut v)?;
     Ok(v[0])
 }
 
+/// The error of a chip that doesn't answer, while a test asks for that.
+#[cfg(feature = "remote")]
+fn silence() -> Result<(), I2cError> {
+    if crate::remote::chip_is_silent() {
+        return Err(I2cError::AcknowledgeCheckFailed(esp_hal::i2c::master::AcknowledgeCheckFailedReason::Address));
+    }
+    Ok(())
+}
+
 fn write(bus: &mut Bus, reg: u8, value: u8) -> Result<(), I2cError> {
+    #[cfg(feature = "remote")]
+    silence()?;
     bus.write(ADDR, &[reg, value])
 }
 

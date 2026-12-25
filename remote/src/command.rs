@@ -12,6 +12,11 @@ const MAX_DRIVE_S: u16 = 3600;
 /// The longest simulated pull, and the longest wait before it, in ms.
 const MAX_CARD_MS: u32 = 600_000;
 
+/// The longest gap between updates, in µs.
+const MAX_GAP_US: u32 = 5_000_000;
+/// The longest the panel's power chip can be made to stay silent, in ms.
+const MAX_SILENT_MS: u32 = 600_000;
+
 /// The commands, one per line, as `help` shows them.
 pub const HELP: &[&str] = &[
     "tap X Y | hold X Y | release",
@@ -23,6 +28,7 @@ pub const HELP: &[&str] = &[
     "drive SECONDS: open the USB drive, write-protected, for this long at most",
     "card reset | card out MS [in MS]: the card forgets its state, or is gone for MS (starting in MS)",
     "lookup page|region|full [clean]: how closing the dictionary is driven, and whether the next page turn is a full refresh",
+    "panel gap US | panel silent MS: hold each update until US (microseconds) after the last one ended (0: don't), or the panel's power chip answers nothing for MS",
     "help",
 ];
 
@@ -41,6 +47,10 @@ pub enum Command {
     /// How closing the dictionary is driven, and whether the first page
     /// turn after a lookup is a full refresh.
     Lookup { close: Close, clean: bool },
+    /// Each panel update waits until this long after the last one ended.
+    PanelGap { us: u32 },
+    /// The panel's power chip answers nothing for this long.
+    PanelSilent { ms: u32 },
     Help,
 }
 
@@ -159,6 +169,11 @@ pub fn parse(line: &str) -> Result<Command, BadCommand> {
             };
             Command::Lookup { close, clean }
         }
+        "panel" => match word()? {
+            "gap" => Command::PanelGap { us: number(word()?, MAX_GAP_US)? },
+            "silent" => Command::PanelSilent { ms: number(word()?, MAX_SILENT_MS)? },
+            _ => return Err(BadCommand::Name),
+        },
         "help" => Command::Help,
         _ => return Err(BadCommand::Unknown),
     };
@@ -243,6 +258,8 @@ mod tests {
         assert_eq!(parse("lookup page"), Ok(Command::Lookup { close: Close::Page, clean: false }));
         assert_eq!(parse("lookup region clean"), Ok(Command::Lookup { close: Close::Region, clean: true }));
         assert_eq!(parse("lookup full"), Ok(Command::Lookup { close: Close::Full, clean: false }));
+        assert_eq!(parse("panel gap 218500"), Ok(Command::PanelGap { us: 218_500 }));
+        assert_eq!(parse("panel silent 9000"), Ok(Command::PanelSilent { ms: 9000 }));
         assert_eq!(parse("help"), Ok(Command::Help));
         // The first word of each help line is a command.
         for line in HELP {
@@ -276,6 +293,7 @@ mod tests {
             ("card", Words), ("card out", Words), ("card out 5 in", Words), ("card out 5 6", Words), ("card out 5 in 6 7", Words),
             ("tap 684 0", Number), ("tap 0 1216", Number), ("tap -1 0", Number), ("tap 1.5 2", Number), ("tap 99999999999 0", Number),
             ("drive 3601", Number), ("drive x", Number), ("card out 600001", Number), ("open x 0 /a", Number),
+            ("panel", Words), ("panel gap", Words), ("panel gap 5000001", Number), ("panel silent 600001", Number), ("panel off", Name),
             ("lookup", Words), ("lookup page clean now", Words), ("lookup du", Name), ("lookup page dirty", Name), ("key enter", Name), ("swipe north", Name), ("sandbox maybe", Name), ("card in", Name),
             ("open 0 0 books/a.epub", Path),
         ] {

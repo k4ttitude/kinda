@@ -52,7 +52,7 @@ const PORT_BYTES: usize = 64;
 
 /// What tests changed, shared by the input loop, the UI loop and the SD
 /// driver. All run on one executor and hold the lock for a copy only.
-static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None, close: Close::Page }));
+static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None, close: Close::Page, panel: PanelTest { gap: None, silent_until: None, ended: None } }));
 
 #[derive(Clone, Copy)]
 struct Test {
@@ -64,6 +64,18 @@ struct Test {
     out: Option<(Instant, Instant)>,
     /// How closing the dictionary's panel is driven.
     close: Close,
+    panel: PanelTest,
+}
+
+/// What tests do to panel updates.
+#[derive(Clone, Copy)]
+struct PanelTest {
+    /// Each update waits until this long after the last one ended.
+    gap: Option<Duration>,
+    /// Until when the power chip answers nothing.
+    silent_until: Option<Instant>,
+    /// When the last update ended.
+    ended: Option<Instant>,
 }
 
 /// Changes `TEST`.
@@ -201,6 +213,14 @@ fn take(tag: Tag, command: Command, links: &Links) {
             change(|t| (t.reset_at, t.out) = (Some(from), Some((from, from + Duration::from_millis(u64::from(for_ms))))));
             true
         }
+        Command::PanelGap { us } => {
+            change(|t| t.panel.gap = (us > 0).then_some(Duration::from_micros(u64::from(us))));
+            true
+        }
+        Command::PanelSilent { ms } => {
+            change(|t| t.panel.silent_until = Some(now + Duration::from_millis(u64::from(ms))));
+            true
+        }
         command @ (Command::Open { .. } | Command::Status | Command::Sandbox(_) | Command::Drive { .. } | Command::Lookup { .. } | Command::Help) => {
             // It answers when it's done.
             if links.requests.try_send((tag, command)).is_err() {
@@ -257,7 +277,7 @@ pub fn serve<S: Storage>(ui: &mut Ui<S>, (tag, command): Request) {
             log::info!("remote: {tag}ok");
         }
         // `take` did these.
-        Command::Input(_) | Command::CardReset | Command::CardOut { .. } => {}
+        Command::Input(_) | Command::CardReset | Command::CardOut { .. } | Command::PanelGap { .. } | Command::PanelSilent { .. } => {}
     }
 }
 
@@ -288,6 +308,27 @@ pub async fn at(at: Option<Instant>) {
 /// How closing the dictionary's panel is driven.
 pub fn lookup_close() -> Close {
     TEST.lock(Cell::get).close
+}
+
+/// Waits until the gap a test set after the last panel update has passed, and
+/// logs the gap there was. Call it right before the panel's power goes on.
+pub async fn hold_update() {
+    let PanelTest { gap, ended, .. } = TEST.lock(Cell::get).panel;
+    let Some(ended) = ended else { return };
+    if let Some(gap) = gap {
+        Timer::at(ended + gap).await;
+        log::info!("remote: panel power goes on {} us after the last update", ended.elapsed().as_micros());
+    }
+}
+
+/// Notes that a panel update ended now.
+pub fn update_ended() {
+    change(|t| t.panel.ended = Some(Instant::now()));
+}
+
+/// Whether the panel's power chip has to look as if it doesn't answer.
+pub fn chip_is_silent() -> bool {
+    TEST.lock(Cell::get).panel.silent_until.is_some_and(|until| Instant::now() < until)
 }
 
 /// Whether the card counts as out now.
