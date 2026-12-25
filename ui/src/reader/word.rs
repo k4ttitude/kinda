@@ -77,6 +77,23 @@ fn run(text: &str, at: usize, belongs: impl Fn(char) -> bool) -> Option<Range<us
     (from < to).then_some(from..to)
 }
 
+/// `at`, or if there's no word, the edge of the one that the punctuation
+/// around it touches: the one before (`thing,”`), else the one after (`(“It`).
+fn beside_word(text: &str, at: usize) -> Option<usize> {
+    if run(text, at, in_word).is_some() {
+        return Some(at);
+    }
+    let (before, after) = text.split_at_checked(at)?;
+    let letter = |c: char| c.is_alphanumeric() || nfc::is_mark(c);
+    let punctuation = |c: char| !letter(c) && !c.is_whitespace();
+    let before = before.trim_end_matches(punctuation);
+    if before.ends_with(letter) {
+        return Some(before.len());
+    }
+    let after = after.trim_start_matches(punctuation);
+    after.starts_with(letter).then(|| text.len() - after.len())
+}
+
 impl Reader {
     /// The lines of the page and the rows each takes on screen.
     fn line_rows(&self) -> impl Iterator<Item = Range<i32>> + '_ {
@@ -88,7 +105,8 @@ impl Reader {
     }
 
     /// The word at `point` of the screen. A space between two words belongs
-    /// to the nearer one; `None` past a line's text and between paragraphs.
+    /// to the nearer one, and punctuation to the word it touches; `None` past
+    /// a line's text and between paragraphs.
     pub fn word_at(&self, point: Point) -> Option<Held> {
         let i = self.line_rows().position(|rows| rows.contains(&point.y))?;
         let line = self.layout.page(self.page).get(i)?;
@@ -111,6 +129,7 @@ impl Reader {
         let text = self.doc.text.get(block.text.start as usize..block.text.end as usize)?;
         // The hyphen a break adds has the line's end, where the word goes on.
         let at = (cluster as usize).checked_sub(block.text.start as usize)?.min(text.len());
+        let at = beside_word(text, at)?;
         let whole = run(text, at, in_word)?;
         let part = run(text, at, |c| in_word(c) && !is_hyphen(c)).unwrap_or_else(|| whole.clone());
         // Fits: the chapter's text is indexed with 32 bits.
@@ -347,6 +366,24 @@ mod tests {
         }
         assert_eq!(held(&open("—— ……", Settings::default()), Point::new(80, 80)), None, "nothing to look up");
         assert_eq!(held(&open("", Settings::default()), Point::new(80, 80)), None);
+    }
+
+    /// Holding a quote or a full stop beside a word means that word, however
+    /// many of them stand together.
+    #[test]
+    fn punctuation_belongs_to_the_word_beside_it() {
+        let text = "“Teaching is one thing,” she said. ‘Not it,’ he said (“twice.”) then * alone";
+        for size in [24, 32, 64] {
+            let r = open(text, Settings { size, ..Settings::default() });
+            for (mark, word) in [("“Teach", "Teaching"), (",”", "thing"), ("” she", "thing"), ("‘Not", "Not"), ("’ he", "it"), ("(“", "twice"), ("“twice", "twice"), (".”)", "twice"), ("”) then", "twice"), (") then", "twice")] {
+                let from = r.doc.text.find(mark).unwrap() as u32;
+                let first = mark.chars().next().unwrap().len_utf8() as u32;
+                let at = r.marks(&(from..from + first)).boxes[0].center();
+                assert_eq!(held(&r, at).map(|h| h.0), Some(word), "{size} px, {mark}");
+            }
+        }
+        let r = open(text, Settings::default());
+        assert_eq!(held(&r, middle(&r, "*")), None, "a lone mark touches no word");
     }
 
     #[test]
