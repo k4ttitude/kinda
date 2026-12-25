@@ -42,7 +42,7 @@ use core1::{Poll, Timed};
 use kinda_panel::{
     drive::{Change, Close, Drive, Drives, TurnTable, Update},
     image::{Gray, PairTable, Skip},
-    retry::{LOCK_WAITS_MS, Missed, SCREEN_WAITS_MS},
+    retry::{LOCK_LIMIT_MS, LOCK_WAITS_MS, Missed, SCREEN_WAITS_MS},
     schedule::{self, Cores, Timing},
     waveform,
 };
@@ -107,6 +107,8 @@ const GONE_GRACE: Duration = Duration::from_millis(2500);
 /// the loop to wake for something else, this wakes it: the clock may be blank
 /// till then.
 const RTC_RETRY: Duration = Duration::from_secs(60);
+/// How soon the panel's rails are switched off again when that failed.
+const RAILS_RETRY: Duration = Duration::from_secs(1);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
@@ -223,7 +225,7 @@ async fn main(_spawner: Spawner) {
     // In .bss (internal RAM), built in place: 64 KB is too much for the stack.
     static PAIRS: ConstStaticCell<PairTable> = ConstStaticCell::new(PairTable([0; 65536]));
     // Each `Gray` is 415,872 bytes on the heap, the PSRAM: three of them.
-    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take(), helper };
+    let mut screen = Screen { shown: Gray::new(), next: Gray::new(), ahead: Gray::new(), pairs: PAIRS.take(), helper, rails_off_at: None };
     let started = Instant::now();
     let mut ui = Ui::new(storage);
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
@@ -734,6 +736,9 @@ struct Screen {
     pairs: &'static mut PairTable,
     /// Core 1, which builds half of every frame.
     helper: core1::Helper,
+    /// Switching the rails off failed, so they may still be on: when to try
+    /// again.
+    rails_off_at: Option<Instant>,
 }
 
 impl Screen {
@@ -811,10 +816,7 @@ impl Screen {
         }
         // Core 1 back to sleep: it leaves the images alone from here.
         drop(awake);
-        // Run it outside the log macro: `log` skips its arguments when the level is off.
-        if let Err(e) = tps::power_off(board).await {
-            log::error!("tps: power off failed: {e:?}");
-        }
+        self.rails_off(board).await;
         #[cfg(feature = "remote")]
         remote::update_ended();
         // One line per update: the old text first, so greps for it still match.
@@ -839,6 +841,25 @@ impl Screen {
             rewritten_max.as_micros()
         );
         shown
+    }
+
+    /// Switches the panel's rails off. If that fails, `rails_off_at` says
+    /// when to call it again (rule 1.9: they mustn't stay on).
+    async fn rails_off(&mut self, board: &Shared<Board>) {
+        self.rails_off_at = match tps::power_off(board).await {
+            Ok(()) => None,
+            Err(e) => {
+                log::error!("tps: power off failed: {e:?}");
+                Some(Instant::now() + RAILS_RETRY)
+            }
+        };
+    }
+
+    /// `rails_off` again, if it failed and it's time to.
+    async fn finish_rails_off(&mut self, board: &Shared<Board>) {
+        if self.rails_off_at.is_some_and(|at| Instant::now() >= at) {
+            self.rails_off(board).await;
+        }
     }
 
     /// The phases of `update` with the panel powered and the gate driver
@@ -1195,6 +1216,7 @@ impl View<'_, '_> {
     /// then goes round again: what was queued has been handled.
     async fn redraw<S: Storage>(&mut self, ui: &mut Ui<S>) -> bool {
         let Self { screen, panel, board, links, drives, missed, light, holds } = self;
+        screen.finish_rails_off(board).await;
         pass_settings(ui, links, light, holds).await;
         let drawn = Instant::now();
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
@@ -1234,6 +1256,7 @@ impl View<'_, '_> {
                 caught_up = missed.shown();
             } else {
                 missed.failed(change, Instant::now().as_millis());
+                ui.stop_repeat();
             }
         }
         if drew_change.is_some() {
@@ -1246,9 +1269,10 @@ impl View<'_, '_> {
         caught_up
     }
 
-    /// When to call `redraw` again for an update that failed.
+    /// When to call `redraw` again for an update that failed, or for rails
+    /// that didn't go off.
     fn retry_at(&self) -> Option<Instant> {
-        self.missed.try_at_ms().map(Instant::from_millis)
+        self.missed.try_at_ms().map(Instant::from_millis).into_iter().chain(self.screen.rails_off_at).min()
     }
 
     /// After the panel caught up: inputs from before that aimed at an older
@@ -1787,13 +1811,14 @@ async fn power_off(
         let Ok(_) = ui.render(&mut screen.next);
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
         let mut missed = Missed::new(LOCK_WAITS_MS);
+        let last_try = Instant::now() + Duration::from_millis(LOCK_LIMIT_MS);
         while !screen.update(panel, board, updating, Update::lock_screen()).await {
             missed.failed(Change::Screen, Instant::now().as_millis());
-            let Some(at) = missed.try_at_ms() else {
+            let Some(at) = missed.try_at_ms().map(Instant::from_millis).filter(|&at| at <= last_try) else {
                 log::error!("the lock screen didn't show: the panel keeps the last page");
                 break;
             };
-            Timer::at(Instant::from_millis(at)).await;
+            Timer::at(at).await;
         }
     }
     ui.sleep();
@@ -1803,6 +1828,7 @@ async fn power_off(
     Timer::after(Duration::from_millis(50)).await;
     let mut failed = false;
     loop {
+        screen.finish_rails_off(board).await;
         {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;

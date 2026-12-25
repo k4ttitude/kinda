@@ -3,7 +3,7 @@
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::i2c::master::Error as I2cError;
-use kinda_panel::retry::Wake;
+use kinda_panel::retry::{Fault, Wake};
 
 use crate::{
     Board, Shared,
@@ -32,6 +32,10 @@ const PG_ALL: u8 = 0xFA;
 /// How long the rails get to come up, at each of the two checks.
 const POWER_GOOD_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// How long WAKEUP stays low for a new start: well over its 0.5 ms deglitch
+/// time (SLVSAQ8G, 7.5).
+const RESTART_LOW: Duration = Duration::from_millis(5);
+
 /// Tries to pull the chip's pins low, 1 ms apart. The expander that drives
 /// them has no sleep to wake from, so more would hardly help.
 const OFF_TRIES: u32 = 5;
@@ -48,6 +52,15 @@ pub enum PowerError {
     NoPowerGood { int1: Option<u8>, int2: Option<u8>, pg: Option<u8> },
     /// The PG register never showed every rail good.
     PgRegister(u8),
+}
+
+impl PowerError {
+    fn fault(&self) -> Fault {
+        match self {
+            PowerError::I2c(_) => Fault::NoAnswer,
+            PowerError::NoPowerGood { .. } | PowerError::PgRegister(_) => Fault::NoPower,
+        }
+    }
 }
 
 impl From<I2cError> for PowerError {
@@ -84,7 +97,7 @@ fn write(bus: &mut Bus, reg: u8, value: u8) -> Result<(), I2cError> {
 ///
 /// A chip that was falling asleep when WAKEUP rose misses it: it answers
 /// nothing for some ms, or takes the register writes and then never sees
-/// PWRUP. So any failure starts over, for `retry::WAKE_LIMIT_MS`.
+/// PWRUP. So a failure starts over, as often as `retry::Wake` says.
 ///
 /// It takes the board's lock for each access only, so the keys, touch and
 /// whatever else is on the bus get their turn during the waits.
@@ -101,15 +114,22 @@ pub async fn power_on(board: &Shared<Board>) -> Result<u8, PowerError> {
             }
             Err(e) => e,
         };
-        if !wake.again(Instant::now().as_millis()) {
+        let fault = e.fault();
+        if !wake.again(fault, Instant::now().as_millis()) {
             return Err(e);
         }
         if wake.failed() == 1 {
             log::info!("tps: not up yet: {e:?}");
         }
-        // Back to STANDBY, so the next try gives PWRUP a new rising edge.
-        // WAKEUP stays high: that's what wakes the chip.
-        set_low(board, TPS_PWRUP | TPS_VCOM_CTRL).await?;
+        // PWRUP low, so the next try gives it a new rising edge.
+        match fault {
+            // WAKEUP stays high: that's what wakes the chip.
+            Fault::NoAnswer => set_low(board, TPS_PWRUP | TPS_VCOM_CTRL).await?,
+            Fault::NoPower => {
+                set_low(board, TPS_PWRUP | TPS_VCOM_CTRL | TPS_WAKEUP).await?;
+                Timer::after(RESTART_LOW).await;
+            }
+        }
     }
 }
 
@@ -166,13 +186,14 @@ async fn try_power_on(board: &Shared<Board>) -> Result<u8, PowerError> {
 
 /// Drops VCOM and the rails, then puts the chip to sleep. The caller must
 /// pull XOE low at least 12 µs before this. PWRUP low and WAKEUP low each
-/// take the rails down (SLVSAQ8G, 8.4.4), so the second runs even if the
-/// first failed.
+/// take the rails down (SLVSAQ8G, 8.4.4), so the second step runs even if the
+/// first failed, and then does the first's work too.
 pub async fn power_off(board: &Shared<Board>) -> Result<(), I2cError> {
-    let rails = set_low(board, TPS_VCOM_CTRL | TPS_PWRUP).await;
+    if let Err(e) = set_low(board, TPS_VCOM_CTRL | TPS_PWRUP).await {
+        log::warn!("tps: rails off failed, with WAKEUP next: {e:?}");
+    }
     Timer::after(Duration::from_millis(1)).await;
-    let sleep = set_low(board, TPS_WAKEUP).await;
-    rails.and(sleep)
+    set_low(board, TPS_VCOM_CTRL | TPS_PWRUP | TPS_WAKEUP).await
 }
 
 /// Pulls the chip's `pins` low, with a few tries: rails that stay on would

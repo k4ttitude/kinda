@@ -4,7 +4,7 @@
 
 use crate::drive::Change;
 
-/// How long the TPS65185 gets to answer, from the first try that failed.
+/// How long the TPS65185 gets to answer, from the first try it didn't.
 ///
 /// After a power-off the chip runs its power-down strobes and a 100 ms
 /// discharge, then goes to sleep (SLVSAQ8G, 8.3.3 and 8.4.1). If WAKEUP rises
@@ -14,20 +14,43 @@ use crate::drive::Change;
 /// rest is margin for other chips and temperatures.
 pub const WAKE_LIMIT_MS: u64 = 100;
 
-/// The tries to reach the power chip in one update.
+/// How a try to power the panel on failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// The chip didn't answer: it's asleep or on its way there.
+    NoAnswer,
+    /// It answered, but its rails never came up. It fell asleep between the
+    /// register writes and PWRUP, or a rail has a real fault. PWRUP alone
+    /// doesn't free it from the first (device, 2026-12-25): it needs WAKEUP
+    /// low too.
+    NoPower,
+}
+
+/// The tries to power the panel on in one update.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wake {
-    first_failed_ms: Option<u64>,
+    silent_since_ms: Option<u64>,
+    /// It had its one new start after `Fault::NoPower`. That fault takes
+    /// 200 ms or more to show, so a second would hold up the UI for long.
+    restarted: bool,
     failed: u32,
 }
 
 impl Wake {
     /// Notes that a try failed at `now_ms`, and says whether to try again.
     /// The caller waits a little before each try.
-    pub fn again(&mut self, now_ms: u64) -> bool {
+    pub fn again(&mut self, fault: Fault, now_ms: u64) -> bool {
         self.failed = self.failed.saturating_add(1);
-        let since = *self.first_failed_ms.get_or_insert(now_ms);
-        now_ms.saturating_sub(since) < WAKE_LIMIT_MS
+        match fault {
+            Fault::NoAnswer => {
+                let since = *self.silent_since_ms.get_or_insert(now_ms);
+                now_ms.saturating_sub(since) < WAKE_LIMIT_MS
+            }
+            Fault::NoPower => {
+                self.silent_since_ms = None;
+                !core::mem::replace(&mut self.restarted, true)
+            }
+        }
     }
 
     /// The tries that failed.
@@ -43,6 +66,11 @@ pub const SCREEN_WAITS_MS: &[u64] = &[250, 500, 1_000, 2_000, 4_000];
 /// The same for the lock screen, after which the power goes either way: the
 /// user is waiting for Kinda to go off.
 pub const LOCK_WAITS_MS: &[u64] = &[250, 500, 1_000];
+/// No try for the lock screen starts later than this after the first. A
+/// user who keeps holding POWER because nothing happens gets a forced cut 4 s
+/// after Kinda began to save, and that would lose the end of the reading
+/// session in the stats.
+pub const LOCK_LIMIT_MS: u64 = 2_000;
 
 /// What the panel should show and doesn't, because the update failed.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +80,9 @@ struct Late {
     failed: usize,
     /// No try before this.
     due_ms: u64,
+    /// The UI drew something since the last try: that gets a try of its own,
+    /// also with none left.
+    drew: bool,
 }
 
 /// Whether the panel is behind the UI, and when to try again.
@@ -80,11 +111,10 @@ impl Missed {
     pub fn take_due(&mut self, drew: Option<Change>, now_ms: u64) -> Option<Change> {
         let Some(late) = &mut self.late else { return drew };
         if let Some(drew) = drew {
-            late.change = late.change.and(drew);
+            (late.change, late.drew) = (late.change.and(drew), true);
         }
-        // With no tries left it goes on only for a new draw.
-        let allowed = drew.is_some() || late.failed <= self.waits_ms.len();
-        (allowed && now_ms >= late.due_ms).then_some(late.change)
+        let change = late.change;
+        self.try_at_ms().filter(|&at| now_ms >= at).map(|_| change)
     }
 
     /// Notes that the update for `change` failed at `now_ms`.
@@ -92,7 +122,7 @@ impl Missed {
         let failed = self.late.map_or(0, |late| late.failed).saturating_add(1);
         // The last wait stays the shortest time between tries after it.
         let wait = self.waits_ms.get(failed - 1).or(self.waits_ms.last()).copied().unwrap_or(0);
-        self.late = Some(Late { change, failed, due_ms: now_ms.saturating_add(wait) });
+        self.late = Some(Late { change, failed, due_ms: now_ms.saturating_add(wait), drew: false });
     }
 
     /// Notes that the panel shows the last image. Returns whether it was
@@ -112,7 +142,7 @@ impl Missed {
     /// tries are left.
     #[must_use]
     pub fn try_at_ms(&self) -> Option<u64> {
-        self.late.filter(|late| late.failed <= self.waits_ms.len()).map(|late| late.due_ms)
+        self.late.filter(|late| late.drew || late.failed <= self.waits_ms.len()).map(|late| late.due_ms)
     }
 }
 

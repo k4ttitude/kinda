@@ -1074,6 +1074,12 @@ impl<S: Storage> Ui<S> {
         true
     }
 
+    /// Stops a held - or +, as lifting the finger does, but it's no input.
+    /// For a step the panel didn't show: the next ones would go on unseen.
+    pub fn stop_repeat(&mut self) {
+        self.repeating = None;
+    }
+
     /// A step of a - or + that's held: more follow unless it changed
     /// nothing, at the end of the range.
     fn step_held(&mut self, which: Stepped, delta: i8) {
@@ -3135,6 +3141,17 @@ pub(super) mod tests {
         assert_eq!((ui.repeat_at(), rendered(&mut ui)), (None, None));
         assert!(!wake(&mut ui, 9000));
         assert_eq!(ui.settings.size, 35);
+    }
+
+    #[test]
+    fn a_step_that_never_showed_is_the_last() {
+        let mut ui = holding_plus(0, 1, Stepped::Size);
+        rendered(&mut ui);
+        ui.stop_repeat();
+        // Nor does it go on once the panel works again and the finger, which
+        // the firmware then ignores, is still down.
+        assert!(!wake(&mut ui, 9000));
+        assert_eq!((ui.settings.size, ui.repeat_at()), (33, None));
     }
 
     #[test]

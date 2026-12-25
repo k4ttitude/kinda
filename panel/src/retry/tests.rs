@@ -16,7 +16,7 @@ fn wake(from_ms: u64, step_ms: u64, answers_ms: u64) -> Result<u64, u64> {
         if now >= answers_ms {
             return Ok(now);
         }
-        if !wake.again(now) {
+        if !wake.again(Fault::NoAnswer, now) {
             return Err(now);
         }
         now += step_ms;
@@ -36,8 +36,22 @@ fn a_dead_chip_is_given_up() {
     // Also when each try takes longer than the whole limit.
     assert_eq!(wake(0, 500, u64::MAX), Err(500));
     let mut wake = Wake::default();
-    assert!(wake.again(10) && wake.again(20) && !wake.again(5_000));
+    let mut again = |now| wake.again(Fault::NoAnswer, now);
+    assert!(again(10) && again(20) && !again(5_000));
     assert_eq!(wake.failed(), 3);
+}
+
+#[test]
+fn rails_that_stay_off_get_one_new_start() {
+    let mut wake = Wake::default();
+    assert!(wake.again(Fault::NoPower, 200), "it may have fallen asleep");
+    assert!(!wake.again(Fault::NoPower, 400), "twice is a real fault");
+    // Silent before and after the new start: its time to answer counts from there.
+    let mut wake = Wake::default();
+    assert!(wake.again(Fault::NoAnswer, 0));
+    assert!(wake.again(Fault::NoPower, 210));
+    assert!(wake.again(Fault::NoAnswer, 220) && wake.again(Fault::NoAnswer, 319) && !wake.again(Fault::NoAnswer, 320));
+    assert!(!wake.again(Fault::NoPower, 330), "no second new start");
 }
 
 #[test]
@@ -77,10 +91,11 @@ fn an_update_that_failed_is_tried_again_a_few_times() {
 fn after_giving_up_a_new_draw_or_an_input_tries_again() {
     let mut missed = Missed::new(SCREEN_WAITS_MS);
     tries(&mut missed);
-    // The last failure was at 7,750 ms. Draws can't follow each other faster
-    // than the last wait.
+    // The last failure was at 7,750 ms. Draws can't have tries faster than
+    // the last wait, but each gets one, without another draw to wake it.
     assert_eq!(missed.take_due(Some(Change::Partial), 7_800), None);
-    assert_eq!(missed.take_due(Some(Change::Partial), 11_750), Some(TURN));
+    assert_eq!(missed.try_at_ms(), Some(11_750));
+    assert_eq!(missed.take_due(None, 11_750), Some(TURN));
     missed.failed(TURN, 11_750);
     assert_eq!(missed.try_at_ms(), None);
     missed.input();
