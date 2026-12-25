@@ -395,7 +395,7 @@ impl Dictionary {
     /// "acknowledge"). Says which one it was; without any, words like the last.
     ///
     /// It blocks. A word that's there takes 2 to 4 card reads, one that isn't
-    /// up to 12 with 150 KB in all (`dict_bench`), for the similar words. The
+    /// up to 12 with about 170 KB in all (`dict_bench`), for the similar words. The
     /// device logs the time ("a word looked up in N ms"); not measured yet.
     ///
     /// # Errors
