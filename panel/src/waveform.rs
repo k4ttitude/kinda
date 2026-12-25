@@ -322,6 +322,25 @@ pub static REDRIVE_BLACK: [Phase; STRONG_BLACK.len()] = redrive_black();
 /// against 8.
 pub static TAP: &[Phase] = &ALIGNED;
 
+/// `TAP` that also darkens black which stays black, on the phases white turns
+/// black: closing the dictionary's panel, over the whole page.
+///
+/// Why: when only the panel's region is driven, the text outside it looks
+/// lighter than the text that was under it (on the panel, by eye,
+/// 2026-12-25). Here all black on the page gets the same last push. The
+/// vendor's firmware does this in its partial updates
+/// (`MODE_EQUALIZE_BLACK`). `REDRIVE_BLACK`, which lightens that black
+/// first, left it lighter still, and blurry.
+///
+/// The looked-up word itself comes back a little gray. Two stronger tables
+/// (white to black as in `STRONG_BLACK`, then every gray too) made it look
+/// thinner instead, so the owner keeps this one.
+///
+/// Risk: it nets +11 darken frames for black that stays black, against +2 in
+/// `TAP`. That adds up over closes on one page, and a full GC16 doesn't take
+/// it back.
+pub static PUSH_BLACK: [Phase; ALIGNED.len()] = push_black();
+
 /// The first phase `ALIGNED` lets an erase drive: the phase its scan starts
 /// on anyway for anti-aliased text, where the tail to the faintest edge
 /// (level 13) begins. See `ALIGNED` for what a later cut would change.
@@ -430,6 +449,18 @@ const fn redrive_black() -> [Phase; STRONG_BLACK.len()] {
         let darken = if net_as_gc16 > least { net_as_gc16 } else { least };
         lighten_then_darken(&mut table, from, GRAY_TO_BLACK_RUN, GRAY_TO_BLACK_RUN.end - darken);
         from += 1;
+    }
+    table
+}
+
+/// `ALIGNED` with black to black driven as white to black (see `PUSH_BLACK`).
+const fn push_black() -> [Phase; ALIGNED.len()] {
+    let mut table = ALIGNED;
+    let mut p = 0;
+    while p < table.len() {
+        let code = code_of(&ALIGNED, WHITE, BLACK, p);
+        set_code(&mut table, BLACK, BLACK, p, code);
+        p += 1;
     }
     table
 }

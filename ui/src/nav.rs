@@ -388,10 +388,10 @@ pub enum Refresh {
     /// changed region, so it draws the grays of UI text and those an overlay
     /// uncovers too.
     Partial,
-    /// A looked-up word marked white on black, or unmarked, with its panel:
-    /// like `Partial`, but the panel may drive it with a table of its own
-    /// (`kinda_panel::drive::LookupTable`).
-    Lookup,
+    /// The dictionary's panel closes over the page: the whole page is driven
+    /// again (`kinda_panel::drive::Close`), or the text that was under the
+    /// panel would be darker than the rest.
+    LookupClosed,
     /// A different screen, which may bring grays: the aligned table
     /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
     /// screens the full GC16, which clears ghosts.
@@ -414,8 +414,8 @@ impl Refresh {
     const fn max(self, other: Refresh) -> Refresh {
         match (self, other) {
             (Refresh::Partial, Refresh::Partial) => Refresh::Partial,
-            (Refresh::Lookup | Refresh::Partial, Refresh::Lookup) | (Refresh::Lookup, Refresh::Partial) => Refresh::Lookup,
-            (Refresh::Turn | Refresh::Partial | Refresh::Lookup, Refresh::Turn) | (Refresh::Turn, Refresh::Partial | Refresh::Lookup) => Refresh::Turn,
+            (Refresh::LookupClosed | Refresh::Partial, Refresh::LookupClosed) | (Refresh::LookupClosed, Refresh::Partial) => Refresh::LookupClosed,
+            (Refresh::Turn | Refresh::Partial | Refresh::LookupClosed, Refresh::Turn) | (Refresh::Turn, Refresh::Partial | Refresh::LookupClosed) => Refresh::Turn,
             (Refresh::Clean, _) | (_, Refresh::Clean) => Refresh::Clean,
             (Refresh::Screen, _) | (_, Refresh::Screen) => Refresh::Screen,
         }
@@ -2271,7 +2271,7 @@ impl<S: Storage> Ui<S> {
         self.mark_chrome_as(Refresh::Partial);
     }
 
-    /// `mark_chrome`, shown with `refresh`: `Partial` or `Lookup`.
+    /// `mark_chrome`, shown with `refresh`: `Partial` or `LookupClosed`.
     fn mark_chrome_as(&mut self, refresh: Refresh) {
         let kept = self.dirty.is_none() || self.page_kept;
         self.mark_same_style(refresh);
@@ -4318,6 +4318,13 @@ pub(super) mod tests {
         assert_eq!(Refresh::Partial.max(Refresh::Turn), Refresh::Turn);
         assert_eq!(Refresh::Turn.max(Refresh::Partial), Refresh::Turn);
         assert_eq!(Refresh::Turn.max(Refresh::Turn), Refresh::Turn);
+        // The panel closes and the page turns before a draw: one update.
+        assert_eq!(Refresh::LookupClosed.max(Refresh::Turn), Refresh::Turn);
+        assert_eq!(Refresh::Turn.max(Refresh::LookupClosed), Refresh::Turn);
+        // It closes and opens again: what the first panel covered shows.
+        assert_eq!(Refresh::LookupClosed.max(Refresh::Partial), Refresh::LookupClosed);
+        assert_eq!(Refresh::Partial.max(Refresh::LookupClosed), Refresh::LookupClosed);
+        assert_eq!(Refresh::LookupClosed.max(Refresh::Screen), Refresh::Screen);
         assert_eq!(Refresh::Turn.max(Refresh::Screen), Refresh::Screen);
         assert_eq!(Refresh::Screen.max(Refresh::Turn), Refresh::Screen);
         assert_eq!(Refresh::Partial.max(Refresh::Partial), Refresh::Partial);

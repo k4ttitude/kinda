@@ -34,7 +34,7 @@ fn edge_row(inverted: bool) -> Gray {
 /// Drives that have shown one update, so the next isn't the first.
 fn after_boot() -> Drives {
     let mut drives = Drives::new();
-    drives.shown(Drive::Full);
+    drives.shown(Change::Screen, Drive::Full);
     drives
 }
 
@@ -46,7 +46,7 @@ const NEVER: fn(u32) -> bool = |_| false;
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Lookup(LookupTable::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::LookupClosed(Close::Page), Change::LookupClosed(Close::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -194,11 +194,11 @@ fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
 fn leaving_a_book_gets_the_full_refresh_and_the_lock_screen_a_clear_too() {
     let mut drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    drives.shown(Drive::StrongBlack);
+    drives.shown(TURN, Drive::StrongBlack);
     // Not due, and still full; the count starts over.
     let clean = drives.plan(&black, &white, Change::Clean, NEVER).expect("changed");
     assert_eq!(clean, Update::whole(Drive::Gc16));
-    drives.shown(clean.drive());
+    drives.shown(Change::Clean, clean.drive());
     assert_eq!(drives.since_full(), 0);
     assert_eq!(drives.plan(&white, &white, Change::Clean, NEVER), None);
     assert_eq!(Update::lock_screen(), Update::whole(Drive::Full));
@@ -213,7 +213,7 @@ fn screen_changes_count_toward_the_next_full_refresh() {
     let step = |drives: &mut Drives, change, next_black: bool| {
         let (shown, next) = if next_black { (&white, &black) } else { (&black, &white) };
         let drive = drives.plan(shown, next, change, every_3).expect("changed").drive();
-        drives.shown(drive);
+        drives.shown(change, drive);
         (drive, drives.since_full())
     };
     assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Full, 0));
@@ -242,7 +242,7 @@ fn only_a_shown_update_ends_the_first_one() {
     assert_eq!(failed.drive(), Drive::Full);
     assert_eq!(drives.plan(&black, &white, Change::Partial, NEVER).map(|u| u.drive()), Some(Drive::Full));
     // Once one shows, even a tap, the next follows the UI's change.
-    drives.shown(Drive::Tap);
+    drives.shown(Change::Partial, Drive::Tap);
     assert_eq!(drives.plan(&black, &white, Change::Partial, NEVER).map(|u| u.drive()), Some(Drive::Tap));
 }
 
@@ -254,24 +254,53 @@ fn the_least_drive_time_is_the_phase_floor_per_phase() {
 }
 
 #[test]
-fn a_looked_up_word_drives_only_its_region_with_the_table_picked() {
+fn closing_the_dictionary_drives_the_whole_page() {
     let drives = after_boot();
-    // A word whose letters and their gray edges turn over.
     let (shown, next) = (edge_row(false), edge_row(true));
-    let tap = drives.plan(&shown, &next, Change::Partial, NEVER).unwrap();
-    for (table, drive, phases) in [(LookupTable::Tap, Drive::Tap, 12..36), (LookupTable::Trimmed, Drive::TapTrimmed, 1..36), (LookupTable::Full, Drive::TapFull, 0..48)] {
+    for (close, drive) in [(Close::Page, Drive::PushBlack), (Close::Full, Drive::Gc16)] {
         // Never the periodic full refresh, however many screens passed.
-        let update = drives.plan(&shown, &next, Change::Lookup(table), |_| true).unwrap();
-        assert_eq!((update.drive(), update.phases(&shown, &next)), (drive, phases), "{table:?}");
-        assert_eq!((update.rows(), update.chunks()), (tap.rows(), tap.chunks()), "the region of a tap");
-        assert_eq!(drive.since_full(3), 3);
-        // Every change of gray ends driven: none is left as it was.
-        let (codes, _) = drive.waveform();
-        for from in 0..16 {
-            for to in (0..16).filter(|&to| to != from) {
-                assert!((0..codes.len()).any(|p| waveform::code_of(codes, from, to, p) != 0) || image::LEVEL.iter().all(|&l| usize::from(l) != from && usize::from(l) != to), "{table:?}: {from} to {to}");
-            }
-        }
+        assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(close), |_| true), Some(Update::whole(drive)), "{close:?}");
     }
-    assert_eq!(drives.plan(&shown, &shown, Change::Lookup(LookupTable::Full), NEVER), None, "nothing changed");
+    let tap = drives.plan(&shown, &next, Change::Partial, NEVER);
+    assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(Close::Region), NEVER), tap);
+    assert_eq!(drives.plan(&shown, &shown, Change::LookupClosed(Close::Page), NEVER), None, "nothing changed");
+}
+
+/// Pushes in one direction add up, so one page gets only so many.
+#[test]
+fn many_lookups_on_one_page_get_the_full_refresh() {
+    let (page, panel) = (edge_row(false), edge_row(true));
+    let mut drives = after_boot();
+    let look = |drives: &mut Drives| {
+        // Opening the panel, or another word, is a tap: it doesn't start over.
+        drives.shown(Change::Partial, Drive::Tap);
+        let change = Change::LookupClosed(Close::Page);
+        let drive = drives.plan(&panel, &page, change, NEVER).unwrap().drive();
+        drives.shown(change, drive);
+        drive
+    };
+    for (change, drive) in [(TURN, Drive::StrongBlack), (REDRIVE_TURN, Drive::Gc16), (Change::Screen, Drive::Aligned)] {
+        for _ in 0..PUSHES_MAX {
+            assert_eq!(look(&mut drives), Drive::PushBlack);
+        }
+        // And it stays so until the page changes: the full refresh doesn't
+        // take the pushes back.
+        assert_eq!([look(&mut drives), look(&mut drives)], [Drive::Gc16; 2]);
+        drives.shown(change, drive);
+    }
+}
+
+/// All black on the page ends with the same push, wherever the panel was,
+/// and nothing that is black is lightened first.
+#[test]
+fn closing_the_dictionary_pushes_all_black_alike() {
+    let codes = |from: u8, to: u8| -> alloc::vec::Vec<u8> { (0..waveform::PUSH_BLACK.len()).map(|p| waveform::code_of(&waveform::PUSH_BLACK, usize::from(from), usize::from(to), p)).collect() };
+    assert_eq!(codes(0, 0), codes(15, 0));
+    assert!(codes(0, 0).iter().all(|&code| code != 2) && codes(0, 0).contains(&1));
+    // Everything else is a tap's.
+    for (from, to) in (0..16).flat_map(|from| (0..16).map(move |to| (from, to))).filter(|&change| change != (0, 0)) {
+        assert!((0..waveform::TAP.len()).all(|p| codes(from, to)[p] == waveform::code_of(waveform::TAP, usize::from(from), usize::from(to), p)), "{from} to {to}");
+    }
+    // The push that adds up over closes on one page: see `PUSH_BLACK`.
+    assert_eq!(codes(0, 0).iter().filter(|&&code| code == 1).count(), 11);
 }

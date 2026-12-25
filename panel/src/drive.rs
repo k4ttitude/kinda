@@ -48,14 +48,6 @@ pub enum Drive {
     /// from a gray, or to level 13), as when anti-aliased text inverts,
     /// appears or goes (the trimmed GC16 needed phase 1 or 8 there).
     Tap,
-    /// `waveform::GC16_FAST` (the trimmed GC16) on every pixel of the
-    /// changed region, from the first phase a pixel there needs: the
-    /// dictionary's mark and panel with `LookupTable::Trimmed`. It erases
-    /// grays for longer than `Tap`.
-    TapTrimmed,
-    /// The whole GC16 on every pixel of the changed region: the mark and the
-    /// panel with `LookupTable::Full`. The region flashes.
-    TapFull,
     /// `waveform::ALIGNED` on every pixel, from the first phase a pixel
     /// needs to the last: a new screen.
     Aligned,
@@ -67,18 +59,21 @@ pub enum Drive {
     /// `StrongBlack`: a reader page turn with
     /// `TurnTable::RedriveBlack`.
     RedriveBlack,
+    /// `waveform::PUSH_BLACK` on every pixel: closing the dictionary's panel.
+    PushBlack,
 }
 
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
     /// `before`. New screens (`Aligned`), page turns (`StrongBlack`,
-    /// `RedriveBlack`) count; taps don't.
+    /// `RedriveBlack`) count, and so does closing the dictionary's panel,
+    /// which drives the page as a turn does; taps don't.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => before.saturating_add(1),
-            Drive::Tap | Drive::TapTrimmed | Drive::TapFull => before,
+            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack | Drive::PushBlack => before.saturating_add(1),
+            Drive::Tap => before,
         }
     }
 
@@ -91,11 +86,10 @@ impl Drive {
             Drive::Full => (&waveform::GC16_AFTER_CLEAR, Skip::White),
             Drive::Gc16 => (&waveform::GC16, Skip::Nothing),
             Drive::Tap => (waveform::TAP, Skip::Nothing),
-            Drive::TapTrimmed => (&waveform::GC16_FAST, Skip::Nothing),
-            Drive::TapFull => (&waveform::GC16, Skip::Nothing),
             Drive::Aligned => (&waveform::ALIGNED, Skip::Nothing),
             Drive::StrongBlack => (&waveform::STRONG_BLACK, Skip::Nothing),
             Drive::RedriveBlack => (&waveform::REDRIVE_BLACK, Skip::Nothing),
+            Drive::PushBlack => (&waveform::PUSH_BLACK, Skip::Nothing),
         }
     }
 }
@@ -112,18 +106,23 @@ pub enum TurnTable {
     RedriveBlack,
 }
 
-/// The table that marks and unmarks a looked-up word, together with the
-/// dictionary's panel. White on black changes the gray edges of the letters
-/// too, whose erase `waveform::TAP` shortens, so it may leave ghosts there.
-/// Which one stays is for the panel to show: until then all three are kept.
+/// The most `PushBlack` updates on one page. Each adds 11 darken frames to
+/// black that stays black, which nothing takes back; closes after that get the
+/// full GC16, which nets -1. The number is a choice, not a measurement: the
+/// vendor's firmware pushes black in up to 15 updates between two full ones.
+pub const PUSHES_MAX: u8 = 5;
+
+/// How closing the dictionary's panel is driven. Only `Page` is used; the
+/// remote control picks the others, to compare them on the panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum LookupTable {
-    /// What every tap uses.
+pub enum Close {
+    /// `PushBlack` over the whole page, so all its black gets the same push;
+    /// after `PUSHES_MAX` of them on one page, the full GC16.
     #[default]
-    Tap,
-    /// The trimmed GC16.
-    Trimmed,
-    /// The whole GC16, with its flash.
+    Page,
+    /// Only what changed, as any tap.
+    Region,
+    /// The full GC16 over the whole page, with its flash.
     Full,
 }
 
@@ -134,9 +133,8 @@ pub enum LookupTable {
 pub enum Change {
     /// Part of the screen: taps, overlays opening and closing.
     Partial,
-    /// A word marked white on black or unmarked, with the dictionary's
-    /// panel, and the table to drive that region with.
-    Lookup(LookupTable),
+    /// The dictionary's panel closes over the page, and how to drive that.
+    LookupClosed(Close),
     /// A different screen.
     Screen,
     /// A reader page turn, and the table to drive it with.
@@ -218,11 +216,11 @@ impl Update {
         let (table, _) = self.drive.waveform();
         let (rows, chunks) = (self.rows.clone(), self.chunks.clone());
         match self.drive {
-            Drive::Tap | Drive::TapTrimmed => image::first_phase(table, shown, next, rows, chunks)..table.len(),
+            Drive::Tap | Drive::PushBlack => image::first_phase(table, shown, next, rows, chunks)..table.len(),
             Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
             // White after its clear: straight to the first phase that drives.
             Drive::Full => waveform::GC16_FROM_WHITE..table.len(),
-            Drive::Gc16 | Drive::TapFull => 0..table.len(),
+            Drive::Gc16 => 0..table.len(),
         }
     }
 }
@@ -243,6 +241,8 @@ pub fn min_drive_us(phases: usize) -> u64 {
 pub struct Drives {
     first: bool,
     since_full: u32,
+    /// `PushBlack` updates since the screen or page last changed.
+    pushes: u8,
 }
 
 impl Default for Drives {
@@ -255,7 +255,7 @@ impl Drives {
     /// Right after boot: the first update clears the panel.
     #[must_use]
     pub const fn new() -> Self {
-        Self { first: true, since_full: 0 }
+        Self { first: true, since_full: 0, pushes: 0 }
     }
 
     /// Screen changes since the last full GC16, for `full_due`.
@@ -281,25 +281,27 @@ impl Drives {
             (Change::Turn(TurnTable::Standard), Some(_)) => Some(Update::whole(Drive::StrongBlack)),
             (Change::Turn(TurnTable::RedriveBlack), Some(_)) => Some(Update::whole(Drive::RedriveBlack)),
             (Change::Screen, Some(_)) => Some(Update::whole(Drive::Aligned)),
-            (Change::Partial | Change::Lookup(_), Some(rows)) => {
+            (Change::LookupClosed(Close::Page), Some(_)) if self.pushes >= PUSHES_MAX => Some(Update::whole(Drive::Gc16)),
+            (Change::LookupClosed(Close::Page), Some(_)) => Some(Update::whole(Drive::PushBlack)),
+            (Change::LookupClosed(Close::Full), Some(_)) => Some(Update::whole(Drive::Gc16)),
+            (Change::Partial | Change::LookupClosed(Close::Region), Some(rows)) => {
                 // Only taps look for the changed chunks: a page turn would read the whole page again.
                 let chunks = shown.changed_chunks(next, rows.clone());
                 let (rows, chunks) = image::tap_region(rows, chunks);
-                let drive = match change {
-                    Change::Lookup(LookupTable::Trimmed) => Drive::TapTrimmed,
-                    Change::Lookup(LookupTable::Full) => Drive::TapFull,
-                    Change::Lookup(LookupTable::Tap) | Change::Partial | Change::Screen | Change::Turn(_) | Change::Clean => Drive::Tap,
-                };
-                Some(Update { drive, rows, chunks })
+                Some(Update { drive: Drive::Tap, rows, chunks })
             }
         }
     }
 
-    /// Records that the panel now shows an update driven with `drive`. An
+    /// Records that the panel now shows `change`, driven with `drive`. An
     /// update that didn't show (the panel failed to power) isn't recorded,
     /// so the next one clears the panel again if this was the first.
-    pub fn shown(&mut self, drive: Drive) {
+    pub fn shown(&mut self, change: Change, drive: Drive) {
         self.first = false;
+        self.pushes = match change {
+            Change::Partial | Change::LookupClosed(_) => self.pushes.saturating_add(u8::from(drive == Drive::PushBlack)),
+            Change::Screen | Change::Turn(_) | Change::Clean => 0,
+        };
         self.since_full = drive.since_full(self.since_full);
     }
 }
