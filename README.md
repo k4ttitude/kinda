@@ -255,7 +255,13 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
    tools/lookup_ghosts.py --book /books/a.epub --chapter 3 page region full
    ```
 
-6. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:
+6. Count the panel updates that fail, by how soon each starts after the last one ended (in ms):
+
+   ```bash
+   tools/panel_gaps.py --book /books/a.epub --chapter 3 0 200 219 220 221 300
+   ```
+
+7. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:
 
    ```bash
    tools/remote.py sandbox off
@@ -265,7 +271,7 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
 
 The benchmark leaves the reading place, stats and settings as they were. It restarts Kinda with test copies of them in `/.kinda-test/`, and deletes that folder at the end. If the cable is pulled meanwhile, `tools/remote.py sandbox off` does that. While the test copies are in use, a PC can only read the USB drive. Commands sent without `sandbox on` act on the real files, as a finger would.
 
-`python3 tools/test_page_bench.py` and `python3 tools/test_lookup_ghosts.py` test the tools without a device.
+`python3 tools/test_page_bench.py`, `python3 tools/test_lookup_ghosts.py` and `python3 tools/test_panel_gaps.py` test the tools without a device.
 
 ### Releases
 
