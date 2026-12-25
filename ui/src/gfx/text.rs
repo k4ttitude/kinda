@@ -9,7 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 pub(crate) use super::assets::{COMPOSE, MARK_CLASS};
 
 pub use super::assets::{
-    BOLD_22, BOLD_26, BOLD_30, BOLD_38, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
+    BOLD_22, BOLD_26, BOLD_30, BOLD_38, ITALIC_28, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
 };
 
 /// One baked glyph at one sub-pixel pen position. The bitmap holds 4-bit ink
@@ -167,6 +167,11 @@ impl Font {
             prev = Some(c);
         }
         sum
+    }
+
+    /// Width of `s` in 1/16 px.
+    pub fn width16(&self, s: &str) -> i32 {
+        self.advance16(s)
     }
 
     /// Width of `s` in pixels.

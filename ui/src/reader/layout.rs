@@ -17,7 +17,7 @@ use core::ops::Range;
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
 use super::{
-    doc::{BlockKind, Doc, Face, TextAlign},
+    doc::{Block, BlockKind, Doc, Face, TextAlign},
     engine::{Glyph, Style, TextEngine},
     hyphen,
 };
@@ -244,6 +244,62 @@ fn body_style(settings: &Settings, face: Face, family: u8, kind: BlockKind) -> S
     Style { face, size: settings.size, step, family: if settings.book_fonts { family } else { 0 } }
 }
 
+/// The style of `block`'s first font, the height of its lines, and their
+/// baseline from the line's top.
+fn line_place<E: TextEngine>(doc: &Doc, block: &Block, engine: &E, settings: &Settings) -> (Style, i32, i32) {
+    let lh = settings.line_px();
+    let family = doc.block_runs(block).next().map_or(0, |(_, _, family)| family);
+    let style = body_style(settings, Face::Regular, family, block.kind);
+    let m = engine.metrics(style);
+    let line_h = if style.step == 0 { lh } else { lh.max((m.size * 6).div_ceil(5) as i32) };
+    (style, line_h, (line_h - m.ascent - m.descent) / 2 + m.ascent)
+}
+
+/// The rows `line`'s box takes, from the text area's top: the lines of a
+/// paragraph touch, and nothing but their ink's tails leaves the box.
+pub(super) fn line_rows<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, settings: &Settings) -> Range<i32> {
+    let baseline = doc.blocks.get(line.block as usize).map_or(0, |block| line_place(doc, block, engine, settings).2);
+    let top = i32::from(line.baseline) - baseline;
+    top..top + i32::from(line.height)
+}
+
+/// The rows a mark on `line` takes, from the text area's top: its box, at
+/// most 1.5 times the font's size, so wide spacing makes no big black bar.
+pub(super) fn mark_rows<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, settings: &Settings) -> Range<i32> {
+    let rows = line_rows(doc, line, engine, settings);
+    let size = doc.blocks.get(line.block as usize).map_or(0, |block| engine.metrics(line_place(doc, block, engine, settings).0).size);
+    // Fits: the engine draws at most 80 px.
+    let spare = (i32::from(line.height) - (size * 3).div_ceil(2) as i32).max(0);
+    rows.start + spare / 2..rows.end - (spare - spare / 2)
+}
+
+/// Calls `glyph` with each glyph of `line`, its style, and where its pen is
+/// from the text area's left edge (1/16 px), as `draw_page` places them. The
+/// hyphen a break adds comes last, with the line's end as its cluster.
+pub(super) fn line_glyphs<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, settings: &Settings, mut glyph: impl FnMut(&Glyph, i32)) {
+    let Some(block) = doc.blocks.get(line.block as usize).filter(|b| b.kind != BlockKind::Rule) else { return };
+    let mut pen16 = (i32::from(line.left) + i32::from(line.x)) * 16;
+    let mut last_style = body_style(settings, Face::Regular, 0, block.kind);
+    let mut glyphs = Vec::new();
+    for (range, face, family) in doc.block_runs(block) {
+        let (start, end) = (range.start.max(line.text.start), range.end.min(line.text.end));
+        let Some(text) = doc.text.get(start as usize..end as usize).filter(|t| !t.is_empty()) else { continue };
+        last_style = body_style(settings, face, family, block.kind);
+        glyphs.clear();
+        engine.shape(last_style, text, start, &mut glyphs);
+        for g in &glyphs {
+            glyph(g, pen16);
+            pen16 += g.advance16;
+            if doc.text.as_bytes().get(g.cluster as usize) == Some(&b' ') {
+                pen16 += i32::from(line.gap16);
+            }
+        }
+    }
+    if line.hyphen {
+        glyph(&Glyph { cluster: line.text.end, ..engine.hyphen(last_style) }, pen16);
+    }
+}
+
 /// Lays out `doc` for a text area of `area` px.
 pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: Size) -> Layout {
     let mut out = Layout { lines: Vec::with_capacity(doc.text.len() / 30 + 1), pages: Vec::with_capacity(doc.text.len() / 700 + 1) };
@@ -260,11 +316,7 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
 
     for (bi, block) in doc.blocks.iter().enumerate() {
         // Line height and baseline follow the block's first font.
-        let family = doc.block_runs(block).next().map_or(0, |(_, _, family)| family);
-        let style = body_style(settings, Face::Regular, family, block.kind);
-        let m = engine.metrics(style);
-        let line_h = if style.step == 0 { lh } else { lh.max((m.size * 6).div_ceil(5) as i32) };
-        let baseline = (line_h - m.ascent - m.descent) / 2 + m.ascent;
+        let (_, line_h, baseline) = line_place(doc, block, engine, settings);
 
         let mut space = pending.max(i32::from(block.space_before) * lh / 16);
         if block.kind == BlockKind::Paragraph && prev_kind == Some(BlockKind::Paragraph) {
@@ -630,7 +682,7 @@ mod tests {
 
     use super::*;
     use crate::reader::{
-        doc::{Block, DocBuilder},
+        doc::DocBuilder,
         engine::FontEngine,
     };
 

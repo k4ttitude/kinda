@@ -72,6 +72,23 @@ impl Storage for DirStorage {
         Ok(files)
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        let entries = match fs::read_dir(self.host_path(dir)?) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            r => r.map_err(io_error)?,
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if names.len() < max && entry.path().is_dir() && !name.starts_with('.') {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
         Ok(fs::metadata(self.host_path(path)?).map_err(io_error)?.len())
     }

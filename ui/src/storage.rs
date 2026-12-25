@@ -40,6 +40,14 @@ pub trait Storage {
     /// order, not the sort's.
     fn files(&mut self, dir: &str, keep: fn(&str) -> bool, max: usize) -> Result<Vec<String>, StorageError>;
 
+    /// The names of the folders right in folder `dir`, sorted, at most `max`,
+    /// without those that start with a dot. A missing folder gives an empty
+    /// list. Storage that doesn't say otherwise has no folders.
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        let (_, _) = (dir, max);
+        Ok(Vec::new())
+    }
+
     /// Deletes the file at `path`. A missing file is fine.
     fn remove(&mut self, path: &str) -> Result<(), StorageError>;
 
@@ -82,8 +90,13 @@ pub trait Storage {
     }
 }
 
-/// Whether `path` names a book Kinda can open, by its extension.
+/// Whether `path` names a book Kinda can open, by its extension. The files
+/// that come with a dictionary aren't books.
 pub fn is_book(path: &str) -> bool {
+    let in_folder = |root: &str| path.split_at_checked(root.len()).is_some_and(|(start, rest)| start.eq_ignore_ascii_case(root) && rest.starts_with('/'));
+    if crate::dict::ROOTS.into_iter().any(in_folder) {
+        return false;
+    }
     let Some((_, ext)) = path.rsplit_once('.') else { return false };
     ext.eq_ignore_ascii_case("epub") || ext.eq_ignore_ascii_case("txt")
 }
@@ -114,6 +127,10 @@ impl Storage for NoCard {
     }
 
     fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+        Err(StorageError::NoCard)
+    }
+
+    fn folders(&mut self, _: &str, _: usize) -> Result<Vec<String>, StorageError> {
         Err(StorageError::NoCard)
     }
 
@@ -174,6 +191,16 @@ impl Storage for MemStorage {
         Ok(self.files.keys().filter(|p| p.strip_prefix(&dir).is_some_and(|rest| !rest.contains('/')) && keep(p)).take(max).cloned().collect())
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        self.card()?;
+        let dir = alloc::format!("{dir}/");
+        let mut names: Vec<String> =
+            self.files.keys().filter_map(|p| Some(String::from(p.strip_prefix(&dir)?.split_once('/')?.0))).filter(|n| !n.starts_with('.')).collect();
+        names.dedup();
+        names.truncate(max);
+        Ok(names)
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
         self.card()?;
         self.files.remove(path);
@@ -225,6 +252,8 @@ mod tests {
         assert!(is_book("/notes.txt"));
         assert!(!is_book("/cover.jpg"));
         assert!(!is_book("/README"));
+        assert!(!is_book("/dictionaries/English/readme.txt") && !is_book("/Dictionaries/a.TXT"), "a dictionary's notes");
+        assert!(is_book("/dictionaries.txt") && is_book("/books/dictionaries/a.epub") && is_book("/dictionaries of old/a.txt"));
         assert!(is_font("/.kinda/fonts/A.TTF"));
         assert!(is_font("/x.otf"));
         assert!(!is_font("/x.woff2"));

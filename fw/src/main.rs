@@ -474,6 +474,13 @@ impl Storage for Card<'_> {
         }
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<alloc::string::String>, StorageError> {
+        match self {
+            Card::Mounted(m) => m.storage.folders(dir, max),
+            Card::Missing(_) | Card::Lent => NoCard.folders(dir, max),
+        }
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
         match self {
             Card::Mounted(m) => m.storage.remove(path),

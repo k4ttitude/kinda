@@ -75,6 +75,10 @@ impl<S: Storage> Storage for Sandbox<S> {
         self.inner.files(dir, keep, max)
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        self.inner.folders(dir, max)
+    }
+
     /// Deleting only happens in the test folder; a book isn't deleted at
     /// all, and that's an error, so a test can't miss it.
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
@@ -128,6 +132,10 @@ mod tests {
         }
 
         fn files(&mut self, _: &str, _: fn(&str) -> bool, _: usize) -> Result<Vec<String>, StorageError> {
+            Ok(Vec::new())
+        }
+
+        fn folders(&mut self, _: &str, _: usize) -> Result<Vec<String>, StorageError> {
             Ok(Vec::new())
         }
 

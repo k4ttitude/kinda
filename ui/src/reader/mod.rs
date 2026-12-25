@@ -15,11 +15,14 @@ mod hyphen;
 pub mod engine;
 pub mod epub;
 pub mod layout;
-mod nfc;
+pub(crate) mod nfc;
 pub mod progress;
 pub mod txt;
-mod xml;
+mod word;
+pub(crate) mod xml;
 pub(crate) mod zip;
+
+pub use word::{Held, Marks, Room};
 
 use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 

@@ -52,6 +52,10 @@ impl<S: Storage> Storage for Noted<'_, S> {
         self.storage.files(dir, keep, max)
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        self.storage.folders(dir, max)
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
         self.storage.remove(path)
     }

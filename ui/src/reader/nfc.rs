@@ -17,6 +17,11 @@ fn class(c: char) -> u8 {
     if MARKS.contains(&cp) { MARK_CLASS[(cp - 0x300) as usize] } else { 0 }
 }
 
+/// Whether `c` is a combining mark, which belongs to the letter before it.
+pub fn is_mark(c: char) -> bool {
+    MARKS.contains(&(c as u32))
+}
+
 fn compose(base: char, mark: char) -> Option<char> {
     let key = (base as u32, mark as u32);
     COMPOSE

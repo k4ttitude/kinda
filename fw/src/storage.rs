@@ -280,6 +280,25 @@ impl Storage for SdStorage<'_> {
         Ok(files)
     }
 
+    fn folders(&mut self, dir: &str, max: usize) -> Result<Vec<String>, StorageError> {
+        let mut names = Vec::new();
+        match self.fs()?.root_dir().open_dir(rel(dir)) {
+            Ok(d) => {
+                for entry in d.iter() {
+                    let entry = entry.map_err(error)?;
+                    let name = entry.file_name();
+                    if names.len() < max && entry.is_dir() && !name.starts_with('.') {
+                        names.push(name);
+                    }
+                }
+            }
+            Err(fatfs::Error::NotFound) => {}
+            Err(e) => return Err(error(e)),
+        }
+        names.sort();
+        Ok(names)
+    }
+
     fn size(&mut self, path: &str) -> Result<u64, StorageError> {
         let mut file = self.open(path)?;
         file.seek(SeekFrom::End(0)).map_err(error)

@@ -12,6 +12,7 @@ pub mod clock;
 pub mod controls;
 pub mod cover;
 pub mod device;
+pub mod dict;
 pub mod input;
 pub mod library;
 pub mod light;

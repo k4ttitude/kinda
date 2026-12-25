@@ -78,10 +78,11 @@ pub fn pack_nibbles(levels: &[u8], width: usize) -> Vec<u8> {
 
 /// Rasterizes `glyph` at `size` px with the pen `x_offset` px right of a
 /// whole pixel, hinted by `hint` if given, with the darkness curve applied.
+/// `slant` leans it right by that much per px of height (0 for upright).
 /// A glyph with an empty outline (space) gives `Ok(None)`. An error when
 /// the font has no outline entry for `glyph`, or the outline can't be
 /// scaled or hinted.
-pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&HintingInstance>, x_offset: f32, darkness: f32) -> Result<Option<Glyph>, String> {
+pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&HintingInstance>, x_offset: f32, slant: f32, darkness: f32) -> Result<Option<Glyph>, String> {
     use skrifa::MetadataProvider;
     let outline = font.outline_glyphs().get(GlyphId::new(u32::from(glyph))).ok_or_else(|| format!("glyph {glyph}: the font has no outline for it"))?;
     let settings = match hint {
@@ -95,7 +96,7 @@ pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&Hintin
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for p in &mut pen.points {
-        p.0 += x_offset;
+        p.0 += x_offset + p.1 * slant;
         x0 = x0.min(p.0);
         x1 = x1.max(p.0);
         y0 = y0.min(-p.1);
