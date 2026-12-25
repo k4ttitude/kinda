@@ -61,7 +61,7 @@ use kinda_ui::{
     input::KeySet,
     light::Light,
     power::Battery,
-    nav::{Came, Drive as UsbDrive},
+    nav::{Came, Drive as UsbDrive, Seen},
     storage::{NoCard, Storage, StorageError},
 };
 use kinda_usb::{session::End, watch::{Found, Slot, Watch, settle}};
@@ -1249,7 +1249,7 @@ async fn ui_loop(
         // ends inside it is missed. A forward turn gains that draw back.
         draw_ahead(&mut ui, view.screen, !power.signaled() && events.is_empty());
         // What the user sees: a tap aims at the screen and any overlay on it.
-        let shown = (ui.screen(), ui.overlay(), ui.modal());
+        let shown = ui.seen();
         let check_at = ui.storage_mut().check_at();
         let deadline = async {
             match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).chain(check_at).min() {
@@ -1354,11 +1354,11 @@ fn save_all(ui: &mut Ui<Card<'_>>) {
 }
 
 /// `update_card` when it's due and no event is queued.
-fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Shown) {
+fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Seen) {
     if !update_card(ui) {
         return;
     }
-    if (ui.screen(), ui.overlay(), ui.modal()) != shown {
+    if !shown.same_screen(&ui.seen()) {
         // A finger that's down aimed at a screen that's gone, and no input
         // was read meanwhile.
         links.drop_presses.signal(Dropped::AllButPowerHold);
@@ -1378,25 +1378,15 @@ fn handle<S: Storage>(ui: &mut Ui<S>, event: Event) {
     }
 }
 
-/// Handles the events that queued during the update. Taps aim at what the
-/// user sees, so once the screen differs from `shown`, later taps are
-/// dropped: they would hit a screen that was never shown. Keys and swipes
-/// still count. A long press looks up the word there, so it's also dropped
-/// once the page turned: nobody saw the new one yet.
-fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
-    let place = |ui: &Ui<S>| ui.reader().map(kinda_ui::reader::Reader::position);
-    let page = place(ui);
+/// Handles the events that queued during the update, but for those aimed at
+/// something `shown` had and that's gone (`Seen::drops`).
+fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Seen) {
     while !links.power.signaled()
         && !ui.wants_sleep()
         && let Ok(event) = links.events.try_receive()
     {
-        let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
-        if is_tap && (ui.screen(), ui.overlay(), ui.modal()) != shown {
-            log::info!("dropped {event:?}: the screen or overlay changed");
-            continue;
-        }
-        if matches!(event, Event::LongPress(_)) && place(ui) != page {
-            log::info!("dropped {event:?}: the page turned");
+        if let Some(why) = shown.drops(&ui.seen(), event) {
+            log::info!("dropped {event:?}: {why}");
             continue;
         }
         handle(ui, event);
@@ -1422,7 +1412,7 @@ fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge
 /// Or Kinda goes to sleep: `power` is signaled, and the card is stored and no
 /// longer used.
 async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Option<usb::Port<'_>>, critical: &mut bool) {
-    let shown = (ui.screen(), ui.overlay(), ui.modal());
+    let shown = ui.seen();
     // Taken here, so it doesn't wait for a later drive if there's no card.
     #[cfg(feature = "remote")]
     let limit = remote::take_drive_limit();
@@ -1571,7 +1561,7 @@ async fn share_card(
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
     view.redraw(ui).await;
     let links = view.links;
-    let shown = (ui.screen(), ui.overlay(), ui.modal());
+    let shown = ui.seen();
     let deadline = async {
         match ui.deadline() {
             Some(at) => Timer::at(Instant::from_millis(at)).await,
@@ -1597,14 +1587,10 @@ async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool
     None
 }
 
-/// What the user saw before some work: the screen, the overlay on it, and
-/// whether a popup was up.
-type Shown = (kinda_ui::nav::Screen, Option<kinda_ui::nav::Overlay>, bool);
-
 /// Runs a due step of the library's work or of a held - or +, or the job
 /// behind the "Loading" popup. It runs here only, woken by the deadline, and
 /// the loop draws before taking more input (see `Ui::work`).
-fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
+fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Seen) {
     let started = Instant::now();
     let loading = ui.loading();
     if ui.work() {
@@ -1621,7 +1607,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
             None => log::info!("background step in {ms} ms"),
         }
     }
-    if (ui.screen(), ui.overlay(), ui.modal()) == shown {
+    if shown.same_screen(&ui.seen()) {
         return;
     }
     // A finger that's down aimed at it too: the dictionary's answer may come

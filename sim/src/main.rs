@@ -203,7 +203,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("refresh: {refresh:?}{}", panel::suffix(modeled.as_ref()));
             if panel_time && let Some(m) = &modeled {
                 std::thread::sleep(Duration::from_micros(m.min_us));
-                behind_update = Some((ui.screen(), ui.overlay(), ui.modal()));
+                behind_update = Some(ui.seen());
                 // A POWER press down since before the update is dropped.
                 gestures.set_updating(true);
             }
@@ -328,9 +328,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     println!("{event:?}");
                     // As the firmware's UI loop: once the screen has changed,
                     // taps queued during the update would hit a screen never shown.
-                    let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
-                    if is_tap && during_update.is_some_and(|shown| shown != (ui.screen(), ui.overlay(), ui.modal())) {
-                        println!("dropped {event:?}: the screen or overlay changed");
+                    if let Some(why) = during_update.and_then(|shown| shown.drops(&ui.seen(), event)) {
+                        println!("dropped {event:?}: {why}");
                         return;
                     }
                     // Stamp each event when it happens, not at the last render.

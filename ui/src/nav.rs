@@ -13,6 +13,7 @@ pub mod lookup;
 mod prerender;
 #[cfg(feature = "remote")]
 mod remote;
+mod seen;
 mod set_clock;
 mod stats;
 mod status_bar;
@@ -49,6 +50,7 @@ use crate::{
 };
 use loading::Job;
 pub use card::Came;
+pub use seen::Seen;
 pub use usb_drive::Drive;
 // The tests below check library statuses through `super::*`.
 #[cfg(test)]
