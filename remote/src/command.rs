@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::fmt;
 
 use embedded_graphics::prelude::Point;
-use kinda_panel::drive::Close;
+use kinda_panel::drive::LookupTable;
 use kinda_ui::{Event, Key, SCREEN_SIZE, input::Swipe};
 
 /// The longest USB drive session a line can ask for, in seconds.
@@ -22,7 +22,7 @@ pub const HELP: &[&str] = &[
     "sandbox on|off: restart with test copies of the place, stats and settings, or without",
     "drive SECONDS: open the USB drive, write-protected, for this long at most",
     "card reset | card out MS [in MS]: the card forgets its state, or is gone for MS (starting in MS)",
-    "lookup page|region|full [clean]: how closing the dictionary is driven, and whether the next page turn is a full refresh",
+    "lookup tap|trimmed|full [clean]: how a looked-up word is driven, and whether the next page turn is a full refresh",
     "help",
 ];
 
@@ -38,9 +38,9 @@ pub enum Command {
     /// The card forgets its state, as without power for a moment.
     CardReset,
     CardOut { for_ms: u32, in_ms: u32 },
-    /// How closing the dictionary is driven, and whether the first page
+    /// The table that marks a looked-up word, and whether the first page
     /// turn after a lookup is a full refresh.
-    Lookup { close: Close, clean: bool },
+    Lookup { table: LookupTable, clean: bool },
     Help,
 }
 
@@ -146,10 +146,10 @@ pub fn parse(line: &str) -> Result<Command, BadCommand> {
             _ => return Err(BadCommand::Name),
         },
         "lookup" => {
-            let close = match word()? {
-                "page" => Close::Page,
-                "region" => Close::Region,
-                "full" => Close::Full,
+            let table = match word()? {
+                "tap" => LookupTable::Tap,
+                "trimmed" => LookupTable::Trimmed,
+                "full" => LookupTable::Full,
                 _ => return Err(BadCommand::Name),
             };
             let clean = match words.next() {
@@ -157,7 +157,7 @@ pub fn parse(line: &str) -> Result<Command, BadCommand> {
                 Some("clean") => true,
                 Some(_) => return Err(BadCommand::Name),
             };
-            Command::Lookup { close, clean }
+            Command::Lookup { table, clean }
         }
         "help" => Command::Help,
         _ => return Err(BadCommand::Unknown),
@@ -240,9 +240,9 @@ mod tests {
         assert_eq!(parse("card reset"), Ok(Command::CardReset));
         assert_eq!(parse("card out 9000"), Ok(Command::CardOut { for_ms: 9000, in_ms: 0 }));
         assert_eq!(parse("card out 9000 in 500"), Ok(Command::CardOut { for_ms: 9000, in_ms: 500 }));
-        assert_eq!(parse("lookup page"), Ok(Command::Lookup { close: Close::Page, clean: false }));
-        assert_eq!(parse("lookup region clean"), Ok(Command::Lookup { close: Close::Region, clean: true }));
-        assert_eq!(parse("lookup full"), Ok(Command::Lookup { close: Close::Full, clean: false }));
+        assert_eq!(parse("lookup tap"), Ok(Command::Lookup { table: LookupTable::Tap, clean: false }));
+        assert_eq!(parse("lookup trimmed clean"), Ok(Command::Lookup { table: LookupTable::Trimmed, clean: true }));
+        assert_eq!(parse("lookup full"), Ok(Command::Lookup { table: LookupTable::Full, clean: false }));
         assert_eq!(parse("help"), Ok(Command::Help));
         // The first word of each help line is a command.
         for line in HELP {
@@ -276,7 +276,7 @@ mod tests {
             ("card", Words), ("card out", Words), ("card out 5 in", Words), ("card out 5 6", Words), ("card out 5 in 6 7", Words),
             ("tap 684 0", Number), ("tap 0 1216", Number), ("tap -1 0", Number), ("tap 1.5 2", Number), ("tap 99999999999 0", Number),
             ("drive 3601", Number), ("drive x", Number), ("card out 600001", Number), ("open x 0 /a", Number),
-            ("lookup", Words), ("lookup page clean now", Words), ("lookup du", Name), ("lookup page dirty", Name), ("key enter", Name), ("swipe north", Name), ("sandbox maybe", Name), ("card in", Name),
+            ("lookup", Words), ("lookup tap clean now", Words), ("lookup du", Name), ("lookup tap dirty", Name), ("key enter", Name), ("swipe north", Name), ("sandbox maybe", Name), ("card in", Name),
             ("open 0 0 books/a.epub", Path),
         ] {
             assert_eq!(parse(line), Err(why), "{line:?}");

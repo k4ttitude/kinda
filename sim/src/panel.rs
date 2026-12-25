@@ -9,7 +9,7 @@
 use std::{fmt, ops::Range};
 
 use kinda_panel::{
-    drive::{self, Change, Close, Drive, Drives, TurnTable, Update},
+    drive::{self, Change, Drive, Drives, LookupTable, TurnTable, Update},
     image::Gray,
 };
 use kinda_ui::{Refresh, device};
@@ -37,7 +37,7 @@ impl fmt::Display for Modeled {
         let Self { drive, phases, min_us } = self;
         let clear = match drive {
             Drive::Full => ", plus the clear",
-            Drive::Gc16 | Drive::Tap | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => "",
+            Drive::Gc16 | Drive::Tap | Drive::TapTrimmed | Drive::TapFull | Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => "",
         };
         write!(f, "update: {drive:?}, phases {phases:?} ({}) >= {} ms (lower bound{clear})", phases.len(), min_us / 1000)
     }
@@ -62,7 +62,7 @@ impl Panel {
     pub fn update(&mut self, fb: &Framebuffer, refresh: Refresh, turns: TurnTable, full_due: impl Fn(u32) -> bool) -> Option<Modeled> {
         let change = match refresh {
             Refresh::Partial => Change::Partial,
-            Refresh::LookupClosed => Change::LookupClosed(Close::default()),
+            Refresh::Lookup => Change::Lookup(LookupTable::default()),
             Refresh::Screen => Change::Screen,
             Refresh::Turn => Change::Turn(turns),
             Refresh::Clean => Change::Clean,

@@ -249,10 +249,10 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
    tools/page_bench.py compare before.json after.json
    ```
 
-5. Compare ways to drive the page when the dictionary closes. It looks up 20 words with each and stops for you to look at the page:
+5. Compare how the panel marks looked-up words. It marks 20 words with each drive and stops for you to look at the page:
 
    ```bash
-   tools/lookup_ghosts.py --book /books/a.epub --chapter 3 page region full
+   tools/lookup_ghosts.py --book /books/a.epub --chapter 3 tap trimmed full tap+clean
    ```
 
 6. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:

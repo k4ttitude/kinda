@@ -40,7 +40,7 @@ use embedded_graphics::prelude::Point;
 use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Close, Drive, Drives, TurnTable, Update},
+    drive::{Change, Drive, Drives, LookupTable, TurnTable, Update},
     image::{Gray, PairTable, Skip},
     schedule::{self, Cores, Timing},
     waveform,
@@ -1186,7 +1186,7 @@ impl View<'_, '_> {
             log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
-                Refresh::LookupClosed => Change::LookupClosed(lookup_close()),
+                Refresh::Lookup => Change::Lookup(lookup_table()),
                 Refresh::Screen => Change::Screen,
                 Refresh::Clean => Change::Clean,
                 Refresh::Turn => Change::Turn(match ui.display().turn_table {
@@ -1206,13 +1206,13 @@ impl View<'_, '_> {
     }
 }
 
-/// How closing the dictionary's panel is driven. The remote control can pick
-/// another way, to compare them on the panel.
-fn lookup_close() -> Close {
+/// The table that shows a looked-up word and its panel. The remote control
+/// can pick another, to compare them on the panel.
+fn lookup_table() -> LookupTable {
     #[cfg(feature = "remote")]
-    return remote::lookup_close();
+    return remote::lookup_table();
     #[cfg(not(feature = "remote"))]
-    Close::default()
+    LookupTable::default()
 }
 
 /// Draws the UI and shows it on the panel, then waits for events. Events

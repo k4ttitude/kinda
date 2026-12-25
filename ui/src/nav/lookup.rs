@@ -309,6 +309,7 @@ impl<S: Storage> Ui<S> {
         let (above, rows) = place(reader, &marks.lines, need);
         let body = body(rows.end - rows.start);
         let old = self.lookup.take();
+        let same_marks = old.as_ref().is_some_and(|old| old.marks == marks);
         // The page under a panel already up keeps its status bar.
         let clock = old.map_or(self.clock_drawn, |old| old.clock);
         self.lookup = Some(Lookup { held, marks, title, body, rows, above, clock, progress_ms: self.clock_ms });
@@ -320,7 +321,7 @@ impl<S: Storage> Ui<S> {
             Some(top @ Screen::Lookup { .. }) => *top = screen,
             _ => self.push(screen),
         }
-        self.mark_chrome();
+        self.mark_chrome_as(if same_marks { Refresh::Partial } else { Refresh::Lookup });
     }
 
     /// Looks up a similar word the panel offered.
@@ -347,10 +348,10 @@ impl<S: Storage> Ui<S> {
         let clock = self.lookup.take().and_then(|l| l.clock);
         self.looked_up = true;
         if self.bar_clock() == clock {
-            self.mark_chrome_as(Refresh::LookupClosed);
+            self.mark_chrome_as(Refresh::Lookup);
         } else {
             // The minute turned under the panel: the status bar too.
-            self.mark_same_style(Refresh::LookupClosed);
+            self.mark_same_style(Refresh::Lookup);
         }
     }
 
