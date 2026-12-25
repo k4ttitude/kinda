@@ -407,6 +407,25 @@ fn a_turn_after_a_lookup_can_be_a_full_refresh() {
     assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::Turn), "only the first");
 }
 
+/// The status bar keeps its time under the panel, and shows the new one with
+/// the page, in the same update.
+#[test]
+fn closing_after_the_minute_turned_redraws_the_clock_too() {
+    let (mut ui, mut frame) = open(&ENGLISH);
+    ui.status_bar = "top: right=clock".parse().unwrap();
+    ui.set_time(Some(crate::stats::Timestamp(0)));
+    ui.mark(Refresh::Screen);
+    draw(&mut ui, &mut frame);
+    let page = frame.0.clone();
+    hold(&mut ui, "acknowledged", 0);
+    draw(&mut ui, &mut frame);
+    ui.tick(ui.clock_ms + 61_000);
+    ui.act(Action::CloseLookup);
+    assert_drawn(&mut ui, &mut frame, Refresh::LookupClosed, "closed");
+    assert!(frame.0 != page, "the time moved on");
+    assert_eq!(draw(&mut ui, &mut frame), None, "nothing left for a second update");
+}
+
 #[test]
 fn the_pull_down_and_the_clock_work_over_the_panel() {
     let (mut ui, mut frame) = open(&ENGLISH);

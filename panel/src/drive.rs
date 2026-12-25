@@ -30,7 +30,8 @@ pub const CLEAR_REST_SCANS: usize = 3;
 /// anti-aliased text, the trimmed `GC16` starts at phase 0 or 1 on gray edge
 /// pixels and takes 35 phases, `ALIGNED` starts at 12. Page turns use
 /// `STRONG_BLACK` or `REDRIVE_BLACK` (see `TurnTable`), built on `ALIGNED`
-/// and as long on a page. The periodic full `GC16` clears what their weaker
+/// and as long on a page. Closing the dictionary's panel uses `PUSH_BLACK`,
+/// built on it too. The periodic full `GC16` clears what their weaker
 /// erase leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drive {
@@ -66,14 +67,15 @@ pub enum Drive {
 impl Drive {
     /// Screen changes since the last full GC16 after this drive, from
     /// `before`. New screens (`Aligned`), page turns (`StrongBlack`,
-    /// `RedriveBlack`) count, and so does closing the dictionary's panel,
-    /// which drives the page as a turn does; taps don't.
+    /// `RedriveBlack`) count; taps don't, and neither does closing the
+    /// dictionary's panel, so a lookup doesn't change which page turn
+    /// flashes. `PUSHES_MAX` limits those.
     #[must_use]
     pub fn since_full(self, before: u32) -> u32 {
         match self {
             Drive::Full | Drive::Gc16 => 0,
-            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack | Drive::PushBlack => before.saturating_add(1),
-            Drive::Tap => before,
+            Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => before.saturating_add(1),
+            Drive::Tap | Drive::PushBlack => before,
         }
     }
 
@@ -110,6 +112,10 @@ pub enum TurnTable {
 /// black that stays black, which nothing takes back; closes after that get the
 /// full GC16, which nets -1. The number is a choice, not a measurement: the
 /// vendor's firmware pushes black in up to 15 updates between two full ones.
+///
+/// It starts over at each page. Black in the same place on both pages, as in
+/// the status bar, keeps its pushes, so many lookups on every page of a book
+/// can still add up there.
 pub const PUSHES_MAX: u8 = 5;
 
 /// How closing the dictionary's panel is driven. Only `Page` is used; the
@@ -205,8 +211,8 @@ impl Update {
     /// The phases of `self.drive`'s waveform this update scans, from
     /// `shown` to `next`. The phases before them leave each pixel of the
     /// region alone, and so do those after them for the page drives
-    /// (`Aligned`, `StrongBlack`, `RedriveBlack`), which also scan `PAGE_LEAD_PHASES` no-op phases
-    /// first. A tap starts at the first phase a pixel in its region needs.
+    /// (`Aligned`, `StrongBlack`, `RedriveBlack`, `PushBlack`). All of those
+    /// but `PushBlack` also scan `PAGE_LEAD_PHASES` no-op phases first. A tap starts at the first phase a pixel in its region needs.
     /// Empty when no phase drives any pixel of the region.
     ///
     /// Separate from `Drives::plan` so the firmware runs it inside the
@@ -216,8 +222,11 @@ impl Update {
         let (table, _) = self.drive.waveform();
         let (rows, chunks) = (self.rows.clone(), self.chunks.clone());
         match self.drive {
-            Drive::Tap | Drive::PushBlack => image::first_phase(table, shown, next, rows, chunks)..table.len(),
+            Drive::Tap => image::first_phase(table, shown, next, rows, chunks)..table.len(),
             Drive::Aligned | Drive::StrongBlack | Drive::RedriveBlack => image::driven_phases(table, shown, next, rows, chunks, PAGE_LEAD_PHASES),
+            // The whole page: this scan stops early, `first_phase` would read
+            // all of both images.
+            Drive::PushBlack => image::driven_phases(table, shown, next, rows, chunks, 0),
             // White after its clear: straight to the first phase that drives.
             Drive::Full => waveform::GC16_FROM_WHITE..table.len(),
             Drive::Gc16 => 0..table.len(),

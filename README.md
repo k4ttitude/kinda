@@ -249,7 +249,7 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
    tools/page_bench.py compare before.json after.json
    ```
 
-5. Compare ways to drive the page when the dictionary closes. It looks up 20 words with each and stops for you to look at the page:
+5. Compare ways to drive the page when the dictionary closes. It looks up 20 words with each (5 with `page`, as many as Kinda closes that way on one page) and stops for you to look at the page:
 
    ```bash
    tools/lookup_ghosts.py --book /books/a.epub --chapter 3 page region full

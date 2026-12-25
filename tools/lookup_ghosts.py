@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Marks and unmarks words on Kinda's panel, to compare how each
-way to close leaves the page. Needs a build with the `remote` feature, and a book of plain text.
+"""Looks words up on Kinda's panel, to compare how each way to close the
+dictionary leaves the page. Needs a build with the `remote` feature, and a
+book of plain text.
 
     tools/lookup_ghosts.py --book "/books/Dune/Dune.epub" --chapter 8 page region full
 
@@ -22,6 +23,9 @@ from remote import Device, Error
 # from the one before.
 PLACES = [(x, y) for y in (150, 1050, 400, 850, 740, 300, 950) for x in (120, 560, 260, 420)]
 WORDS = 20
+# Kinda closes only so many lookups on one page with the black push, then with
+# the full refresh (`PUSHES_MAX` in panel/src/drive.rs).
+PUSHES_MAX = 5
 # Home to the first dictionary: Settings, Reader defaults, Dictionary, its row.
 PICK_DICTIONARY = ["key home", "tap 150 1165", "tap 300 326", "tap 300 386", "tap 300 206"]
 # The panel's power chip doesn't always answer: that update never shows.
@@ -121,7 +125,8 @@ def measure(device, args, places, name):
     device.send(f"lookup {table}" + (" clean" if clean else ""))
     opened, closed, drawn, looked_up = [], [], [], []
     failed = 0
-    left = list(places)
+    words = PUSHES_MAX if table == "page" else WORDS
+    left = list(places)[:words]
     while left:
         x, y = left[0]
         lines = mark(device, f"hold {x} {y}")
@@ -140,8 +145,8 @@ def measure(device, args, places, name):
             phases = sorted({p for _, p, _ in of})
             print(f"{name:14} {what:5} {len(of):2} updates, {of[0][0]}, {phases} phases, median {statistics.median(ms for *_, ms in of):.0f} ms")
     # Else the page shows nothing about the drive.
-    if (len(opened), len(closed), len(looked_up)) != (WORDS,) * 3:
-        raise Error(f"{name}: {len(opened)} updates marked words and {len(closed)} unmarked them, not {WORDS} each")
+    if (len(opened), len(closed), len(looked_up)) != (words,) * 3:
+        raise Error(f"{name}: {len(opened)} updates marked words and {len(closed)} unmarked them, not {words} each")
     if failed:
         print(f"{name:14} {failed} updates never showed (the panel's power failed) and were done again")
     if drawn:

@@ -261,9 +261,25 @@ fn closing_the_dictionary_drives_the_whole_page() {
         // Never the periodic full refresh, however many screens passed.
         assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(close), |_| true), Some(Update::whole(drive)), "{close:?}");
     }
+    let push = Update::whole(Drive::PushBlack);
+    assert_eq!(push.phases(&shown, &next), 12..35, "from the first gray edge to the last push of white");
     let tap = drives.plan(&shown, &next, Change::Partial, NEVER);
     assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(Close::Region), NEVER), tap);
     assert_eq!(drives.plan(&shown, &shown, Change::LookupClosed(Close::Page), NEVER), None, "nothing changed");
+}
+
+/// Lookups don't change which page turn gets the full refresh.
+#[test]
+fn closing_the_dictionary_counts_as_a_tap() {
+    let every_3 = |since: u32| since + 1 >= 3;
+    let (page, panel) = (edge_row(false), edge_row(true));
+    let mut drives = after_boot();
+    drives.shown(TURN, Drive::StrongBlack);
+    for _ in 0..PUSHES_MAX {
+        drives.shown(Change::LookupClosed(Close::Page), Drive::PushBlack);
+    }
+    assert_eq!(drives.since_full(), 1);
+    assert_eq!(drives.plan(&page, &panel, TURN, every_3), Some(Update::whole(Drive::StrongBlack)));
 }
 
 /// Pushes in one direction add up, so one page gets only so many.
