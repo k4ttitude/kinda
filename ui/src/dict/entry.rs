@@ -215,6 +215,8 @@ impl Text {
     fn plain(&mut self, src: &str, word: &str) {
         let mut item = Item::default();
         let mut wrapped = false;
+        // The meaning before an example had a number.
+        let mut numbered_item = false;
         for (i, line) in src.lines().enumerate() {
             let text = line.trim();
             if text.is_empty() {
@@ -225,6 +227,15 @@ impl Text {
             if i == 0 && text.eq_ignore_ascii_case(word) {
                 continue;
             }
+            // An example on a line of its own, as Open English WordNet has them.
+            if let Some(example) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                let indent = u8::from(numbered_item || !item.number.is_empty());
+                numbered_item = indent > 0;
+                self.item(&core::mem::take(&mut item));
+                self.example(example, indent);
+                wrapped = false;
+                continue;
+            }
             let (part, after) = part_of_speech(text);
             let number = numbered(after);
             if part.is_some() && (number.is_some() || after.is_empty()) || number.is_some() {
@@ -233,6 +244,7 @@ impl Text {
                     self.heading(part);
                 }
                 let (number, after) = number.unwrap_or(("", after));
+                numbered_item = false;
                 item = Item { number: String::from(number), text: String::from(after) };
             } else if wrapped && !item.text.is_empty() {
                 item.text.push(' ');
@@ -259,14 +271,19 @@ impl Text {
         while let Some((before, quoted)) = rest.split_once("; \"").or_else(|| rest.split_once(": \"")) {
             let (example, after) = quoted.split_once('"').unwrap_or((quoted, ""));
             self.unlinked(before);
-            self.start(Para { indent, tight: true, ..Para::default() });
-            self.face = Face::Italic;
-            self.unlinked(example);
-            self.face = Face::Regular;
-            self.start(Para { indent, tight: true, ..Para::default() });
+            self.example(example, indent);
             rest = after;
         }
         self.unlinked(rest.trim_start_matches([';', ',']));
+    }
+
+    /// An example under the meaning before it. More text goes on under it.
+    fn example(&mut self, s: &str, indent: u8) {
+        self.start(Para { indent, tight: true, ..Para::default() });
+        self.face = Face::Italic;
+        self.unlinked(s);
+        self.face = Face::Regular;
+        self.start(Para { indent, tight: true, ..Para::default() });
     }
 
     /// Text whose links to other entries stand in braces.
@@ -292,11 +309,14 @@ struct Item {
 /// A part of speech at the start of a line, and what follows it.
 fn part_of_speech(line: &str) -> (Option<&'static str>, &str) {
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let name = match first.trim_end_matches('.') {
+    // "v.", or "[v]".
+    let name = match first.trim_matches(['[', ']', '.']) {
         "n" | "noun" => "noun",
         "v" | "verb" => "verb",
         "adj" | "a" | "s" | "adjective" => "adjective",
         "adv" | "r" | "adverb" => "adverb",
+        "conj" | "conjunction" => "conjunction",
+        "prep" | "preposition" => "preposition",
         _ => return (None, line),
     };
     (Some(name), rest.trim_start())
@@ -526,6 +546,17 @@ pub(super) mod tests {
             "# noun\n>[1]a unit of language that native speakers can identify\n>+_words are the blocks_\n>+_he hardly said ten words_\n>[2]a brief statement [syn: Son, Logos]\n# verb\nput into words or an expression\n"
         );
         assert_eq!(dump(&of("first line\nsecond line\n\n1) one\n2) two", "m")), "first line\nsecond line\n>[1]one\n>[2]two\n");
+    }
+
+    #[test]
+    fn open_english_wordnet_gets_its_examples() {
+        // The layout its `scripts/stardict.py` writes: nothing is wrapped.
+        let src = "[v]\n1. declare to be true or admit the existence or reality or truth of (synonyms: admit)\n   \"He admitted his errors\"\n   \"She acknowledged that she might have forgotten\"\n2. report the receipt of something at length, in one long line (synonyms: receipt)\n[adj]\n1. recognized";
+        assert_eq!(
+            dump(&of(src, "m")),
+            "# verb\n>[1]declare to be true or admit the existence or reality or truth of (synonyms: admit)\n>+_He admitted his errors_\n>+_She acknowledged that she might have forgotten_\n>[2]report the receipt of something at length, in one long line (synonyms: receipt)\n# adjective\n>[1]recognized\n"
+        );
+        assert_eq!(dump(&of("\"quoted\"", "m")), "+_quoted_\n");
     }
 
     #[test]
