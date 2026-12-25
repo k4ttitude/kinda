@@ -47,7 +47,7 @@ fn rasterized_glyphs_have_ink_and_a_blank_space() {
     for hint in [Hint::Off, Hint::Light, Hint::Full] {
         let instance = glyphs::hinter(&font, 30.0, hint).expect("Inter hints");
         assert_eq!(instance.is_none(), hint == Hint::Off);
-        let g = rasterize(&font, l, 30.0, instance.as_ref(), 0.0, 0.0, 2.0).expect("an l draws").expect("an l has an outline");
+        let g = rasterize(&font, l, 30.0, instance.as_ref(), 0.0, 2.0).expect("an l draws").expect("an l has an outline");
         assert_eq!(g.levels.len(), g.width * g.height);
         // A letter l is a tall thin stem: taller than wide, with full-ink pixels.
         assert!(g.height > 3 * g.width, "{hint:?}: {}x{}", g.width, g.height);
@@ -55,14 +55,14 @@ fn rasterized_glyphs_have_ink_and_a_blank_space() {
         // Trimmed: every edge row and column holds ink.
         assert!(g.levels[..g.width].iter().any(|&v| v != 0) && g.levels[g.levels.len() - g.width..].iter().any(|&v| v != 0));
     }
-    assert_eq!(rasterize(&font, glyph_id(&font, ' '), 30.0, None, 0.0, 0.0, 2.0), Ok(None));
+    assert_eq!(rasterize(&font, glyph_id(&font, ' '), 30.0, None, 0.0, 2.0), Ok(None));
 }
 
 #[test]
 fn a_failed_step_is_an_error_that_names_it() {
     let font = FontRef::new(INTER).expect("Inter");
     // A glyph id past the font's last: no outline, not a blank glyph.
-    let error = rasterize(&font, u16::MAX, 30.0, None, 0.0, 0.0, 2.0).expect_err("no such glyph");
+    let error = rasterize(&font, u16::MAX, 30.0, None, 0.0, 2.0).expect_err("no such glyph");
     assert!(error.contains("65535") && error.contains("no outline"), "{error}");
     // Bytes that aren't a font: no silent empty kerning table.
     for garbage in [&b""[..], &b"not a font"[..], &INTER[..64]] {
@@ -76,7 +76,7 @@ fn a_sub_pixel_shift_moves_the_ink_right() {
     let font = FontRef::new(INTER).expect("Inter");
     let l = glyph_id(&font, 'l');
     let centre = |x_offset: f32| {
-        let g = rasterize(&font, l, 30.0, None, x_offset, 0.0, 1.0).expect("an l draws").expect("an l has an outline");
+        let g = rasterize(&font, l, 30.0, None, x_offset, 1.0).expect("an l draws").expect("an l has an outline");
         let (mut sum, mut ink) = (0.0f32, 0.0f32);
         for (i, &v) in g.levels.iter().enumerate() {
             sum += (g.left as f32 + (i % g.width) as f32) * f32::from(v);

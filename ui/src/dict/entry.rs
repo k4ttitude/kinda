@@ -5,7 +5,7 @@ use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
 use crate::{
-    gfx::text::REGULAR_30,
+    gfx::text::{BOLD_30, REGULAR_30},
     reader::{nfc, xml},
 };
 
@@ -125,7 +125,15 @@ impl Text {
                 self.text.push(' ');
             }
             let end = self.store(word).end;
-            let face = self.face;
+            let bold = self.face == Face::Bold || self.open.as_ref().is_some_and(|p| p.heading);
+            // Only the regular font has the phonetic signs and the letters of
+            // many languages.
+            let shown = self.text.get(from..end).unwrap_or_default();
+            let face = match (bold, self.face) {
+                (true, _) if BOLD_30.has_all(shown) => Face::Bold,
+                (true, _) => Face::Regular,
+                (false, face) => face,
+            };
             let first = self.open.as_ref().map_or(0, |p| p.spans.start);
             match self.spans.get_mut(first..).and_then(<[Span]>::last_mut) {
                 Some(last) if last.face == face && last.text.end == from => last.text.end = end,
@@ -505,6 +513,7 @@ pub(super) mod tests {
             for s in &t.spans[p.spans.clone()] {
                 let mark = match s.face {
                     Face::Regular => "",
+                    Face::Bold if p.heading => "",
                     Face::Bold => "*",
                     Face::Italic => "_",
                 };
@@ -595,6 +604,8 @@ pub(super) mod tests {
 
     #[test]
     fn letters_the_font_lacks_lose_only_their_marks() {
+        // Bold has no phonetic signs: that word is regular.
+        assert_eq!(dump(&of("<b>say wɜːd now</b>", "h")), "*say* wɜːd* now*\n");
         assert_eq!(dump(&of("e\u{323}\u{302} x\u{333}y a\u{200B}b", "m")), "ệ xy ab\n");
     }
 }

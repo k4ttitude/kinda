@@ -5,7 +5,7 @@
 //! word is held, never on a page turn.
 
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::{convert::Infallible, ops::Range};
 
 use embedded_graphics::{
     pixelcolor::Gray4,
@@ -184,20 +184,53 @@ impl Reader {
     ///
     /// The target's.
     pub fn draw_marked<D: DrawTarget<Color = Gray4>>(&self, boxes: &[Rectangle], target: &mut D) -> Result<(), D::Error> {
+        let mut to = To { target, result: Ok(()) };
+        self.draw_inverted(boxes, &mut to);
+        to.result
+    }
+
+    /// `draw_marked`, compiled once for all targets: drawing a page takes
+    /// about 3 KB of code for each.
+    fn draw_inverted(&self, boxes: &[Rectangle], to: &mut dyn Sink) {
         for &area in boxes {
-            let mut inside = Inverted { target: &mut *target, area };
-            inside.fill_solid(&area, PAPER)?;
-            self.draw(&mut inside)?;
+            let mut inside = Inverted { to: &mut *to, area };
+            let Ok(()) = inside.fill_solid(&area, PAPER);
+            let Ok(()) = self.draw(&mut inside);
         }
-        Ok(())
+    }
+}
+
+/// Where a marked word's pixels go.
+trait Sink {
+    fn pixels(&mut self, pixels: &[Pixel<Gray4>]);
+    fn fill(&mut self, area: &Rectangle, color: Gray4);
+}
+
+/// A target, until its first error.
+struct To<'t, D: DrawTarget> {
+    target: &'t mut D,
+    result: Result<(), D::Error>,
+}
+
+impl<D: DrawTarget<Color = Gray4>> Sink for To<'_, D> {
+    fn pixels(&mut self, pixels: &[Pixel<Gray4>]) {
+        if self.result.is_ok() {
+            self.result = self.target.draw_iter(pixels.iter().copied());
+        }
+    }
+
+    fn fill(&mut self, area: &Rectangle, color: Gray4) {
+        if self.result.is_ok() {
+            self.result = self.target.fill_solid(area, color);
+        }
     }
 }
 
 /// Swaps black and white, and every gray between, inside `area` with its
 /// corners cut, and draws nothing outside it. So a marked word is exactly
 /// the page's own ink, its gray edges too.
-struct Inverted<'t, D> {
-    target: &'t mut D,
+struct Inverted<'t> {
+    to: &'t mut dyn Sink,
     area: Rectangle,
 }
 
@@ -208,7 +241,7 @@ fn cut(area: &Rectangle, y: i32) -> i32 {
     usize::try_from(from_edge).ok().and_then(|i| CORNER.get(i)).copied().unwrap_or(0)
 }
 
-impl<D: DrawTarget<Color = Gray4>> Dimensions for Inverted<'_, D> {
+impl Dimensions for Inverted<'_> {
     /// The full width: the text engine counts columns from the screen's edge.
     fn bounding_box(&self) -> Rectangle {
         let size = Size::new(SCREEN_SIZE.width, self.area.size.height);
@@ -216,25 +249,40 @@ impl<D: DrawTarget<Color = Gray4>> Dimensions for Inverted<'_, D> {
     }
 }
 
-impl<D: DrawTarget<Color = Gray4>> DrawTarget for Inverted<'_, D> {
+impl DrawTarget for Inverted<'_> {
     type Color = Gray4;
-    type Error = D::Error;
+    type Error = Infallible;
 
-    fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), D::Error> {
+    fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Infallible> {
+        /// Pixels passed on at a time, so not every one takes a call.
+        const RUN: usize = 32;
         let (area, columns) = (self.area, self.area.columns());
-        let inside = move |p: &Point| {
+        let mut run = [Pixel(Point::zero(), PAPER); RUN];
+        let mut n = 0;
+        for Pixel(p, color) in pixels {
             let cut = cut(&area, p.y);
-            area.contains(*p) && columns.start + cut <= p.x && p.x < columns.end - cut
-        };
-        self.target.draw_iter(pixels.into_iter().filter(move |Pixel(p, _)| inside(p)).map(|Pixel(p, c)| Pixel(p, Gray4::new(15 - c.luma()))))
+            if !area.contains(p) || p.x < columns.start + cut || p.x >= columns.end - cut {
+                continue;
+            }
+            if let Some(slot) = run.get_mut(n) {
+                *slot = Pixel(p, Gray4::new(15 - color.luma()));
+                n += 1;
+            }
+            if n == RUN {
+                self.to.pixels(&run);
+                n = 0;
+            }
+        }
+        self.to.pixels(run.get(..n).unwrap_or_default());
+        Ok(())
     }
 
-    fn fill_solid(&mut self, area: &Rectangle, color: Gray4) -> Result<(), D::Error> {
+    fn fill_solid(&mut self, area: &Rectangle, color: Gray4) -> Result<(), Infallible> {
         let area = area.intersection(&self.area);
         for y in area.rows() {
             let cut = cut(&self.area, y);
             let row = Rectangle::new(Point::new(self.area.top_left.x + cut, y), Size::new(self.area.size.width.saturating_sub(2 * cut.unsigned_abs()), 1));
-            self.target.fill_solid(&row.intersection(&area), Gray4::new(15 - color.luma()))?;
+            self.to.fill(&row.intersection(&area), Gray4::new(15 - color.luma()));
         }
         Ok(())
     }
@@ -243,7 +291,6 @@ impl<D: DrawTarget<Color = Gray4>> DrawTarget for Inverted<'_, D> {
 #[cfg(test)]
 mod tests {
     use alloc::{boxed::Box, format, rc::Rc, vec};
-    use core::convert::Infallible;
 
     use super::*;
     use crate::{

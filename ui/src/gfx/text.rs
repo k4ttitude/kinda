@@ -9,7 +9,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 pub(crate) use super::assets::{COMPOSE, MARK_CLASS};
 
 pub use super::assets::{
-    BOLD_22, BOLD_26, BOLD_30, BOLD_38, ITALIC_28, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
+    BOLD_22, BOLD_26, BOLD_30, BOLD_38, REGULAR_20, REGULAR_22, REGULAR_26, REGULAR_30,
 };
 
 /// One baked glyph at one sub-pixel pen position. The bitmap holds 4-bit ink
@@ -43,9 +43,11 @@ pub struct Font {
     /// Kerning: (`pair_key`, change to the first letter's advance in 1/16 px),
     /// sorted by key.
     pub kerns: &'static [(u16, i8)],
-    /// Bitmaps baked per glyph, at pen positions 1/`phases` px apart.
+    /// Bitmaps baked per printable ASCII glyph, at pen positions 1/`phases`
+    /// px apart. The others have one.
     pub phases: u8,
-    /// `phases` entries for each glyph index, one per pen position.
+    /// `phases` entries for each of the first `ASCII` glyph indices, one per
+    /// pen position, then one entry for each other glyph.
     pub glyphs: &'static [Glyph],
     pub bits: &'static [u8],
 }
@@ -86,12 +88,28 @@ impl From<Gray4> for Paint {
 
 const ELLIPSIS: &str = "…";
 
+/// How many printable ASCII characters there are: the first glyphs of a font.
+const ASCII: usize = 95;
+
 /// Pen positions are kept in 1/16 px.
 const SUBPIXEL: i32 = 16;
 
 impl Font {
-    /// The glyph index of `c`, if the font has it: one whose `phases`
-    /// entries all lie in `glyphs`, which is what `place` slices.
+    /// Where the entries of glyph `index` are in `glyphs`.
+    #[inline]
+    fn entries(&self, index: u16) -> core::ops::Range<usize> {
+        let (index, phases) = (usize::from(index), usize::from(self.phases));
+        // No overflow: at most 95 × 255 + 65,535.
+        if index < ASCII {
+            index * phases..(index + 1) * phases
+        } else {
+            let at = ASCII * phases + index - ASCII;
+            at..at + 1
+        }
+    }
+
+    /// The glyph index of `c`, if the font has it: one whose entries all lie
+    /// in `glyphs`, which is what `place` slices.
     #[inline]
     pub fn index(&self, c: char) -> Option<u16> {
         let cp = c as u32;
@@ -100,15 +118,13 @@ impl Font {
         } else {
             self.extra.binary_search_by_key(&cp, |&(c, _)| c).map_or(u16::MAX, |i| self.extra[i].1)
         };
-        // No overflow: at most 65,536 × 255.
-        let end = (usize::from(index) + 1) * usize::from(self.phases);
-        (self.phases > 0 && end <= self.glyphs.len()).then_some(index)
+        (self.phases > 0 && self.entries(index).end <= self.glyphs.len()).then_some(index)
     }
 
     /// The glyph of `c` at the whole-pixel pen position (all positions share
     /// its advance).
     fn glyph(&self, c: char) -> Option<&Glyph> {
-        self.index(c).map(|i| &self.glyphs[usize::from(i) * usize::from(self.phases)])
+        self.index(c).map(|i| &self.glyphs[self.entries(i).start])
     }
 
     /// The kerning between `a` and `b` in 1/16 px, to add to `a`'s advance.
@@ -122,14 +138,11 @@ impl Font {
 
     /// The whole pixel and the glyph entry for a pen at `pen16` (1/16 px):
     /// the pen rounds to the nearest of the `phases` positions. A glyph baked
-    /// once (outside printable ASCII) has the same bitmap in every entry, and
-    /// its pen rounds to the nearest whole pixel.
+    /// once (outside printable ASCII) rounds its pen to the nearest whole pixel.
     fn place(&self, pen16: i32, index: u16) -> (i32, &Glyph) {
-        let first = usize::from(index) * usize::from(self.phases);
-        let entries = &self.glyphs[first..first + usize::from(self.phases)];
-        // Baked positions differ from the first, so the second entry tells.
-        let shared = self.phases > 1 && entries[1].offset == entries[0].offset;
-        let baked = if shared { 1 } else { i32::from(self.phases) };
+        let entries = &self.glyphs[self.entries(index)];
+        // Fits: at most 255.
+        let baked = entries.len() as i32;
         let step = (pen16 * baked + SUBPIXEL / 2).div_euclid(SUBPIXEL);
         let (x, phase) = (step.div_euclid(baked), step.rem_euclid(baked));
         // `rem_euclid` of a positive divisor is never negative.
@@ -226,6 +239,65 @@ impl Font {
             let start = g.offset as usize;
             super::gray_pixels(&self.bits[start..start + w.div_ceil(2) * h], w, h, at, luma)
         }))
+    }
+
+    /// Whether the font has every character of `s`.
+    pub fn has_all(&self, s: &str) -> bool {
+        s.chars().all(|c| self.index(c).is_some())
+    }
+
+    /// `draw`, leaned right by 9.4 degrees like Inter Italic: each row of a
+    /// glyph moves by its height over the baseline. A row of ASCII takes the
+    /// bitmap baked for its own quarter of a pixel, so it's as sharp as
+    /// upright text; the other letters blend two pixels. An italic font of
+    /// its own would take 180 KB of flash.
+    pub fn draw_leaned<D>(&self, target: &mut D, s: &str, origin: Point, paint: impl Into<Paint>) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        /// tan(9.4°) in 1/16 px of shift per px of height, times 16.
+        const LEAN: i32 = 42;
+        let paint = paint.into();
+        let luma = super::gray_levels(paint.ink, paint.paper);
+        let mut pen16 = origin.x * SUBPIXEL;
+        let mut prev = None;
+        for c in s.chars() {
+            pen16 += prev.map_or(0, |p| self.kern16(p, c));
+            prev = Some(c);
+            let Some(index) = self.index(c).or_else(|| self.index('?')) else { continue };
+            let entries = &self.glyphs[self.entries(index)];
+            let top = entries.iter().map(|g| i32::from(g.top)).max().unwrap_or(0);
+            let bottom = entries.iter().map(|g| i32::from(g.top) - i32::from(g.height)).min().unwrap_or(0);
+            // `rise`: how far the row is over the baseline.
+            for rise in bottom + 1..=top {
+                let row16 = pen16 + (rise * LEAN).div_euclid(16);
+                let (x, g, blend) = if entries.len() > 1 {
+                    let (x, g) = self.place(row16, index);
+                    (x, g, 0)
+                } else {
+                    (row16.div_euclid(SUBPIXEL), &entries[0], row16.rem_euclid(SUBPIXEL))
+                };
+                let Ok(row) = usize::try_from(i32::from(g.top) - rise) else { continue };
+                if row >= usize::from(g.height) {
+                    continue;
+                }
+                let (left, width) = (x + i32::from(g.left), i32::from(g.width));
+                let level = |i: i32| self.level(g, row, i);
+                let ink = (0..=width).map(|i| (i, (level(i) * (SUBPIXEL - blend) + level(i - 1) * blend) / SUBPIXEL)).filter(|&(_, l)| l > 0);
+                // Fits: a blend of two levels, 0 to 15.
+                target.draw_iter(ink.map(|(i, l)| Pixel(Point::new(left + i, origin.y - rise), Gray4::new(luma[l as usize]))))?;
+            }
+            pen16 += i32::from(entries[0].advance);
+        }
+        Ok(())
+    }
+
+    /// The ink level of pixel `x` in row `row` of `g`; 0 left and right of it.
+    fn level(&self, g: &Glyph, row: usize, x: i32) -> i32 {
+        let width = usize::from(g.width);
+        let Some(x) = usize::try_from(x).ok().filter(|&x| x < width) else { return 0 };
+        let pair = self.bits.get(g.offset as usize + row * width.div_ceil(2) + x / 2).copied().unwrap_or(0);
+        i32::from(if x.is_multiple_of(2) { pair >> 4 } else { pair & 0x0F })
     }
 
     /// The longest start of `s` that fits in `max` pixels with an ellipsis
@@ -460,7 +532,47 @@ mod tests {
         for pen16 in [160, 168, 172, 175, 176] {
             let (x, g) = font.place(pen16, index);
             assert_eq!(x, (pen16 + 8).div_euclid(16), "pen {pen16}");
-            assert_eq!(g.offset, font.glyphs[usize::from(index) * 4].offset);
+            assert_eq!(g.offset, font.glyphs[font.entries(index).start].offset);
+        }
+    }
+
+    #[test]
+    fn leaned_text_is_the_same_letters_moved_right_with_height() {
+        let ink = |leaned: bool, s: &str| {
+            let mut rows = alloc::collections::BTreeMap::<i32, (i32, i32)>::new();
+            struct Rows<'a>(&'a mut alloc::collections::BTreeMap<i32, (i32, i32)>);
+            impl OriginDimensions for Rows<'_> {
+                fn size(&self) -> Size {
+                    Size::new(684, 1216)
+                }
+            }
+            impl DrawTarget for Rows<'_> {
+                type Color = Gray4;
+                type Error = core::convert::Infallible;
+                fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+                    for Pixel(p, c) in pixels {
+                        // Summed ink, and where its middle is.
+                        let ink = 15 - i32::from(c.luma());
+                        let row = self.0.entry(p.y).or_default();
+                        (row.0, row.1) = (row.0 + ink, row.1 + ink * p.x);
+                    }
+                    Ok(())
+                }
+            }
+            let at = Point::new(100, 100);
+            let Ok(()) = (if leaned { REGULAR_30.draw_leaned(&mut Rows(&mut rows), s, at, INK) } else { REGULAR_30.draw(&mut Rows(&mut rows), s, at, INK) });
+            rows
+        };
+        // Straight stems: ASCII, and a letter with one bitmap.
+        for s in ["l", "ì"] {
+            let (upright, leaned) = (ink(false, s), ink(true, s));
+            assert_eq!(upright.keys().collect::<alloc::vec::Vec<_>>(), leaned.keys().collect::<alloc::vec::Vec<_>>(), "{s}: the same rows");
+            let middle = |(ink, sum): (i32, i32)| f64::from(sum) / f64::from(ink);
+            for (y, row) in &upright {
+                let moved = middle(leaned[y]) - middle(*row);
+                let wanted = f64::from(100 - y) * 0.1655;
+                assert!((moved - wanted).abs() < 0.6, "{s} row {y}: {moved:.2} px, not {wanted:.2}");
+            }
         }
     }
 
@@ -480,7 +592,7 @@ mod tests {
         assert_eq!(Font { phases: 0, ..font }.index('a'), None);
         // The baked fonts hold whole glyphs only.
         for font in [&REGULAR_20, &REGULAR_22, &REGULAR_26, &REGULAR_30, &BOLD_22, &BOLD_26, &BOLD_30, &BOLD_38] {
-            assert!(font.phases > 0 && font.glyphs.len() % usize::from(font.phases) == 0, "{}", font.size);
+            assert!(font.phases > 0 && font.glyphs.len() == font.entries(u16::try_from(94 + font.extra.len()).unwrap()).end, "{}", font.size);
             assert!(font.index('?').is_some(), "{}", font.size);
         }
     }

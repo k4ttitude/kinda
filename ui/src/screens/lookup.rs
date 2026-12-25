@@ -134,7 +134,8 @@ fn head<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, lookup: &Lookup,
     frame.icon(Icon::Close, IconSize::M, close.top_left + Size::new(28, 28), INK);
     frame.tappable(close, Action::CloseLookup);
     let title = if matches!(lookup.body, Body::NoDictionary) { s::NO_DICTIONARY } else { &lookup.title };
-    let font = &text::BOLD_38;
+    // A word with letters the big font lacks shows whole in the other one.
+    let font = if text::BOLD_38.has_all(title) { &text::BOLD_38 } else { &text::REGULAR_30 };
     let room = close.top_left.x - LEFT;
     let y = top + (HEAD - font.line_height()) / 2;
     frame.text(font, title, Point::new(LEFT, y), room as u32, Align::Left, INK);
@@ -142,7 +143,7 @@ fn head<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, lookup: &Lookup,
         && let Some(phonetic) = &entry.phonetic
     {
         // Whole or not at all: half of a sound helps nobody.
-        let (x, small) = (LEFT + font.width(title) + GAP, &text::REGULAR_26);
+        let (x, small) = (LEFT + font.width(title) + GAP, &text::REGULAR_30);
         if x + small.width(phonetic) <= close.top_left.x {
             let y = y + font.baseline() - small.baseline();
             frame.text(small, phonetic, Point::new(x, y), (close.top_left.x - x) as u32, Align::Left, INK);
@@ -167,17 +168,18 @@ fn entry<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, text: &Text, fl
 
 fn line_at<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, text: &Text, flow: &Flow, line: &flow::Line, y: i32) {
     // Every face on the line sits on the same baseline.
-    let baseline = y + flow::font(Face::Regular, line.heading).baseline_in(LINE.min(line.height));
-    let mut put = |font: &'static text::Font, x: i32, range: core::ops::Range<usize>| {
+    let baseline = y + flow::font(Face::Bold, line.heading).baseline_in(LINE.min(line.height));
+    let mut put = |face: Face, x: i32, range: core::ops::Range<usize>| {
         let s = text.text.get(range).unwrap_or_default();
-        frame.paint(|t| font.draw(t, s, Point::new(LEFT + x, baseline), INK));
+        let (font, at) = (flow::font(face, line.heading), Point::new(LEFT + x, baseline));
+        frame.paint(|t| if face == Face::Italic { font.draw_leaned(t, s, at, INK) } else { font.draw(t, s, at, INK) });
     };
     let (x, marker) = &line.marker;
     if !marker.is_empty() {
-        put(flow::font(Face::Regular, false), *x, marker.clone());
+        put(Face::Regular, *x, marker.clone());
     }
     for piece in flow.pieces.get(line.pieces.clone()).unwrap_or_default() {
-        put(flow::font(piece.face, line.heading), piece.x, piece.text.clone());
+        put(piece.face, piece.x, piece.text.clone());
     }
 }
 

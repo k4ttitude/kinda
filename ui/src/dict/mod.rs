@@ -150,10 +150,11 @@ pub fn installed(storage: &mut impl Storage) -> Result<Vec<Installed>, StorageEr
                 Err(Error::Storage(e)) => return Err(e),
                 Err(Error::Damaged | Error::Stale) => None,
             };
-            out.push(Installed { name, words, base, packed });
+            // In order as they come: a sort of its own takes 6 KB of flash.
+            let at = out.partition_point(|d| d.name.to_lowercase() <= name.to_lowercase());
+            out.insert(at, Installed { name, words, base, packed });
         }
     }
-    out.sort_by_key(|d| d.name.to_lowercase());
     out.truncate(MAX_INSTALLED);
     Ok(out)
 }
@@ -463,9 +464,11 @@ impl Dictionary {
             }
             tried.push(form);
         }
-        hits.sort_by_key(|h| h.word != word);
-        hits.truncate(MAX_HITS);
-        Ok(hits)
+        // The page's own case first, else in the order found.
+        let (mut own, others): (Vec<Hit>, Vec<Hit>) = hits.into_iter().partition(|h| h.word == word);
+        own.extend(others);
+        own.truncate(MAX_HITS);
+        Ok(own)
     }
 
     /// The entry an item of the `.idx` file names.

@@ -22,7 +22,6 @@
 mod glyphs;
 
 use std::{
-    collections::BTreeSet,
     env,
     fmt::Write as _,
     fs,
@@ -34,32 +33,24 @@ use std::{
 enum Chars {
     /// What the UI's own text uses (`charset`).
     Ui,
-    /// Also the letters of other languages' words, for a dictionary's bold
-    /// text: Latin Extended-A.
-    Words,
     /// Also what dictionaries write their words and sounds with
-    /// (`dictionary_charset`).
+    /// (`dictionary_charset`). One size has them, for everything a dictionary
+    /// says: they take 45 KB there.
     Dictionary,
 }
 
-/// How much Inter Italic leans: 9.4 degrees. Its own file has other shapes
-/// for a few letters, for 420 KB more in the repository; leaning the upright
-/// ones is close enough for examples in a dictionary.
-const ITALIC_SLANT: f32 = 0.1655;
-
-/// (static name, font file, pixel size, slant, characters). Sizes come from `design/tokens.css`
+/// (static name, font file, pixel size, characters). Sizes come from `design/tokens.css`
 /// (`--fs-xs` to `--fs-l`, plus the status bar's small size), only those a
 /// screen uses: each costs flash. `--fs-xl` (56) comes with the stats screen.
-const FONTS: &[(&str, &str, u32, f32, Chars)] = &[
-    ("REGULAR_20", "Inter-Regular.ttf", 20, 0.0, Chars::Ui),
-    ("REGULAR_22", "Inter-Regular.ttf", 22, 0.0, Chars::Ui),
-    ("BOLD_22", "Inter-SemiBold.ttf", 22, 0.0, Chars::Ui),
-    ("REGULAR_26", "Inter-Regular.ttf", 26, 0.0, Chars::Dictionary),
-    ("BOLD_26", "Inter-SemiBold.ttf", 26, 0.0, Chars::Words),
-    ("ITALIC_28", "Inter-Regular.ttf", 28, ITALIC_SLANT, Chars::Dictionary),
-    ("REGULAR_30", "Inter-Regular.ttf", 30, 0.0, Chars::Dictionary),
-    ("BOLD_30", "Inter-SemiBold.ttf", 30, 0.0, Chars::Words),
-    ("BOLD_38", "Inter-SemiBold.ttf", 38, 0.0, Chars::Words),
+const FONTS: &[(&str, &str, u32, Chars)] = &[
+    ("REGULAR_20", "Inter-Regular.ttf", 20, Chars::Ui),
+    ("REGULAR_22", "Inter-Regular.ttf", 22, Chars::Ui),
+    ("BOLD_22", "Inter-SemiBold.ttf", 22, Chars::Ui),
+    ("REGULAR_26", "Inter-Regular.ttf", 26, Chars::Ui),
+    ("BOLD_26", "Inter-SemiBold.ttf", 26, Chars::Ui),
+    ("REGULAR_30", "Inter-Regular.ttf", 30, Chars::Dictionary),
+    ("BOLD_30", "Inter-SemiBold.ttf", 30, Chars::Ui),
+    ("BOLD_38", "Inter-SemiBold.ttf", 38, Chars::Ui),
 ];
 
 /// Icon sizes from `design/kinda.css`: `i-s`, `i`, `i-l`, `i-xl`.
@@ -129,30 +120,11 @@ fn charset() -> Vec<char> {
     ranges.iter().flat_map(|&(a, b)| (a..=b).filter_map(char::from_u32)).collect()
 }
 
-/// The UI's characters, and what dictionaries add: Latin Extended-A, the
-/// phonetic alphabet with its stress and length marks, Greek for word
-/// origins, and a few signs.
+/// The UI's characters, and what dictionaries add: Latin Extended-A for words
+/// of other languages, and the phonetic alphabet with its stress and length
+/// marks.
 fn dictionary_charset() -> Vec<char> {
-    let ranges: &[(u32, u32)] = &[
-        (0x100, 0x17F),
-        (0x250, 0x2AF),
-        (0x2B0, 0x2B2),
-        (0x2B7, 0x2B8),
-        (0x2C8, 0x2D1),
-        (0x2E0, 0x2E4),
-        (0x391, 0x3A9),
-        (0x3AC, 0x3CE),
-        (0x201A, 0x201A),
-        (0x201E, 0x201E),
-        (0x2020, 0x2021),
-        (0x2032, 0x2033),
-        (0x2039, 0x203A),
-        (0x2192, 0x2192),
-        (0x2248, 0x2248),
-        (0x2260, 0x2260),
-        (0x25A0, 0x25A1),
-        (0x25CF, 0x25CF),
-    ];
+    let ranges: &[(u32, u32)] = &[(0x100, 0x17F), (0x250, 0x2A7), (0x2B0, 0x2B2), (0x2B7, 0x2B8), (0x2C8, 0x2D1)];
     let mut chars = charset();
     chars.extend(ranges.iter().flat_map(|&(a, b)| (a..=b).filter_map(char::from_u32)));
     chars.sort_unstable();
@@ -222,12 +194,11 @@ fn bake_compositions(chars: &[char], code: &mut String) {
     .unwrap();
 }
 
-fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(&str, &str, u32, f32, Chars)], style: TextStyle) {
+fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(&str, &str, u32, Chars)], style: TextStyle) {
     use skrifa::FontRef;
-    for &(name, file, size, slant, chars) in fonts {
+    for &(name, file, size, chars) in fonts {
         let chars = match chars {
             Chars::Ui => charset(),
-            Chars::Words => charset().into_iter().chain((0x100..=0x17F).filter_map(char::from_u32)).collect::<BTreeSet<_>>().into_iter().collect(),
             Chars::Dictionary => dictionary_charset(),
         };
         let data = fs::read(dir.join(file)).unwrap_or_else(|e| panic!("read {file}: {e}"));
@@ -250,23 +221,16 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(&str, &str, u
             let advance = (font.metrics_indexed(id, px).advance_width * 16.0).round() as u32;
             // One bitmap per sub-pixel pen position, so letters keep their even
             // spacing. Only printable ASCII gets them: the other letters are
-            // rare, and the extra positions cost flash. They share one bitmap,
+            // rare, and the extra positions cost flash. Theirs is one entry,
             // and `Font::place` rounds their pen to a whole pixel.
-            let mut shared = 0;
-            let baked = if c.is_ascii() { style.phases } else { 1 };
-            for phase in 0..style.phases {
-                let x_offset = f32::from(phase.min(baked - 1)) / f32::from(style.phases);
-                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, slant, style.darkness).unwrap_or_else(|e| panic!("{file}, {c:?}: {e}"));
+            assert!(c.is_ascii() == (index < 95), "ASCII comes first: {c:?}");
+            for phase in 0..if c.is_ascii() { style.phases } else { 1 } {
+                let x_offset = f32::from(phase) / f32::from(style.phases);
+                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, style.darkness).unwrap_or_else(|e| panic!("{file}, {c:?}: {e}"));
                 // A blank glyph (a space) is an empty bitmap.
                 let g = g.unwrap_or(glyphs::Glyph { left: 0, top: 0, width: 0, height: 0, levels: Vec::new() });
-                let offset = if phase < baked {
-                    let offset = bits.len();
-                    bits.extend(glyphs::pack_nibbles(&g.levels, g.width));
-                    shared = offset;
-                    offset
-                } else {
-                    shared
-                };
+                let offset = bits.len();
+                bits.extend(glyphs::pack_nibbles(&g.levels, g.width));
                 assert!(g.width < 256 && g.height < 256 && (-128..128).contains(&g.left) && (-128..128).contains(&g.top));
                 writeln!(
                     table,

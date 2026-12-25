@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use super::entry::{Face, Para, Text};
-use crate::gfx::text::{BOLD_26, BOLD_30, Font, ITALIC_28, REGULAR_30};
+use crate::gfx::text::{BOLD_26, BOLD_30, Font, REGULAR_30};
 
 /// A line of text: 30 px at 1.45, as in the mockups.
 pub const LINE: i32 = 44;
@@ -17,13 +17,12 @@ const PARA_GAP: i32 = 14;
 /// One level of indent: the room for a number.
 const INDENT: i32 = 44;
 
-/// The font of `face`, or a heading's.
+/// The font of `face`. Italic is the regular one, leaned as it's drawn.
 pub const fn font(face: Face, heading: bool) -> &'static Font {
     match face {
-        _ if heading => &BOLD_26,
-        Face::Regular => &REGULAR_30,
+        Face::Bold if heading => &BOLD_26,
         Face::Bold => &BOLD_30,
-        Face::Italic => &ITALIC_28,
+        Face::Regular | Face::Italic => &REGULAR_30,
     }
 }
 
