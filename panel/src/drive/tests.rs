@@ -320,3 +320,15 @@ fn closing_the_dictionary_pushes_all_black_alike() {
     // The push that adds up over closes on one page: see `PUSH_BLACK`.
     assert_eq!(codes(0, 0).iter().filter(|&&code| code == 1).count(), 11);
 }
+
+#[test]
+fn a_missed_change_and_the_next_drive_as_the_larger_one() {
+    let closed = Change::LookupClosed(Close::Page);
+    let by_size = [Change::Partial, closed, TURN, Change::Screen, Change::Clean];
+    for (i, &small) in by_size.iter().enumerate() {
+        for &large in &by_size[i..] {
+            assert_eq!((small.and(large), large.and(small)), (large, large));
+        }
+    }
+    assert_eq!(TURN.and(REDRIVE_TURN), REDRIVE_TURN, "the newer of two alike");
+}

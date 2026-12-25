@@ -149,6 +149,27 @@ pub enum Change {
     Clean,
 }
 
+impl Change {
+    /// This change, whose update never showed, and `next` drawn over it, as
+    /// one: the one that changes more of the screen, or `next` if they're
+    /// alike. A tap on a screen that never showed still has to drive as a new
+    /// screen.
+    #[must_use]
+    pub fn and(self, next: Change) -> Change {
+        if next.weight() >= self.weight() { next } else { self }
+    }
+
+    const fn weight(self) -> u8 {
+        match self {
+            Change::Partial => 0,
+            Change::LookupClosed(_) => 1,
+            Change::Turn(_) => 2,
+            Change::Screen => 3,
+            Change::Clean => 4,
+        }
+    }
+}
+
 /// No-op phases a page drive (`Aligned`, `StrongBlack`, `RedriveBlack`) scans before the first
 /// phase that drives a pixel. Each costs one phase period, 12 ms at the floor. A
 /// guess from the page turn plan, with no datasheet reason behind it: taps

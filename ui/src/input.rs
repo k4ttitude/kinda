@@ -48,6 +48,21 @@ pub enum Event {
     PullUp,
 }
 
+impl Event {
+    /// Whether this counts while the panel still shows an older image than
+    /// the one Kinda drew, because an update failed. The user can't see what
+    /// anything else would act on: a page key pressed again would skip a page
+    /// they never saw. Holding POWER always works, and a finger that lifts
+    /// has to stop what its hold repeats.
+    #[must_use]
+    pub fn counts_unseen(self) -> bool {
+        match self {
+            Event::KeyHold(Key::Power) | Event::LongPressEnd => true,
+            Event::KeyHold(_) | Event::Key(_) | Event::Tap(_) | Event::LongPress(_) | Event::Swipe(_) | Event::PullDown | Event::PullUp => false,
+        }
+    }
+}
+
 /// A set of keys, one bit each by `Key as usize`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeySet(u8);
@@ -302,6 +317,19 @@ mod tests {
     }
 
     const NONE: Inputs = Inputs { pressed: 0, touch: None };
+
+    #[test]
+    fn only_a_power_hold_and_a_lifted_finger_count_on_a_screen_nobody_saw() {
+        let at = Point::new(1, 1);
+        for key in Key::ALL {
+            assert_eq!(Event::KeyHold(key).counts_unseen(), key == Key::Power);
+            assert!(!Event::Key(key).counts_unseen());
+        }
+        assert!(Event::LongPressEnd.counts_unseen());
+        for event in [Event::Tap(at), Event::LongPress(at), Event::Swipe(Swipe::Left), Event::PullDown, Event::PullUp] {
+            assert!(!event.counts_unseen(), "{event:?}");
+        }
+    }
 
     #[test]
     fn a_short_touch_is_a_tap_where_it_started() {

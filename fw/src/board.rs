@@ -54,6 +54,9 @@ pub type Bus = I2c<'static, Blocking>;
 /// The TCA9555. Keeps a copy of the output latch so changes don't need a read.
 pub struct Expander {
     latch: u16,
+    /// The last write failed, perhaps after the chip took part of it: its
+    /// pins may not match `latch`.
+    unsure: bool,
     settled_at: Instant,
 }
 
@@ -72,7 +75,7 @@ impl Expander {
         Timer::after(Duration::from_millis(10)).await;
         latch |= TOUCH_RESET;
         write16(bus, REG_OUTPUT, latch)?;
-        Ok(Self { latch, settled_at: Instant::now() + TOUCH_START })
+        Ok(Self { latch, unsure: false, settled_at: Instant::now() + TOUCH_START })
     }
 
     /// When the touch controller answers, and what the rails feed has had
@@ -82,11 +85,14 @@ impl Expander {
     }
 
     /// Drives the outputs in `mask` to the matching bits of `value`, and leaves
-    /// the other outputs as they are. Writes only when something changes.
+    /// the other outputs as they are. Writes only when something changes, or
+    /// the last write failed.
     pub fn set(&mut self, bus: &mut Bus, mask: u16, value: u16) -> Result<(), I2cError> {
         let next = (self.latch & !mask) | (value & mask);
-        if next != self.latch {
+        if next != self.latch || self.unsure {
+            self.unsure = true;
             write16(bus, REG_OUTPUT, next)?;
+            self.unsure = false;
             self.latch = next;
         }
         Ok(())

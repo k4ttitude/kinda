@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod drive;
 pub mod handshake;
 pub mod image;
+pub mod retry;
 pub mod schedule;
 pub mod waveform;
 

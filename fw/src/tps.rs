@@ -3,8 +3,12 @@
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::i2c::master::Error as I2cError;
+use kinda_panel::retry::Wake;
 
-use crate::board::{Bus, Expander, TPS_PWR_GOOD, TPS_PWRUP, TPS_VCOM_CTRL, TPS_WAKEUP};
+use crate::{
+    Board, Shared,
+    board::{Bus, TPS_PWR_GOOD, TPS_PWRUP, TPS_VCOM_CTRL, TPS_WAKEUP},
+};
 
 const ADDR: u8 = 0x68;
 const REG_ENABLE: u8 = 0x01;
@@ -27,6 +31,10 @@ const PG_ALL: u8 = 0xFA;
 
 /// How long the rails get to come up, at each of the two checks.
 const POWER_GOOD_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Tries to pull the chip's pins low, 1 ms apart. The expander that drives
+/// them has no sleep to wake from, so more would hardly help.
+const OFF_TRIES: u32 = 5;
 
 /// The vendor's VCOM for this panel: -1.2 V.
 pub const VCOM_MV: u16 = 1200;
@@ -73,20 +81,58 @@ fn write(bus: &mut Bus, reg: u8, value: u8) -> Result<(), I2cError> {
 
 /// Wakes the TPS65185 and brings up every rail and VCOM. The caller must hold
 /// the panel's XOE and MODE low until this returns. Returns the chip revision.
-pub async fn power_on(bus: &mut Bus, exp: &mut Expander) -> Result<u8, PowerError> {
-    // STANDBY: WAKEUP high, PWRUP low. The vendor waits 4 ms before using I²C.
-    exp.set(bus, TPS_WAKEUP | TPS_PWRUP | TPS_VCOM_CTRL, TPS_WAKEUP)?;
+///
+/// A chip that was falling asleep when WAKEUP rose misses it: it answers
+/// nothing for some ms, or takes the register writes and then never sees
+/// PWRUP. So any failure starts over, for `retry::WAKE_LIMIT_MS`.
+///
+/// It takes the board's lock for each access only, so the keys, touch and
+/// whatever else is on the bus get their turn during the waits.
+pub async fn power_on(board: &Shared<Board>) -> Result<u8, PowerError> {
+    let started = Instant::now();
+    let mut wake = Wake::default();
+    loop {
+        let e = match try_power_on(board).await {
+            Ok(revid) => {
+                if wake.failed() > 0 {
+                    log::info!("tps: on after {} ms and {} failed tries", started.elapsed().as_millis(), wake.failed());
+                }
+                return Ok(revid);
+            }
+            Err(e) => e,
+        };
+        if !wake.again(Instant::now().as_millis()) {
+            return Err(e);
+        }
+        if wake.failed() == 1 {
+            log::info!("tps: not up yet: {e:?}");
+        }
+        // Back to STANDBY, so the next try gives PWRUP a new rising edge.
+        // WAKEUP stays high: that's what wakes the chip.
+        set_low(board, TPS_PWRUP | TPS_VCOM_CTRL).await?;
+    }
+}
+
+/// One try at the vendor's power-up sequence.
+async fn try_power_on(board: &Shared<Board>) -> Result<u8, PowerError> {
+    // STANDBY: WAKEUP high, PWRUP low. The vendor waits 4 ms before using I²C
+    // (SLVSAQ8G asks for 1.8 ms, Figure 2).
+    board.lock().await.set(TPS_WAKEUP | TPS_PWRUP | TPS_VCOM_CTRL, TPS_WAKEUP)?;
     Timer::after(Duration::from_millis(4)).await;
 
-    let revid = read(bus, REG_REVID)?;
-    write(bus, REG_UPSEQ0, UPSEQ0)?;
-    write(bus, REG_UPSEQ1, UPSEQ1)?;
-
-    // A rising PWRUP edge starts the boost converters.
-    exp.set(bus, TPS_PWRUP | TPS_VCOM_CTRL, TPS_PWRUP | TPS_VCOM_CTRL)?;
+    let revid = {
+        let mut b = board.lock().await;
+        let revid = read(&mut b.bus, REG_REVID)?;
+        write(&mut b.bus, REG_UPSEQ0, UPSEQ0)?;
+        write(&mut b.bus, REG_UPSEQ1, UPSEQ1)?;
+        // A rising PWRUP edge starts the boost converters.
+        b.set(TPS_PWRUP | TPS_VCOM_CTRL, TPS_PWRUP | TPS_VCOM_CTRL)?;
+        revid
+    };
     let deadline = Instant::now() + POWER_GOOD_TIMEOUT;
-    while exp.inputs(bus)? & TPS_PWR_GOOD == 0 {
+    while board.lock().await.inputs()? & TPS_PWR_GOOD == 0 {
         if Instant::now() > deadline {
+            let bus = &mut board.lock().await.bus;
             return Err(PowerError::NoPowerGood {
                 int1: read(bus, REG_INT1).ok(),
                 int2: read(bus, REG_INT2).ok(),
@@ -96,15 +142,18 @@ pub async fn power_on(bus: &mut Bus, exp: &mut Expander) -> Result<u8, PowerErro
         Timer::after(Duration::from_millis(1)).await;
     }
 
-    write(bus, REG_ENABLE, ENABLE_ALL)?;
-    // VCOM in 10 mV steps, 9 bits: the low byte, then bit 8.
-    let [vcom_lo, vcom_hi] = (VCOM_MV / 10).to_le_bytes();
-    write(bus, REG_VCOM2, vcom_hi & 1)?;
-    write(bus, REG_VCOM1, vcom_lo)?;
+    {
+        let bus = &mut board.lock().await.bus;
+        write(bus, REG_ENABLE, ENABLE_ALL)?;
+        // VCOM in 10 mV steps, 9 bits: the low byte, then bit 8.
+        let [vcom_lo, vcom_hi] = (VCOM_MV / 10).to_le_bytes();
+        write(bus, REG_VCOM2, vcom_hi & 1)?;
+        write(bus, REG_VCOM1, vcom_lo)?;
+    }
 
     let deadline = Instant::now() + POWER_GOOD_TIMEOUT;
     loop {
-        let pg = read(bus, REG_PG)?;
+        let pg = read(&mut board.lock().await.bus, REG_PG)?;
         if pg & PG_ALL == PG_ALL {
             return Ok(revid);
         }
@@ -116,9 +165,26 @@ pub async fn power_on(bus: &mut Bus, exp: &mut Expander) -> Result<u8, PowerErro
 }
 
 /// Drops VCOM and the rails, then puts the chip to sleep. The caller must
-/// pull XOE low at least 12 µs before this.
-pub async fn power_off(bus: &mut Bus, exp: &mut Expander) -> Result<(), I2cError> {
-    exp.set(bus, TPS_VCOM_CTRL | TPS_PWRUP, 0)?;
+/// pull XOE low at least 12 µs before this. PWRUP low and WAKEUP low each
+/// take the rails down (SLVSAQ8G, 8.4.4), so the second runs even if the
+/// first failed.
+pub async fn power_off(board: &Shared<Board>) -> Result<(), I2cError> {
+    let rails = set_low(board, TPS_VCOM_CTRL | TPS_PWRUP).await;
     Timer::after(Duration::from_millis(1)).await;
-    exp.set(bus, TPS_WAKEUP, 0)
+    let sleep = set_low(board, TPS_WAKEUP).await;
+    rails.and(sleep)
+}
+
+/// Pulls the chip's `pins` low, with a few tries: rails that stay on would
+/// hold the panel under voltage.
+async fn set_low(board: &Shared<Board>, pins: u16) -> Result<(), I2cError> {
+    let mut tries_left = OFF_TRIES;
+    loop {
+        tries_left -= 1;
+        match board.lock().await.set(pins, 0) {
+            Err(e) if tries_left > 0 => log::warn!("tps: pins {pins:#05x} not low yet: {e:?}"),
+            result => return result,
+        }
+        Timer::after(Duration::from_millis(1)).await;
+    }
 }

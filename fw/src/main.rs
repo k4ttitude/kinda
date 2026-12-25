@@ -27,7 +27,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_hal::{
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
-    i2c::master::{Config as I2cConfig, I2c},
+    i2c::master::{Config as I2cConfig, Error as I2cError, I2c},
     lcd_cam::{LcdCam, lcd::dpi::Dpi},
     rmt::{Rmt, RmtConfig, TxConfig},
     sdmmc::{Config as SdConfig, SdHostController, SlotConfig},
@@ -42,6 +42,7 @@ use core1::{Poll, Timed};
 use kinda_panel::{
     drive::{Change, Close, Drive, Drives, TurnTable, Update},
     image::{Gray, PairTable, Skip},
+    retry::{LOCK_WAITS_MS, Missed, SCREEN_WAITS_MS},
     schedule::{self, Cores, Timing},
     waveform,
 };
@@ -565,6 +566,18 @@ struct Board {
     expander: Expander,
 }
 
+impl Board {
+    /// `Expander::set` on this bus.
+    fn set(&mut self, mask: u16, value: u16) -> Result<(), I2cError> {
+        self.expander.set(&mut self.bus, mask, value)
+    }
+
+    /// `Expander::inputs` on this bus.
+    fn inputs(&mut self) -> Result<u16, I2cError> {
+        self.expander.inputs(&mut self.bus)
+    }
+}
+
 type Shared<T> = Mutex<NoopRawMutex, T>;
 type Events = Channel<NoopRawMutex, Event, 16>;
 /// Raised by the input loop when POWER is held: the UI loop saves, then cuts power.
@@ -726,7 +739,8 @@ struct Screen {
 impl Screen {
     /// Powers the panel, turns `shown` into `next` with `update` (its
     /// phases from `Update::phases`), and powers it off again. Returns
-    /// whether the panel shows `next` now.
+    /// whether the panel shows `next` now. If not, the rails didn't come up:
+    /// nothing was driven, and `shown` still is what the panel shows.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -765,11 +779,7 @@ impl Screen {
         let mut awake = self.helper.wake();
         #[cfg(feature = "remote")]
         remote::hold_update().await;
-        let powered = {
-            let mut b = board.lock().await;
-            let Board { bus, expander } = &mut *b;
-            tps::power_on(bus, expander).await
-        };
+        let powered = tps::power_on(board).await;
         let shown = powered.is_ok();
         let mut period = Duration::from_ticks(0);
         let mut times = BuildTimes {
@@ -801,10 +811,8 @@ impl Screen {
         }
         // Core 1 back to sleep: it leaves the images alone from here.
         drop(awake);
-        let mut b = board.lock().await;
-        let Board { bus, expander } = &mut *b;
         // Run it outside the log macro: `log` skips its arguments when the level is off.
-        if let Err(e) = tps::power_off(bus, expander).await {
+        if let Err(e) = tps::power_off(board).await {
             log::error!("tps: power off failed: {e:?}");
         }
         #[cfg(feature = "remote")]
@@ -1172,23 +1180,29 @@ struct View<'a, 'p> {
     links: &'a Links,
     /// The first update clears the panel; later ones follow the UI's refresh.
     drives: Drives,
+    /// An update that failed, and when to try it again.
+    missed: Missed,
     light: Light,
     holds: KeySet,
 }
 
 impl View<'_, '_> {
     /// Passes changed settings on, draws what changed and shows it, then
-    /// saves.
-    async fn redraw<S: Storage>(&mut self, ui: &mut Ui<S>) {
-        let Self { screen, panel, board, links, drives, light, holds } = self;
+    /// saves. A change whose update failed is shown later: at `retry_at`, or
+    /// with what's drawn next.
+    ///
+    /// Returns whether the panel caught up after a failed update. The caller
+    /// then goes round again: what was queued has been handled.
+    async fn redraw<S: Storage>(&mut self, ui: &mut Ui<S>) -> bool {
+        let Self { screen, panel, board, links, drives, missed, light, holds } = self;
         pass_settings(ui, links, light, holds).await;
         let drawn = Instant::now();
         // Going to sleep (a critical battery at boot): don't spend the cell on a draw.
         let drew = if links.power.signaled() { None } else { draw(ui, screen) };
-        if let Some((refresh, how)) = drew {
+        let drew_change = drew.map(|(refresh, how)| {
             let (ms, how) = (drawn.elapsed().as_millis(), how.label());
             log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
-            let change = match refresh {
+            match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::LookupClosed => Change::LookupClosed(lookup_close()),
                 Refresh::Screen => Change::Screen,
@@ -1197,15 +1211,90 @@ impl View<'_, '_> {
                     device::TurnTable::Standard => TurnTable::Standard,
                     device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
                 }),
-            };
-            let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
-            if let Some(update) = update {
-                let drive = update.drive();
-                if screen.update(panel, board, &links.updating, update).await {
-                    drives.shown(change, drive);
-                }
             }
+        });
+        // Not on the way to sleep: the lock screen comes next.
+        let change = if links.power.signaled() { None } else { missed.take_due(drew_change, Instant::now().as_millis()) };
+        let mut caught_up = false;
+        if let Some(change) = change {
+            let update = drives.plan(&screen.shown, &screen.next, change, |since| ui.display().full_due(since));
+            let shown = match update {
+                Some(update) => {
+                    let drive = update.drive();
+                    let shown = screen.update(panel, board, &links.updating, update).await;
+                    if shown {
+                        drives.shown(change, drive);
+                    }
+                    shown
+                }
+                // The panel shows this image already.
+                None => true,
+            };
+            if shown {
+                caught_up = missed.shown();
+            } else {
+                missed.failed(change, Instant::now().as_millis());
+            }
+        }
+        if drew_change.is_some() {
             ui.persist();
+        }
+        if caught_up {
+            log::info!("the panel shows the last screen again");
+            self.drop_unseen(ui);
+        }
+        caught_up
+    }
+
+    /// When to call `redraw` again for an update that failed.
+    fn retry_at(&self) -> Option<Instant> {
+        self.missed.try_at_ms().map(Instant::from_millis)
+    }
+
+    /// After the panel caught up: inputs from before that aimed at an older
+    /// image, those queued and those of a finger or key that's still down.
+    fn drop_unseen<S: Storage>(&self, ui: &mut Ui<S>) {
+        self.links.drop_presses.signal(Dropped::AllButPowerHold);
+        while let Ok(event) = self.links.events.try_receive() {
+            if event.counts_unseen() {
+                ui.handle(event);
+            } else {
+                log::info!("dropped {event:?}: the panel showed an older screen");
+            }
+        }
+    }
+
+    /// Passes `event` to the UI, and says how long a word took to look up: a
+    /// long press that found one put its panel up. While the panel is behind,
+    /// an input only has the missed update tried again.
+    fn handle<S: Storage>(&mut self, ui: &mut Ui<S>, event: Event) {
+        if self.missed.is_behind() && !event.counts_unseen() {
+            log::info!("dropped {event:?}: the panel shows an older screen");
+            self.missed.input();
+            return;
+        }
+        let from = matches!(event, Event::LongPress(_)).then(|| (Instant::now(), ui.screen()));
+        ui.handle(event);
+        if let Some((started, before)) = from
+            && ui.screen() != before
+            && ui.lookup().is_some()
+        {
+            log::info!("a word looked up in {} ms", started.elapsed().as_millis());
+        }
+    }
+
+    /// Handles the events that queued during the update, but for those aimed
+    /// at something `shown` had and that's gone (`Seen::drops`).
+    fn handle_queued<S: Storage>(&mut self, ui: &mut Ui<S>, shown: Seen) {
+        while !self.links.power.signaled()
+            && !ui.wants_sleep()
+            && let Ok(event) = self.links.events.try_receive()
+        {
+            if let Some(why) = shown.drops(&ui.seen(), event) {
+                log::info!("dropped {event:?}: {why}");
+                continue;
+            }
+            self.handle(ui, event);
         }
     }
 }
@@ -1232,7 +1321,7 @@ async fn ui_loop(
     mut critical: bool,
 ) -> ! {
     let Links { events, power, battery, .. } = links;
-    let mut view = View { screen, panel, board, links, drives: Drives::new(), light: ui.light(), holds: ui.hold_keys() };
+    let mut view = View { screen, panel, board, links, drives: Drives::new(), missed: Missed::new(SCREEN_WAITS_MS), light: ui.light(), holds: ui.hold_keys() };
     let mut usb_port = Some(usb_port);
     let mut clock = Clock::new();
     // What was shown before the screen last changed by itself.
@@ -1243,7 +1332,9 @@ async fn ui_loop(
         if ui.wants_sleep() && !power.signaled() {
             power.signal(());
         }
-        view.redraw(&mut ui).await;
+        if view.redraw(&mut ui).await {
+            continue;
+        }
         if ui.wants_drive() && !power.signaled() {
             usb_drive(&mut ui, &mut view, &mut usb_port, &mut critical).await;
             // Only without a card, which the screen has to say, or to sleep.
@@ -1256,7 +1347,7 @@ async fn ui_loop(
             && !before.same_screen(&ui.seen())
         {
             links.drop_presses.signal(Dropped::AllButPowerHold);
-            handle_queued(&mut ui, links, before);
+            view.handle_queued(&mut ui, before);
             continue;
         }
         // Idle until the next input, and only with none queued. The draw
@@ -1267,8 +1358,9 @@ async fn ui_loop(
         // What the user sees: a tap aims at the screen and any overlay on it.
         let shown = ui.seen();
         let check_at = ui.storage_mut().check_at();
+        let retry_at = view.retry_at();
         let deadline = async {
-            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).chain(check_at).min() {
+            match ui.deadline().map(Instant::from_millis).into_iter().chain(clock.retry_at()).chain(check_at).chain(retry_at).min() {
                 Some(at) => Timer::at(at).await,
                 None => core::future::pending().await,
             }
@@ -1300,12 +1392,12 @@ async fn ui_loop(
                     check_card(&mut ui, links, shown);
                     continue;
                 }
-                background_work(&mut ui, links, shown);
+                background_work(&mut ui, &mut view, shown);
                 continue;
             }
             Either4::Second(event) => {
                 let started = Instant::now();
-                handle(&mut ui, event);
+                view.handle(&mut ui, event);
                 let ms = started.elapsed().as_millis();
                 // Listing the fonts shows here; opening a book is a job.
                 if ms >= 20 {
@@ -1314,7 +1406,7 @@ async fn ui_loop(
             }
             Either4::First(()) => power_off(&mut ui, view.screen, view.panel, board, links, critical, view.light).await,
         }
-        handle_queued(&mut ui, links, shown);
+        view.handle_queued(&mut ui, shown);
     }
 }
 
@@ -1383,34 +1475,6 @@ fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Seen) {
     }
 }
 
-/// Passes `event` to the UI, and says how long a word took to look up: a
-/// long press that found one put its panel up.
-fn handle<S: Storage>(ui: &mut Ui<S>, event: Event) {
-    let from = matches!(event, Event::LongPress(_)).then(|| (Instant::now(), ui.screen()));
-    ui.handle(event);
-    if let Some((started, before)) = from
-        && ui.screen() != before
-        && ui.lookup().is_some()
-    {
-        log::info!("a word looked up in {} ms", started.elapsed().as_millis());
-    }
-}
-
-/// Handles the events that queued during the update, but for those aimed at
-/// something `shown` had and that's gone (`Seen::drops`).
-fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Seen) {
-    while !links.power.signaled()
-        && !ui.wants_sleep()
-        && let Ok(event) = links.events.try_receive()
-    {
-        if let Some(why) = shown.drops(&ui.seen(), event) {
-            log::info!("dropped {event:?}: {why}");
-            continue;
-        }
-        handle(ui, event);
-    }
-}
-
 /// Passes a battery reading to the UI, and asks for power-off if it's
 /// critical.
 fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge::Reading>, critical: &mut bool) {
@@ -1438,7 +1502,7 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
     if !ui.wants_drive() {
         // A card was put in or taken out just now, and Home shows. Taps that
         // queued while the drive's screen was drawn didn't aim at that.
-        handle_queued(ui, view.links, shown);
+        view.handle_queued(ui, shown);
         view.links.drop_presses.signal(Dropped::AllButPowerHold);
         return;
     }
@@ -1499,6 +1563,7 @@ async fn usb_drive(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, port: &mut Op
         view.links.power.signal(());
         return;
     }
+    // Should it fail, the restart draws Home anyway.
     view.redraw(ui).await;
     // The panel is off after its update. The port is back at once, but log
     // lines only show again after the restart.
@@ -1577,12 +1642,15 @@ async fn share_card(
 /// input, a battery reading, the UI's deadline or `news`. Returns the
 /// reading, if that came.
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
-    view.redraw(ui).await;
+    if view.redraw(ui).await {
+        return None;
+    }
     let links = view.links;
     let shown = ui.seen();
+    let retry_at = view.retry_at();
     let deadline = async {
-        match ui.deadline() {
-            Some(at) => Timer::at(Instant::from_millis(at)).await,
+        match ui.deadline().map(Instant::from_millis).into_iter().chain(retry_at).min() {
+            Some(at) => Timer::at(at).await,
             None => core::future::pending().await,
         }
     };
@@ -1592,8 +1660,8 @@ async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool
         // `wait` took the signal: `ui_loop` has to see it too.
         Either4::First(()) => links.power.signal(()),
         Either4::Second(event) => {
-            handle(ui, event);
-            handle_queued(ui, links, shown);
+            view.handle(ui, event);
+            view.handle_queued(ui, shown);
         }
         Either4::Third(reading) => {
             take_reading(ui, links, reading, critical);
@@ -1608,7 +1676,8 @@ async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool
 /// Runs a due step of the library's work or of a held - or +, or the job
 /// behind the "Loading" popup. It runs here only, woken by the deadline, and
 /// the loop draws before taking more input (see `Ui::work`).
-fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Seen) {
+fn background_work<S: Storage>(ui: &mut Ui<S>, view: &mut View<'_, '_>, shown: Seen) {
+    let links = view.links;
     let started = Instant::now();
     let loading = ui.loading();
     if ui.work() {
@@ -1639,7 +1708,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Seen) {
         if is_tap || loading.is_some() && event != Event::KeyHold(Key::Power) {
             log::info!("dropped {event:?}: the popup came or went");
         } else {
-            handle(ui, event);
+            view.handle(ui, event);
         }
     }
 }
@@ -1717,7 +1786,15 @@ async fn power_off(
         let drawn = Instant::now();
         let Ok(_) = ui.render(&mut screen.next);
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
-        screen.update(panel, board, updating, Update::lock_screen()).await;
+        let mut missed = Missed::new(LOCK_WAITS_MS);
+        while !screen.update(panel, board, updating, Update::lock_screen()).await {
+            missed.failed(Change::Screen, Instant::now().as_millis());
+            let Some(at) = missed.try_at_ms() else {
+                log::error!("the lock screen didn't show: the panel keeps the last page");
+                break;
+            };
+            Timer::at(Instant::from_millis(at)).await;
+        }
     }
     ui.sleep();
     wanted_light.signal(Light { on: false, ..light });
