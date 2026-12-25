@@ -22,6 +22,7 @@
 mod glyphs;
 
 use std::{
+    collections::BTreeSet,
     env,
     fmt::Write as _,
     fs,
@@ -33,6 +34,9 @@ use std::{
 enum Chars {
     /// What the UI's own text uses (`charset`).
     Ui,
+    /// Also the letters of other languages' words, for a dictionary's bold
+    /// text: Latin Extended-A.
+    Words,
     /// Also what dictionaries write their words and sounds with
     /// (`dictionary_charset`).
     Dictionary,
@@ -51,11 +55,11 @@ const FONTS: &[(&str, &str, u32, f32, Chars)] = &[
     ("REGULAR_22", "Inter-Regular.ttf", 22, 0.0, Chars::Ui),
     ("BOLD_22", "Inter-SemiBold.ttf", 22, 0.0, Chars::Ui),
     ("REGULAR_26", "Inter-Regular.ttf", 26, 0.0, Chars::Dictionary),
-    ("BOLD_26", "Inter-SemiBold.ttf", 26, 0.0, Chars::Dictionary),
+    ("BOLD_26", "Inter-SemiBold.ttf", 26, 0.0, Chars::Words),
     ("ITALIC_28", "Inter-Regular.ttf", 28, ITALIC_SLANT, Chars::Dictionary),
     ("REGULAR_30", "Inter-Regular.ttf", 30, 0.0, Chars::Dictionary),
-    ("BOLD_30", "Inter-SemiBold.ttf", 30, 0.0, Chars::Dictionary),
-    ("BOLD_38", "Inter-SemiBold.ttf", 38, 0.0, Chars::Dictionary),
+    ("BOLD_30", "Inter-SemiBold.ttf", 30, 0.0, Chars::Words),
+    ("BOLD_38", "Inter-SemiBold.ttf", 38, 0.0, Chars::Words),
 ];
 
 /// Icon sizes from `design/kinda.css`: `i-s`, `i`, `i-l`, `i-xl`.
@@ -223,6 +227,7 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(&str, &str, u
     for &(name, file, size, slant, chars) in fonts {
         let chars = match chars {
             Chars::Ui => charset(),
+            Chars::Words => charset().into_iter().chain((0x100..=0x17F).filter_map(char::from_u32)).collect::<BTreeSet<_>>().into_iter().collect(),
             Chars::Dictionary => dictionary_charset(),
         };
         let data = fs::read(dir.join(file)).unwrap_or_else(|e| panic!("read {file}: {e}"));

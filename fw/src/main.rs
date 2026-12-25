@@ -40,7 +40,7 @@ use embedded_graphics::prelude::Point;
 use epd::Epd;
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Drive, Drives, TurnTable, Update},
+    drive::{Change, Drive, Drives, LookupTable, TurnTable, Update},
     image::{Gray, PairTable, Skip},
     schedule::{self, Cores, Timing},
     waveform,
@@ -1186,6 +1186,7 @@ impl View<'_, '_> {
             log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
             let change = match refresh {
                 Refresh::Partial => Change::Partial,
+                Refresh::Lookup => Change::Lookup(lookup_table()),
                 Refresh::Screen => Change::Screen,
                 Refresh::Clean => Change::Clean,
                 Refresh::Turn => Change::Turn(match ui.display().turn_table {
@@ -1203,6 +1204,15 @@ impl View<'_, '_> {
             ui.persist();
         }
     }
+}
+
+/// The table that shows a looked-up word and its panel. The remote control
+/// can pick another, to compare them on the panel.
+fn lookup_table() -> LookupTable {
+    #[cfg(feature = "remote")]
+    return remote::lookup_table();
+    #[cfg(not(feature = "remote"))]
+    LookupTable::default()
 }
 
 /// Draws the UI and shows it on the panel, then waits for events. Events
@@ -1277,7 +1287,7 @@ async fn ui_loop(
             }
             Either4::Second(event) => {
                 let started = Instant::now();
-                ui.handle(event);
+                handle(&mut ui, event);
                 let ms = started.elapsed().as_millis();
                 // Listing the fonts shows here; opening a book is a job.
                 if ms >= 20 {
@@ -1355,6 +1365,19 @@ fn check_card(ui: &mut Ui<Card<'_>>, links: &Links, shown: Shown) {
     }
 }
 
+/// Passes `event` to the UI, and says how long a word took to look up: a
+/// long press that found one put its panel up.
+fn handle<S: Storage>(ui: &mut Ui<S>, event: Event) {
+    let from = matches!(event, Event::LongPress(_)).then(|| (Instant::now(), ui.screen()));
+    ui.handle(event);
+    if let Some((started, before)) = from
+        && ui.screen() != before
+        && ui.lookup().is_some()
+    {
+        log::info!("a word looked up in {} ms", started.elapsed().as_millis());
+    }
+}
+
 /// Handles the events that queued during the update. Taps aim at what the
 /// user sees, so once the screen differs from `shown`, later taps are
 /// dropped: they would hit a screen that was never shown. Keys and swipes
@@ -1369,7 +1392,7 @@ fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
             log::info!("dropped {event:?}: the screen or overlay changed");
             continue;
         }
-        ui.handle(event);
+        handle(ui, event);
     }
 }
 
@@ -1554,7 +1577,7 @@ async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool
         // `wait` took the signal: `ui_loop` has to see it too.
         Either4::First(()) => links.power.signal(()),
         Either4::Second(event) => {
-            ui.handle(event);
+            handle(ui, event);
             handle_queued(ui, links, shown);
         }
         Either4::Third(reading) => {
@@ -1602,7 +1625,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
         if is_tap || loading.is_some() && event != Event::KeyHold(Key::Power) {
             log::info!("dropped {event:?}: the popup came or went");
         } else {
-            ui.handle(event);
+            handle(ui, event);
         }
     }
 }

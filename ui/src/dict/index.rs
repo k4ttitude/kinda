@@ -403,7 +403,7 @@ mod tests {
                 assert_eq!(table(&data[..cut]), Err(Error::Damaged), "cut at {cut}");
             }
         }
-        assert_eq!(table(&[b'a'; 1 << 20]), Err(Error::Damaged), "no end of the word");
+        assert_eq!(table(&alloc::vec![b'a'; 1 << 20]), Err(Error::Damaged), "no end of the word");
     }
 
     #[test]

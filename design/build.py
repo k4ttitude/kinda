@@ -1025,6 +1025,95 @@ def usb_failed():
                "The SD card gave an error or was taken out. Put it back in and Kinda restarts, or go back to restart now.", back=True)
 
 
+# ================================================================ 21 dictionary
+def sheet(word, body, height, page=None, top=False, sound="", foot="English"):
+    """The panel over the page. `page`: (page, pages); no arrows with one page."""
+    turn = ""
+    if page:
+        at, of = page
+        prev, nxt = icon("prev") if at > 1 else "", icon("next") if at < of else ""
+        turn = f'<div class="turn">{prev}</div><div>{at} / {of}</div><div class="turn">{nxt}</div>'
+    last = f'<div class="sheet-foot"><div class="from">{foot}</div>{turn}</div>' if foot else ""
+    return (f'<div class="sheet at-{"top" if top else "bottom"}" style="height:{height}px"><div class="sheet-head"><div class="headword">{word}</div>'
+            f'<div class="sound">{sound}</div><div class="iconbtn">{icon("close")}</div></div><div class="sheet-body">{body}</div>{last}</div>')
+
+
+def meaning(n, text, example=""):
+    return f'<div class="meaning"><div class="n">{n}</div><div>{text}' + (f"<br><i>{example}</i>" if example else "") + "</div></div>"
+
+
+def picked(text, word, panel):
+    """The reader page with `word`, inside the page's `text`, marked, and the panel over it."""
+    page_html = reader()
+    if text not in page_html:
+        raise ValueError(f"{text!r} isn't on the page")
+    return page_html.replace(text, text.replace(word, f'<span class="pick">{word}</span>'), 1) + panel
+
+
+ACKNOWLEDGED = "ac&shy;knowl&shy;edged"
+
+
+@page("21-dictionary-found.html", "Dictionary, a word held near the top")
+def dictionary_found():
+    body = ('<div class="pos">verb</div>' + meaning(1, "To accept or admit that something is true.", "She acknowledged her mistake.")
+            + meaning(2, "To show that you have noticed someone.", "He acknowledged us with a nod.")
+            + meaning(3, "To say that you have received something.", "Please acknowledge this letter.")
+            + meaning(4, "To thank someone in public for their help."))
+    return picked(ACKNOWLEDGED, ACKNOWLEDGED, sheet("acknowledge", body, 772, sound="/əkˈnɒlɪdʒ/"))
+
+
+OTHER = "some one or other of"
+
+
+@page("21-dictionary-pages.html", "Dictionary, a word in the middle: the entry has pages")
+def dictionary_pages():
+    body = ('<div class="pos">adjective</div>'
+            + meaning(1, "Used for a person or thing that is not the one already mentioned.", "I read the other book first.")
+            + meaning(2, "Used for the second of two.", "the other side of the road"))
+    return picked(OTHER, "other", sheet("other", body, 532, page=(1, 3), sound="/ˈʌðə/"))
+
+
+@page("21-dictionary-above.html", "Dictionary, a word in the lower half: the panel is at the top")
+def dictionary_above():
+    body = ('<div class="pos">verb</div>' + meaning(1, "To say or write something as an answer.", "She replied that she was busy.")
+            + meaning(2, "To do something as a response.", "He replied with a smile."))
+    return picked("Mr. Bennet replied that", "replied", sheet("reply", body, 484, top=True, sound="/rɪˈplaɪ/"))
+
+
+@page("21-dictionary-not-found.html", "Dictionary, no such word: similar ones to tap")
+def dictionary_not_found():
+    body = ('Not in this dictionary.<div class="lead-in">Similar words</div>'
+            '<div class="similar">benet</div><div class="similar">bonnet</div>')
+    return picked("Mr. Bennet replied that", "Bennet", sheet("Bennet", body, 484, top=True))
+
+
+@page("21-dictionary-none.html", "Dictionary, none installed")
+def dictionary_none():
+    body = ("Connect Kinda to your PC and copy a StarDict dictionary folder to /dictionaries." + btn("Open USB drive", primary=True))
+    return picked(ACKNOWLEDGED, ACKNOWLEDGED, sheet("No dictionary yet", body, 292, foot=""))
+
+
+@page("21-dictionary-building.html", "Dictionary, first lookup: its word list is read once")
+def dictionary_building():
+    body = 'Getting the dictionary ready. This happens once.<div class="done" style="width:45%"></div>'
+    return picked(ACKNOWLEDGED, ACKNOWLEDGED, sheet("acknowledged", body, 244, foot=""))
+
+
+@page("21-dictionary-card-out.html", "Dictionary, SD card out")
+def dictionary_card_out():
+    return picked(ACKNOWLEDGED, ACKNOWLEDGED, sheet("acknowledged", "The SD card is out. Put it back in to look words up.", 244, foot=""))
+
+
+@page("13-settings-dictionary.html", "Settings, Reader defaults, Dictionary")
+def settings_dictionary():
+    def choice(name, sub, on=False):
+        return row(name, lead="check" if on else "", sub=sub, kind="tall", chev=False, cls="b" if on else "")
+    return screen(strip(), header("Dictionary"),
+                  rows(choice("English", "147,000 words", True), choice("English to Vietnamese", "109,000 words"),
+                       choice("Off", "Holding a word does what Controls says")),
+                  note("Add a dictionary: copy its folder to /dictionaries with the USB drive.", foot=True))
+
+
 # ================================================================ check and output
 DATA_PROPS = {"width", "height", "left", "right", "top", "bottom", "background", "font-family"}
 

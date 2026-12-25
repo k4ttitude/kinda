@@ -16,6 +16,7 @@ Every shared component is defined once: its look in [kinda.css](kinda.css), its 
 | `btn`, `actions`, `field`, `progress`, `status` | Buttons (primary or text), button rows, underlined input, progress bar, status word with optional check |
 | `kv`, `stat`, `empty`, `note`, `preview` | Key and value list, big number with caption, empty state, note, preview box |
 | `dialog`, `toast`, `menu`, `keyboard` | Overlays |
+| `sheet`, `meaning`, `picked` | The dictionary's panel over the page, one numbered meaning, and the page with a word marked |
 | `cover`, `heatmap`, `reader` | Content: covers in fixed size presets, the reading heatmap, the reader page |
 
 `build.py` refuses to write the screens if a screen's own CSS names any class from `kinda.css`, or if an inline style holds anything but data (a size, a position, a content color, a font sample). A screen may only add layout for its own containers. To change how a component looks, change it in `kinda.css`, and every screen follows.
@@ -28,6 +29,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 1. **Taps redraw their region, and UI text has gray edges.** A tap drives every pixel of the changed region with the aligned table (`kinda_panel::waveform::TAP`, `Refresh::Partial`), not a black-and-white-only update, so a selection, a slider fill, a toggle knob or a pressed state may sit next to the gray edge pixels of anti-aliased text. Inter is baked with 16 gray levels (hinted, kerned). Shapes (fills, knobs, strokes) still switch between black and white only. Text that appears on a selected row is drawn in paper over black and blends to black. Text on a gray fill (a placeholder cover, a tinted panel) blends to that gray: in code, `Paint::on(ink, fill)`, because a plain color blends to white or black and leaves a halo.
 2. **A screen's static chrome may be light gray.** A new screen is drawn with a grayscale update, and pixels that never change afterwards survive later fast refreshes. Separators, the header line, the tab baseline and the heatmap panel use light gray (`--stroke`, level 11; `--tint`, level 14). A separator stays drawn even next to a selected item, so selection never changes a gray pixel.
 3. **The shapes of anything that appears over a screen are black and white only.** Pull-downs, dropdowns, dialogs, the reader menu and the keyboard appear with the tap update of rule 1, so their text has gray edges like any UI text. Their lines are 1 px black instead of light gray (1 px black reads light at 297 ppi). A dialog has a 2 px black frame. Nothing behind it is dimmed.
+3a. **A looked-up word is white on black**, its gray edges too, with 4 px of black left and right unless a comma or a quote touches it. The owner chose this over an underline (2026-12-25). The mark and the dictionary's panel appear in one update and go in one.
 4. **Content may use all 16 grays:** covers, images, anti-aliased reading text, the heatmap cells, the lock screen.
 
 ### Strokes and shapes
@@ -57,6 +59,7 @@ These rules came out of the review rounds with the owner on 2026-12-06. Each one
 15. **Use icon-only items where the icon is clear and the set is small and fixed,** like the reader menu's bottom bar and header actions (search, view). Lists and settings keep text labels.
 16. **Nothing animates or scrolls.** Lists are paged with a pager ("Page 1 of 27"). PREV, NEXT and the volume keys turn list pages. There is no focus cursor.
 17. **Home shows only what matters.** Continue reading, the reading heatmap (tap it for Reading stats), recent library covers with "+N more", and a last row with Settings on the left and "..." on the right. "..." opens Files, a screen of its own with File browser and USB drive under a header with a back button, like Settings. The space above the last row is intended, to set it apart.
+17a. **The dictionary's panel never hides what it explains.** It opens on the side of the word with more room, is as tall as the entry needs, and always leaves the word's line and one more line visible. Its edge sits between two text lines. A longer entry gets pages inside the panel, which keeps its height; PREV and NEXT turn those.
 18. **Don't repeat information.** No book count next to "+210 more", no stats row when the heatmap already leads to stats, no On/Off next to a toggle.
 19. **Progress bars draw only the read part.** No track, no outline, no end dot. A progress bar in the reader's status bar works the same way, unless its own Track setting is on.
 20. **Icons come from Tabler.** Take a new icon from the same version (3.61.0) of the [Tabler set](https://tabler.io/icons), outline style. The filled style is only for the bolt and shift when it is on.
@@ -136,7 +139,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `10-statusbar-slot`, `10-statusbar-add`, `10-statusbar-item`, `10-statusbar-width` | A slot's items in order; the items it can still take; one item, to move, remove or restyle; the most a progress bar takes of its slot |
 | `11-ruled-lines` | Ruled Lines settings with a preview |
 | `12-stats`, `12-stats-books` | Reading stats: today, goal, week chart, totals; per book |
-| `13-settings*` | Settings home, display, date and time (`13-settings-datetime`), controls in two tabs, Touch and Keys (`13-settings-controls`, `-2`), one key's press and hold (`13-settings-controls-key`), a pick-one setting screen (`13-settings-key`), power, about |
+| `13-settings*` | Settings home, display, date and time (`13-settings-datetime`), controls in two tabs, Touch and Keys (`13-settings-controls`, `-2`), one key's press and hold (`13-settings-controls-key`), the dictionary in use (`13-settings-dictionary`), a pick-one setting screen (`13-settings-key`), power, about |
 | `14-fonts*` | Installed, get fonts with a download running, offline, download failed |
 | `15-wifi*` | Networks, connected network, password entry, wrong password |
 | `16-keyboard-*` | Keyboard: letters (library search), shift on, numbers and symbols. Keys are 63 px wide |
@@ -144,6 +147,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 | `18-frontlight` | Frontlight pull-down over the reader |
 | `19-*` | Confirm dialog, toast, low battery, charging, SD card taken out while reading, SD card unreadable, error with retry |
 | `20-usb-*` | USB drive, the SD card as a disk on a computer: waiting, connected, ejected, closing after a stop or an unplug, no card, card error |
+| `21-dictionary-*` | A word held in the reader: found, with pages, with the panel at the top, not found with similar words, no dictionary, first lookup, SD card out |
 
 ## Notes for the firmware
 

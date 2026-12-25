@@ -9,6 +9,7 @@ mod card;
 mod clock;
 mod library;
 mod loading;
+pub mod lookup;
 mod prerender;
 #[cfg(feature = "remote")]
 mod remote;
@@ -66,6 +67,8 @@ pub enum Screen {
     /// The firmware version and the device (`13-settings-about.html`).
     About,
     ReaderDefaults,
+    /// Pick the dictionary (`13-settings-dictionary.html`).
+    Dictionary { page: u8 },
     /// Status bar settings, a tab for each bar (`10-statusbar.html`).
     StatusBar { page: u8 },
     /// The items of one status bar slot (`10-statusbar-slot.html`).
@@ -90,6 +93,10 @@ pub enum Screen {
     RuledLines,
     /// The open book.
     Reader,
+    /// A word looked up: marked on the page, with a panel over it
+    /// (`21-dictionary-*.html`), at this page of its entry. `number` tells
+    /// one panel from the next.
+    Lookup { number: u16, page: u16 },
     /// The reader menu over the page (`07-reader-menu.html`).
     ReaderMenu,
     /// Go to a chapter or a percent, over the menu (`07-reader-goto.html`).
@@ -197,14 +204,14 @@ impl Screen {
             Screen::StatusBar { .. } => screens::STATUS_BAR_PAGES,
             Screen::Typography { .. } => screens::TYPOGRAPHY_PAGES,
             Screen::Controls { .. } => screens::CONTROLS_PAGES,
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page, .. } | Screen::Controls { page } => page,
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
         }
     }
 
@@ -213,7 +220,7 @@ impl Screen {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::typography(page),
             Screen::Controls { .. } => Screen::Controls { page },
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         }
     }
 
@@ -276,6 +283,12 @@ pub enum Action {
     /// Typography: smooth letter edges with grays (true), or draw text in
     /// black and white.
     SetAntiAlias(bool),
+    /// Lookup: close the panel and take the word's mark off.
+    CloseLookup,
+    /// Lookup: look up the similar word at this place.
+    SimilarWord(u8),
+    /// Settings: use the dictionary at this place of the list, or none.
+    PickDictionary(Option<u8>),
     /// The daily reading goal in minutes (0 none), then back.
     SetGoal(u16),
     /// Ruled Lines: use these settings.
@@ -373,6 +386,10 @@ pub enum Refresh {
     /// changed region, so it draws the grays of UI text and those an overlay
     /// uncovers too.
     Partial,
+    /// A looked-up word marked white on black, or unmarked, with its panel:
+    /// like `Partial`, but the panel may drive it with a table of its own
+    /// (`kinda_panel::drive::LookupTable`).
+    Lookup,
     /// A different screen, which may bring grays: the aligned table
     /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
     /// screens the full GC16, which clears ghosts.
@@ -395,7 +412,8 @@ impl Refresh {
     const fn max(self, other: Refresh) -> Refresh {
         match (self, other) {
             (Refresh::Partial, Refresh::Partial) => Refresh::Partial,
-            (Refresh::Turn | Refresh::Partial, Refresh::Turn) | (Refresh::Turn, Refresh::Partial) => Refresh::Turn,
+            (Refresh::Lookup | Refresh::Partial, Refresh::Lookup) | (Refresh::Lookup, Refresh::Partial) => Refresh::Lookup,
+            (Refresh::Turn | Refresh::Partial | Refresh::Lookup, Refresh::Turn) | (Refresh::Turn, Refresh::Partial | Refresh::Lookup) => Refresh::Turn,
             (Refresh::Clean, _) | (_, Refresh::Clean) => Refresh::Clean,
             (Refresh::Screen, _) | (_, Refresh::Screen) => Refresh::Screen,
         }
@@ -501,6 +519,9 @@ struct Covered {
     /// The screen's own: the menu's bars, go to's dialog.
     chrome: Rows,
     overlay: Rows,
+    /// A looked-up word's mark. It's part of `chrome` too, but another mark
+    /// in the same rows has other pixels.
+    marks: Rows,
 }
 
 /// The whole UI: the screen stack, what still needs drawing, and the open
@@ -636,6 +657,17 @@ pub struct Ui<S: Storage> {
     history_seen: Option<u64>,
     /// The user left the USB drive while the card was lent.
     drive_left: bool,
+    /// The dictionaries, and the one in use (`nav/lookup.rs`).
+    dictionary: lookup::Dictionaries,
+    /// The looked-up word and its panel. `Some` while `Screen::Lookup` is on
+    /// the stack.
+    lookup: Option<lookup::Lookup>,
+    /// How many panels showed, for `Screen::Lookup::number`. Wraps.
+    lookups: u16,
+    /// A word was looked up since the last page turn.
+    looked_up: bool,
+    /// Give the first turn after a lookup a full refresh.
+    clean_lookups: bool,
     /// Bumped by every `mark`: anything but a page turn, the menu, go to,
     /// an overlay or a battery reading may change how the reader page
     /// looks, so a page drawn ahead under an older count is stale (see
@@ -840,6 +872,11 @@ impl<S: Storage> Ui<S> {
             font_unsaved: None,
             history_seen: None,
             drive_left: false,
+            dictionary: lookup::Dictionaries::default(),
+            lookup: None,
+            lookups: 0,
+            looked_up: false,
+            clean_lookups: false,
         };
         let state = progress::load_state(&mut ui.storage);
         ui.settings = restored(&state);
@@ -850,6 +887,7 @@ impl<S: Storage> Ui<S> {
         if let Some(ruled) = state.ruled {
             ui.ruled = ruled.clamped();
         }
+        ui.dictionary = lookup::Dictionaries::from_state(&state);
         ui.load_stats();
         ui.recent_from(&state);
         if let Ok(device) = Device::load(&mut ui.storage) {
@@ -962,6 +1000,7 @@ impl<S: Storage> Ui<S> {
         self.save_typography();
         self.save_device();
         self.save_status_bar();
+        self.save_dictionary();
     }
 
     /// Saves the typography and a picked font if they changed. A failed read
@@ -1138,7 +1177,7 @@ impl<S: Storage> Ui<S> {
             self.run_job();
             return true;
         }
-        if self.repeat_step() {
+        if self.repeat_step() || self.dictionary_step() {
             return true;
         }
         let busy = self.library_work();
@@ -1153,7 +1192,7 @@ impl<S: Storage> Ui<S> {
     /// (new books to read, covers to make: a step at a time, between
     /// inputs), that's now.
     pub fn deadline(&self) -> Option<u64> {
-        let work = (self.job_due() || self.library_work()).then_some(self.clock_ms);
+        let work = (self.job_due() || self.library_work() || self.dictionary_work()).then_some(self.clock_ms);
         [self.overlay_until, self.sleep_at(), work, self.repeat_at(), self.bar_clock_deadline()].into_iter().flatten().min()
     }
 
@@ -1425,6 +1464,8 @@ impl<S: Storage> Ui<S> {
             power: self.device.power,
             display: self.device.display,
             controls: self.device.controls,
+            dictionary: &self.dictionary,
+            lookup: self.lookup.as_ref(),
             light: self.device.light,
             lock: self.lock.as_ref(),
         }
@@ -1463,6 +1504,7 @@ impl<S: Storage> Ui<S> {
             return self.handle_loading(event);
         }
         self.handle_event(event);
+        self.tidy_lookup();
         self.sync_session();
         self.wait_for_restyle();
     }
@@ -1552,8 +1594,17 @@ impl<S: Storage> Ui<S> {
                     self.run(command);
                 }
             }
-            // A long press on the reader page: its touch area's hold.
+            // Holding another word looks that one up; blank space does
+            // nothing under the panel.
+            Event::LongPress(point) if matches!(self.screen(), Screen::Lookup { .. }) => {
+                self.hold_word(point);
+            }
+            // A long press on the reader page: the word there, or its touch
+            // area's hold.
             Event::LongPress(point) if self.screen() == Screen::Reader => {
+                if self.hold_word(point) {
+                    return;
+                }
                 let controls = self.device.controls;
                 if let Some(area) = controls.layout.area_at(SCREEN_SIZE, point) {
                     self.run(controls.get(Slot::Hold(area)));
@@ -1609,11 +1660,14 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
             Action::Nothing => {}
+            Action::CloseLookup => self.close_lookup(),
+            Action::SimilarWord(i) => self.look_up_similar(i),
+            Action::PickDictionary(i) => self.pick_dictionary(i),
             Action::CloseOverlay => self.close_overlay(),
             Action::SetLock(lock) => self.set_power(Power { lock, ..self.device.power }),
             Action::SetCoverFit(cover) => self.set_power(Power { cover, ..self.device.power }),
@@ -1687,7 +1741,7 @@ impl<S: Storage> Ui<S> {
                 self.mark_chrome();
             }
             Action::CloseBook => {
-                while matches!(self.screen(), Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }) {
+                while matches!(self.screen(), Screen::Reader | Screen::Lookup { .. } | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }) {
                     self.stack.pop();
                 }
                 self.arrived();
@@ -1849,6 +1903,8 @@ impl<S: Storage> Ui<S> {
     }
 
     fn open(&mut self, screen: Screen) {
+        // Going back leads to the page, not to the panel.
+        self.close_lookup();
         // Go to and the contents start where the reader is; go to appears
         // over the menu with a fast update.
         let screen = match screen {
@@ -1861,7 +1917,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1879,10 +1935,13 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
         if screen == Screen::DateTime {
             self.start_clock_draft();
+        }
+        if matches!(screen, Screen::ReaderDefaults | Screen::Dictionary { .. }) {
+            self.list_dictionaries();
         }
         if matches!(screen, Screen::StatusBar { .. }) {
             // Edits build on the card's config, so try a failed read again.
@@ -1901,7 +1960,7 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlKey(_) | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlKey(_) | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
         };
         self.push(screen);
         if let Screen::Library { page } = screen {
@@ -1978,7 +2037,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
         }
     }
 
@@ -2019,7 +2078,7 @@ impl<S: Storage> Ui<S> {
             Command::ReaderMenu => match self.screen() {
                 Screen::Reader => self.act(Action::Menu(true)),
                 Screen::ReaderMenu => self.act(Action::Menu(false)),
-                Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+                Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
             },
             Command::Frontlight => self.show(Overlay::Frontlight, None),
             Command::Sleep => self.sleep_wanted = true,
@@ -2057,7 +2116,10 @@ impl<S: Storage> Ui<S> {
         let Some(reader) = &mut self.reader else { return };
         match reader.jump_chapter(&mut self.storage, forward) {
             Ok(false) => {}
-            Ok(true) if from_page => self.mark_same_style(Refresh::Turn),
+            Ok(true) if from_page => {
+                let refresh = self.turn_refresh();
+                self.mark_same_style(refresh);
+            }
             Ok(true) => self.after_jump(Ok(())),
             Err(e) => self.after_jump(Err(e)),
         }
@@ -2071,7 +2133,8 @@ impl<S: Storage> Ui<S> {
             Ok(true) => {
                 self.note_turn(now, forward);
                 // Same look: the page key tells pages apart.
-                self.mark_same_style(Refresh::Turn);
+                let refresh = self.turn_refresh();
+                self.mark_same_style(refresh);
             }
             Ok(false) => {}
             Err(e) => self.book_error(e),
@@ -2136,6 +2199,24 @@ impl<S: Storage> Ui<S> {
                 }
                 return;
             }
+            // The entry's pages, not the book's.
+            Screen::Lookup { number, page } => {
+                let last = u16::try_from(self.lookup_pages().saturating_sub(1)).unwrap_or(u16::MAX);
+                let next = page.saturating_add_signed(i16::from(delta)).min(last);
+                if next != page {
+                    *self.stack.last_mut().expect("never empty") = Screen::Lookup { number, page: next };
+                    self.mark_chrome();
+                }
+                return;
+            }
+            Screen::Dictionary { page } => {
+                let next = page.saturating_add_signed(delta).min(screens::lookup::dictionary_pages(&self.dictionary) - 1);
+                if next != page {
+                    *self.stack.last_mut().expect("never empty") = Screen::Dictionary { page: next };
+                    self.mark(Refresh::Screen);
+                }
+                return;
+            }
             // Page keys over the menu close it and turn the page.
             Screen::ReaderMenu => {
                 self.back_to_reader();
@@ -2185,8 +2266,13 @@ impl<S: Storage> Ui<S> {
     /// draws it again only in the rows the last frame covered and this one
     /// doesn't. Elsewhere it draws the whole screen, as `mark` does.
     fn mark_chrome(&mut self) {
+        self.mark_chrome_as(Refresh::Partial);
+    }
+
+    /// `mark_chrome`, shown with `refresh`: `Partial` or `Lookup`.
+    fn mark_chrome_as(&mut self, refresh: Refresh) {
         let kept = self.dirty.is_none() || self.page_kept;
-        self.mark_same_style(Refresh::Partial);
+        self.mark_same_style(refresh);
         self.page_kept = kept;
     }
 
@@ -2194,7 +2280,7 @@ impl<S: Storage> Ui<S> {
     /// runs. `None` if the screen doesn't show the reader's page.
     fn covered(&self) -> Option<Covered> {
         let screen = self.screen();
-        if !matches!(screen, Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. }) || self.reader.is_none() {
+        if !matches!(screen, Screen::Reader | Screen::Lookup { .. } | Screen::ReaderMenu | Screen::GoTo { .. }) || self.reader.is_none() {
             return None;
         }
         let mut chrome = Touched::default();
@@ -2203,7 +2289,11 @@ impl<S: Storage> Ui<S> {
         if let Some(open) = self.overlay {
             screens::overlay::build(&mut Frame::over(&mut overlay), open, self.device.light);
         }
-        Some(Covered { chrome: chrome.0, overlay: overlay.0 })
+        let mut marks = Rows::default();
+        if let Some(lookup) = self.lookup.as_ref().filter(|_| matches!(screen, Screen::Lookup { .. })) {
+            lookup.marks.boxes.iter().for_each(|b| marks.add(b.rows()));
+        }
+        Some(Covered { chrome: chrome.0, overlay: overlay.0, marks })
     }
 
     /// Only the overlay's own content changed: the next render draws the
@@ -2247,7 +2337,7 @@ impl<S: Storage> Ui<S> {
         // the same pixels in each row it shares with another, so a row both
         // cover needs nothing.
         let uncovered = match (kept, &self.drawn, &covered) {
-            (true, Some(last), Some(now)) => Some(last.chrome.and_not(&now.chrome).or(&last.overlay)),
+            (true, Some(last), Some(now)) => Some(last.chrome.and_not(&now.chrome).or(&last.overlay).or(&last.marks)),
             _ => None,
         };
         if overlay_only {
@@ -4471,6 +4561,8 @@ pub(super) mod tests {
     #[test]
     fn touch_areas_tap_and_hold_as_set() {
         let mut ui = reading();
+        // With one, holding a word looks it up.
+        ui.pick_dictionary(None);
         set_controls(&mut ui, controls(&[
             (Slot::Tap(AreaSide::Right), Command::NextChapter),
             (Slot::Hold(Area::Left), Command::PrevChapter),

@@ -237,7 +237,7 @@ impl<S: Storage> Ui<S> {
         }
         self.close_session();
         self.reader = None;
-        self.stack.retain(|s| !matches!(s, Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }));
+        self.stack.retain(|s| !matches!(s, Screen::Reader | Screen::Lookup { .. } | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. }));
     }
 
     /// Says the card failed, under `title`.

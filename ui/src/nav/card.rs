@@ -52,6 +52,10 @@ impl<S: Storage> Ui<S> {
         // A job behind the popup would only fail.
         let mut uncovered = self.waiting.take().is_some();
         if self.reading() {
+            // An entry shown stays; reading word lists can't go on.
+            if self.dictionary_work() {
+                self.close_lookup();
+            }
             if self.screen() == Screen::Notice {
                 // It said that the card gave an error: now it's known why.
                 self.stack.pop();
@@ -155,8 +159,10 @@ impl<S: Storage> Ui<S> {
             self.session = false;
             self.turns.clear();
         }
+        self.dictionary.card_changed(new.dictionary);
         self.save_device();
         self.save_status_bar();
+        self.save_dictionary();
         self.show_what_changed(book, was_out, &old_look);
         Ok(())
     }
@@ -194,7 +200,7 @@ impl<S: Storage> Ui<S> {
         let lists_book = |s: &Screen| matches!(s, Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::LibraryPick(_));
         let from_card = |s: &Screen| lists_book(s) || matches!(s, Screen::Library { .. } | Screen::Home | Screen::Notice | Screen::UsbDrive(Drive::NoCard));
         if reading && self.reader.is_some() {
-            self.stack.retain(|s| !lists_book(s) && *s != Screen::Notice);
+            self.stack.retain(|s| !lists_book(s) && !matches!(s, Screen::Notice | Screen::Lookup { .. }));
         } else if was_out || reading || from_card(&top) || self.status_bar != old.3 {
             self.stack.clear();
             self.stack.push(Screen::Home);
@@ -210,6 +216,7 @@ impl<S: Storage> Ui<S> {
         if new_look || self.screen() != top {
             self.mark(Refresh::Screen);
         }
+        self.tidy_lookup();
         self.sync_session();
     }
 

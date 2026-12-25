@@ -282,6 +282,7 @@ name = "kinda-remote"
 version = "0.6.1"
 dependencies = [
  "embedded-graphics",
+ "kinda-panel",
  "kinda-ui",
  "kinda-usb",
 ]

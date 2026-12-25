@@ -327,3 +327,27 @@ img.i-xl { width: 96px; height: 96px; display: block; flex: none; }
 
 /* Ruled Lines, dashed, 2 px, 6 px under the baseline of each 48 px line. */
 :root { --rule-dashed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='48'%3E%3Crect x='0' y='41' width='10' height='2'/%3E%3C/svg%3E"); }
+
+/* A looked-up word on the page, and the panel over the page that says what the dictionary has.
+   The panel's edge sits between two text lines, so its height depends on the page. */
+.pick { background: var(--ink); color: var(--paper); border-radius: 4px; padding: 0 4px; margin: 0 -4px; }
+.sheet { position: absolute; left: 0; right: 0; background: var(--paper); display: flex; flex-direction: column; font-family: var(--font-ui); }
+.sheet.at-bottom { bottom: 0; border-top: 2px solid var(--ink); border-radius: var(--radius) var(--radius) 0 0; }
+.sheet.at-top { top: 0; border-bottom: 2px solid var(--ink); border-radius: 0 0 var(--radius) var(--radius); }
+.sheet .sheet-head { display: flex; align-items: center; height: 96px; padding-left: var(--margin); flex: none; }
+.sheet-head .headword { font-size: var(--fs-l); font-weight: var(--fw-bold); }
+.sheet-head .sound { font-size: var(--fs-s); margin-left: 20px; }
+.sheet-head .iconbtn { margin-left: auto; }
+.sheet .sheet-body { flex: 1; padding: 0 var(--margin); font-size: var(--fs-m); line-height: 44px; }
+.sheet-body .pos { font-size: var(--fs-s); font-weight: var(--fw-bold); }
+.sheet-body .meaning { display: flex; margin-top: 14px; }
+.sheet-body .meaning .n { width: 44px; flex: none; }
+.sheet-body .meaning i { font-size: 28px; }
+.sheet-body .similar { height: 80px; display: flex; align-items: center; border-bottom: var(--divider); }
+.sheet-body .similar:last-child { border-bottom: 0; }
+.sheet-body .lead-in { font-size: var(--fs-s); font-weight: var(--fw-bold); margin-top: 20px; }
+.sheet-body .done { height: 8px; background: var(--ink); margin-top: 20px; }
+.sheet-body .btn { width: 100%; margin-top: 20px; }
+.sheet .sheet-foot { display: flex; align-items: center; height: 88px; padding-left: var(--margin); font-size: var(--fs-s); flex: none; }
+.sheet-foot .from { flex: 1; }
+.sheet-foot .turn { width: 88px; height: 88px; display: flex; align-items: center; justify-content: center; }

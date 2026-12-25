@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 embedded-graphics.workspace = true
+kinda-panel = { path = "../panel" }
 kinda-ui = { path = "../ui", features = ["remote"] }
 
 # Not used: it turns the feature on for `cargo test --workspace`, so its

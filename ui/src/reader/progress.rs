@@ -47,6 +47,10 @@ pub struct State {
     /// every font on the card.
     #[serde(default, skip_serializing_if = "no_files")]
     pub font_files: [Option<String>; 4],
+    /// The dictionary's folder, "" when it's off; the first one on the card
+    /// when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub dictionary: Option<String>,
     /// The reader's body size in px; the design's default when unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub size: Option<u32>,

@@ -28,6 +28,7 @@ use esp_hal::{
     peripherals::TIMG0,
     timer::timg::{MwdtStage, Wdt},
 };
+use kinda_panel::drive::LookupTable;
 use kinda_remote::{
     command::{Command, HELP, Tag, parse, tag},
     line::Lines,
@@ -51,7 +52,7 @@ const PORT_BYTES: usize = 64;
 
 /// What tests changed, shared by the input loop, the UI loop and the SD
 /// driver. All run on one executor and hold the lock for a copy only.
-static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None }));
+static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None, lookup: LookupTable::Tap }));
 
 #[derive(Clone, Copy)]
 struct Test {
@@ -61,6 +62,8 @@ struct Test {
     reset_at: Option<Instant>,
     /// From when to when the card is out.
     out: Option<(Instant, Instant)>,
+    /// How a looked-up word is driven.
+    lookup: LookupTable,
 }
 
 /// Changes `TEST`.
@@ -198,7 +201,7 @@ fn take(tag: Tag, command: Command, links: &Links) {
             change(|t| (t.reset_at, t.out) = (Some(from), Some((from, from + Duration::from_millis(u64::from(for_ms))))));
             true
         }
-        command @ (Command::Open { .. } | Command::Status | Command::Sandbox(_) | Command::Drive { .. } | Command::Help) => {
+        command @ (Command::Open { .. } | Command::Status | Command::Sandbox(_) | Command::Drive { .. } | Command::Lookup { .. } | Command::Help) => {
             // It answers when it's done.
             if links.requests.try_send((tag, command)).is_err() {
                 log::warn!("remote: {tag}error busy");
@@ -242,6 +245,11 @@ pub fn serve<S: Storage>(ui: &mut Ui<S>, (tag, command): Request) {
                 log::warn!("remote: {tag}error the drive didn't open");
             }
         }
+        Command::Lookup { table, clean } => {
+            change(|t| t.lookup = table);
+            ui.set_clean_lookups(clean);
+            log::info!("remote: {tag}ok {table:?}, a full refresh after: {clean}");
+        }
         Command::Help => {
             for line in HELP {
                 log::info!("remote: {line}");
@@ -275,6 +283,11 @@ pub async fn at(at: Option<Instant>) {
         Some(at) => Timer::at(at).await,
         None => core::future::pending().await,
     }
+}
+
+/// The table that marks a looked-up word.
+pub fn lookup_table() -> LookupTable {
+    TEST.lock(Cell::get).lookup
 }
 
 /// Whether the card counts as out now.

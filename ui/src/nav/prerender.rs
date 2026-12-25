@@ -134,7 +134,7 @@ impl<S: Storage> Ui<S> {
         let page = self.reader.as_ref()?.page_in_chapter().0;
         // A turn marks a screen change; a partial one (a battery reading
         // alone) draws less than a whole frame.
-        if !matches!(refresh, Refresh::Screen | Refresh::Turn) || self.reader_key(page) != Some(prerendered) {
+        if !matches!(refresh, Refresh::Screen | Refresh::Turn | Refresh::Clean) || self.reader_key(page) != Some(prerendered) {
             return None;
         }
         self.dirty = None;

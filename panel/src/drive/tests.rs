@@ -46,7 +46,7 @@ const NEVER: fn(u32) -> bool = |_| false;
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Lookup(LookupTable::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -251,4 +251,27 @@ fn the_least_drive_time_is_the_phase_floor_per_phase() {
     assert_eq!(min_drive_us(0), 0);
     assert_eq!(min_drive_us(24), 288_000);
     assert_eq!(min_drive_us(usize::MAX), u64::MAX);
+}
+
+#[test]
+fn a_looked_up_word_drives_only_its_region_with_the_table_picked() {
+    let drives = after_boot();
+    // A word whose letters and their gray edges turn over.
+    let (shown, next) = (edge_row(false), edge_row(true));
+    let tap = drives.plan(&shown, &next, Change::Partial, NEVER).unwrap();
+    for (table, drive, phases) in [(LookupTable::Tap, Drive::Tap, 12..36), (LookupTable::Trimmed, Drive::TapTrimmed, 1..36), (LookupTable::Full, Drive::TapFull, 0..48)] {
+        // Never the periodic full refresh, however many screens passed.
+        let update = drives.plan(&shown, &next, Change::Lookup(table), |_| true).unwrap();
+        assert_eq!((update.drive(), update.phases(&shown, &next)), (drive, phases), "{table:?}");
+        assert_eq!((update.rows(), update.chunks()), (tap.rows(), tap.chunks()), "the region of a tap");
+        assert_eq!(drive.since_full(3), 3);
+        // Every change of gray ends driven: none is left as it was.
+        let (codes, _) = drive.waveform();
+        for from in 0..16 {
+            for to in (0..16).filter(|&to| to != from) {
+                assert!((0..codes.len()).any(|p| waveform::code_of(codes, from, to, p) != 0) || image::LEVEL.iter().all(|&l| usize::from(l) != from && usize::from(l) != to), "{table:?}: {from} to {to}");
+            }
+        }
+    }
+    assert_eq!(drives.plan(&shown, &shown, Change::Lookup(LookupTable::Full), NEVER), None, "nothing changed");
 }

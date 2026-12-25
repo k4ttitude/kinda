@@ -300,6 +300,21 @@ pub const YESTERDAY: &str = "Yesterday";
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 pub const CANT_SAVE: &str = "Can't save to the card";
 
+// The dictionary (`21-dictionary-*.html`, `13-settings-dictionary.html`).
+pub const DICTIONARY: &str = "Dictionary";
+pub const NOT_IN_DICTIONARY: &str = "Not in this dictionary.";
+pub const SIMILAR_WORDS: &str = "Similar words";
+pub const NO_DICTIONARY: &str = "No dictionary yet";
+pub const NO_DICTIONARY_BODY: &str = "Connect Kinda to your PC and copy a StarDict dictionary folder to /dictionaries.";
+pub const OPEN_USB_DRIVE: &str = "Open USB drive";
+pub const DICTIONARY_BUILDING: &str = "Getting the dictionary ready. This happens once.";
+pub const DICTIONARY_CARD_OUT: &str = "The SD card is out. Put it back in to look words up.";
+pub const DICTIONARY_FAILED: &str = "This dictionary can't be read. Copy its folder to the SD card again.";
+pub const DICTIONARY_NOTE: &str = "Add a dictionary: copy its folder to /dictionaries with the USB drive.";
+pub const DICTIONARY_OFF_SUB: &str = "Holding a word does what Controls says";
+pub const NO_DICTIONARIES: &str = "None";
+pub const WORDS: &str = "words";
+
 // Controls (M7, `13-settings-controls.html`).
 pub const CONTROLS_TABS: [&str; 2] = ["Touch", "Keys"];
 pub const KEY_PREV: &str = "PREV";

@@ -140,7 +140,13 @@ impl Reader {
                 }
             });
             let Some((from, to)) = ends else { continue };
-            let (from, to) = (left + from.div_euclid(16) - PAD_PX, left + (to + 15).div_euclid(16) + PAD_PX);
+            // No room on a side where a comma or a quote touches the word:
+            // black would cut through it.
+            let touches = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+            let before = self.doc.text.get(line.text.start as usize..range.start as usize).and_then(|t| t.chars().next_back());
+            let after = self.doc.text.get(range.end as usize..line.text.end as usize).and_then(|t| t.chars().next());
+            let pad = |touches: bool| if touches { 0 } else { PAD_PX };
+            let (from, to) = (left + from.div_euclid(16) - pad(touches(before)), left + (to + 15).div_euclid(16) + pad(touches(after)));
             let (from, to) = (from.max(0), to.min(SCREEN_SIZE.width as i32));
             // `max(0)` makes the casts exact.
             let rows = layout::mark_rows(&self.doc, line, &*self.engine, &self.settings);
@@ -271,6 +277,11 @@ mod tests {
         }
         assert_eq!(held(&r, middle(&r, "known")), Some(("well-known", "known")));
         assert_eq!(held(&r, middle(&r, "well")), Some(("well-known", "well")));
+        let box_of = |word: &str| {
+            let from = r.doc.text.find(word).unwrap() as u32;
+            r.marks(&(from..from + word.len() as u32)).boxes[0]
+        };
+        assert!(box_of("truth").columns().end <= box_of(",").columns().start + 1, "the comma stays outside");
         // The comma after a word is the word's; the space after it too.
         let truth = r.marks(&{
             let from = r.doc.text.find("truth").unwrap() as u32;

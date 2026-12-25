@@ -6,6 +6,7 @@ mod datetime;
 mod display;
 mod home;
 mod library;
+pub(crate) mod lookup;
 mod menu;
 pub mod overlay;
 mod power;
@@ -88,6 +89,9 @@ pub struct Ctx<'a> {
     pub display: Display,
     /// The tap zones and key mapping, for the reader page and Controls.
     pub controls: Controls,
+    pub dictionary: &'a crate::nav::lookup::Dictionaries,
+    /// The looked-up word, while its panel is up.
+    pub lookup: Option<&'a crate::nav::lookup::Lookup>,
     /// The frontlight, for Display's row.
     pub light: Light,
     /// What the lock screen shows, once worked out.
@@ -202,7 +206,8 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::UsbDrive(drive) => usb_drive::screen(frame, drive),
         Screen::Settings => settings(frame, ctx.version),
         Screen::About => about(frame, ctx.version),
-        Screen::ReaderDefaults => reader_defaults(frame),
+        Screen::ReaderDefaults => reader_defaults(frame, ctx.dictionary),
+        Screen::Dictionary { page } => lookup::settings(frame, ctx.dictionary, page),
         Screen::StatusBar { page } => statusbar::bar(frame, ctx.status_bar, page),
         Screen::StatusSlot(slot) => statusbar::slot(frame, ctx.status_bar, slot),
         Screen::StatusItem { slot, index } => statusbar::item(frame, ctx.status_bar, slot, index),
@@ -213,7 +218,8 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::Stats { page } => stats::screen(frame, ctx, page, ctx.stats_books),
         Screen::StatsGoal => stats::goal(frame, ctx.stats),
         Screen::RuledLines => typography::ruled_lines(frame, ctx.engine, ctx.settings, ctx.ruled),
-        Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
+        Screen::Reader | Screen::Lookup { .. } | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } => match (screen, ctx.reader) {
+            (Screen::Lookup { page, .. }, Some(r)) => lookup::panel(frame, r, ctx, page),
             (Screen::ReaderMenu, Some(r)) => menu::menu(frame, r, ctx),
             (Screen::GoTo { mode, value }, Some(r)) => menu::go_to(frame, r, ctx, mode, value),
             (Screen::Toc { page }, Some(r)) => menu::toc(frame, r, page),
@@ -328,13 +334,15 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
 }
 
 /// Reader defaults. The design opens the typography panel here; until the
-/// reader menu exists (M2) it also leads to the status bar settings.
-fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
+/// reader menu exists (M2) it also leads to the status bar settings. The
+/// dictionary is here because the main list is full.
+fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, dictionaries: &crate::nav::lookup::Dictionaries) {
     strip(frame, false);
     frame.header(s::READER_DEFAULTS, true);
     frame.rows(&[
         Row::link(s::TYPOGRAPHY, open(Screen::typography(0))),
         Row::link(s::STATUS_BAR, open(Screen::StatusBar { page: 0 })),
+        Row::link(s::DICTIONARY, open(Screen::Dictionary { page: 0 })).long_value(lookup::dictionary_name(dictionaries)),
     ]);
 }
 

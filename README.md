@@ -24,6 +24,7 @@ Open-source e-reader firmware for the Metalio E-Ink 4 Plus, written in Rust.
 - **Ruled Lines.** Kinda can draw a solid, dashed or dotted line under each line of text, like notebook paper.
 - **Status bars.** The top and bottom bars each have a left, center and right slot. A slot can show the clock, book, chapter, page, progress, battery or time left.
 - **Reading stats.** Kinda counts time and pages per day and per book, with a streak and a daily goal.
+- **Dictionary.** Hold a word to see its definition in a panel over the page. Kinda reads StarDict dictionaries from the SD card, finds the plain form of common English endings, and offers similar words when there is no match. Settings, Reader defaults picks the dictionary or turns it off.
 - **Library.** The library lists every book on the SD card as a list or a cover grid, with book details.
 - **Lock screen.** While the device sleeps, the screen shows the current book's cover, an image from `/.kinda/sleep/`, or built-in art.
 - **Controls.** Kinda responds to tap, long-press and swipe, and to every hardware key. Touch areas and most keys can be set, each with its own action for a press and a hold. A short press of POWER can have one too.
@@ -74,6 +75,8 @@ espflash write-bin --chip esp32s31 0x0 before-kinda.bin
 ```
 
 Books can go anywhere on the SD card, formatted as FAT32. Kinda skips folders whose names start with a dot.
+
+Dictionaries go in `/dictionaries/`, each in a folder of its own with its StarDict files: `.idx`, `.ifo`, `.dict` or `.dict.dz`, and `.syn` if it has one. An index packed as `.idx.gz` has to be unpacked first. The folder's name is the name Kinda shows. The first lookup in a large dictionary reads its word list once, which can take a few seconds.
 
 ## Desktop simulator
 
@@ -246,7 +249,13 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
    tools/page_bench.py compare before.json after.json
    ```
 
-5. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:
+5. Compare how the panel marks looked-up words. It marks 20 words with each drive and stops for you to look at the page:
+
+   ```bash
+   tools/lookup_ghosts.py --book /books/a.epub --chapter 3 tap trimmed full tap+clean
+   ```
+
+6. Go back to the normal build. If you used `sandbox on` or a benchmark was interrupted, first run this, since a normal build never deletes the test files:
 
    ```bash
    tools/remote.py sandbox off
@@ -256,7 +265,7 @@ Firmware built with the `remote` feature takes commands over the USB cable: taps
 
 The benchmark leaves the reading place, stats and settings as they were. It restarts Kinda with test copies of them in `/.kinda-test/`, and deletes that folder at the end. If the cable is pulled meanwhile, `tools/remote.py sandbox off` does that. While the test copies are in use, a PC can only read the USB drive. Commands sent without `sandbox on` act on the real files, as a finger would.
 
-`python3 tools/test_page_bench.py` tests the tools without a device.
+`python3 tools/test_page_bench.py` and `python3 tools/test_lookup_ghosts.py` test the tools without a device.
 
 ### Releases
 

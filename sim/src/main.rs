@@ -613,7 +613,148 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = clock_shots(dir, n)?;
     let n = usb_shots(dir, n)?;
     let n = card_shots(dir, n)?;
+    let n = dictionary_shots(dir, n)?;
     loading_shots(dir, n)
+}
+
+/// The opening of Pride and Prejudice, and some Vietnamese.
+const DICTIONARY_PAGE: &str = "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+
+However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters.
+
+“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”
+
+Mr. Bennet replied that he had not.
+
+Tiếng Việt có dấu: ệ, ẫ, ở, ựa. Sáng hôm ấy trời se lạnh, sương còn đọng trên tán bàng trước hiên. Cô ngồi bên cửa sổ, mở cuốn sách cũ và đọc tiếp từ trang đã gấp mép, nghe tiếng rao quà sớm vọng lại từ đầu ngõ.
+
+“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”
+
+Mr. Bennet made no answer.
+";
+
+/// Writes a dictionary's files to `card`, each an extension and its data.
+fn install(card: &Path, name: &str, stem: &str, files: &[(&str, &[u8])]) -> std::io::Result<()> {
+    let folder = card.join("dictionaries").join(name);
+    std::fs::create_dir_all(&folder)?;
+    files.iter().try_for_each(|(ext, data)| std::fs::write(folder.join(format!("{stem}.{ext}")), data))
+}
+
+/// The dictionaries of the UI's tests.
+fn install_test_dictionaries(card: &Path) -> std::io::Result<()> {
+    install(card, "English", "english", &[
+        ("ifo", include_bytes!("../../ui/src/dict/testdata/english/english.ifo")),
+        ("idx", include_bytes!("../../ui/src/dict/testdata/english/english.idx")),
+        ("syn", include_bytes!("../../ui/src/dict/testdata/english/english.syn")),
+        ("dict.dz", include_bytes!("../../ui/src/dict/testdata/english/english.dict.dz")),
+    ])?;
+    install(card, "Tiếng Việt", "viet", &[
+        ("ifo", include_bytes!("../../ui/src/dict/testdata/viet/viet.ifo")),
+        ("idx", include_bytes!("../../ui/src/dict/testdata/viet/viet.idx")),
+        ("dict", include_bytes!("../../ui/src/dict/testdata/viet/viet.dict")),
+    ])
+}
+
+/// Every state of the dictionary, on a card of its own: words held on a page,
+/// and the settings.
+fn dictionary_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let card = std::env::temp_dir().join("kinda-sim-dictionary-sd");
+    if card.exists() {
+        std::fs::remove_dir_all(&card)?;
+    }
+    std::fs::create_dir_all(&card)?;
+    std::fs::write(card.join("Pride and Prejudice.txt"), DICTIONARY_PAGE)?;
+    let (mut fb, mut model, mut ms) = (Framebuffer::new(SCREEN_SIZE), Panel::new(), 0);
+    let mut ui = restarted(&card, Battery { percent: 82, charging: false });
+    settle(&mut ui, &mut fb, &mut model, &mut ms);
+    let [library, book, ..] = OPEN_FIRST_BOOK;
+    for event in [library, book] {
+        ui.handle(event);
+        settle(&mut ui, &mut fb, &mut model, &mut ms);
+    }
+    // Where a word is on the page.
+    let find = |ui: &Ui<DirStorage>, word: &str| {
+        let reader = ui.reader()?;
+        let mut points = (0..152).flat_map(|y| (0..86).map(move |x| Point::new(x * 8, y * 8)));
+        points.find_map(|p| reader.word_at(p).filter(|h| reader.text(&h.part) == word)).and_then(|h| Some(reader.marks(&h.part).boxes.first()?.center()))
+    };
+    let mut i = n;
+    let mut shot = |ui: &Ui<DirStorage>, fb: &Framebuffer, name: &str, modeled: Option<&panel::Modeled>| -> Result<(), Box<dyn Error>> {
+        let path = dir.join(format!("{i:02}-dictionary-{name}.pgm"));
+        std::fs::write(&path, fb.pgm())?;
+        println!("{}: {:?}{}", path.display(), ui.screen(), panel::suffix(modeled));
+        i += 1;
+        Ok(())
+    };
+    let steps: [(&str, Option<&str>); 9] = [
+        ("none", Some("acknowledged")),
+        ("building", Some("acknowledged")),
+        ("found", Some("acknowledged")),
+        ("middle", Some("other")),
+        ("middle-2", None),
+        ("not-found", Some("Bennet")),
+        ("above", Some("replied")),
+        ("vietnamese", Some("trời")),
+        ("card-out", Some("truth")),
+    ];
+    for (name, word) in steps {
+        match name {
+            "building" => {
+                // Big enough to be read in steps.
+                let idx: Vec<u8> = (0..60_000).flat_map(|i| format!("a{i:06}\0--------").into_bytes()).collect();
+                install(&card, "English", "big", &[("idx", &idx), ("dict", b"")])?;
+            }
+            "found" => {
+                std::fs::remove_dir_all(card.join("dictionaries/English"))?;
+                install_test_dictionaries(&card)?;
+            }
+            "card-out" => ui.storage_mut().out = true,
+            _ => {}
+        }
+        if word.is_some() && let Some(rows) = ui.lookup().map(|l| l.rows.clone()) {
+            // The panel may hide the word: its X first.
+            ui.handle(Event::Tap(Point::new(640, rows.start + 50)));
+            settle(&mut ui, &mut fb, &mut model, &mut ms);
+        }
+        match word {
+            Some(word) => ui.handle(Event::LongPress(find(&ui, word).ok_or("the word isn't on the page")?)),
+            None => ui.handle(Event::Key(Key::Next)),
+        }
+        if name == "building" {
+            let Ok(refresh) = ui.render(&mut fb);
+            let _ = show(&mut model, &fb, &ui, refresh);
+            for _ in 0..8 {
+                ms += 200;
+                ui.tick(ms);
+                ui.work();
+            }
+            let Ok(refresh) = ui.render(&mut fb);
+            shot(&ui, &fb, name, show(&mut model, &fb, &ui, refresh).as_ref())?;
+        }
+        let (_, modeled) = settle(&mut ui, &mut fb, &mut model, &mut ms);
+        if name != "building" {
+            shot(&ui, &fb, name, modeled.as_ref())?;
+        }
+        if name == "vietnamese" {
+            // Picked in the settings first.
+            let home = Event::Key(Key::Home);
+            let row = |y: i32| Event::Tap(Point::new(300, 2 + 48 + 96 + y));
+            for event in [home, Event::Tap(Point::new(150, 1165)), row(120 + 60), row(2 * 96 + 48), row(120 + 60)] {
+                ui.handle(event);
+                settle(&mut ui, &mut fb, &mut model, &mut ms);
+            }
+            shot(&ui, &fb, "settings", None)?;
+            // Home's cover of the book being read.
+            for event in [home, Event::Tap(Point::new(140, 300))] {
+                ui.handle(event);
+                settle(&mut ui, &mut fb, &mut model, &mut ms);
+            }
+            ui.handle(Event::LongPress(find(&ui, "trời").ok_or("the word isn't on the page")?));
+            settle(&mut ui, &mut fb, &mut model, &mut ms);
+            shot(&ui, &fb, "vietnamese-found", None)?;
+        }
+    }
+    Ok(i)
 }
 
 /// The card is taken out while a book is open, then Home without it, then

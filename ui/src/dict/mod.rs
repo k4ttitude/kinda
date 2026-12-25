@@ -309,14 +309,14 @@ pub struct Builder {
 
 impl Builder {
     /// How many bytes there are to read in all.
-    pub fn len(&self) -> u64 {
+    pub fn bytes(&self) -> u64 {
         u64::from(self.files.idx_len) + u64::from(self.files.syn_len.unwrap_or(0))
     }
 
     /// How much is read, in percent.
     pub fn percent(&self) -> u8 {
         let before = if self.idx.is_some() { u64::from(self.files.idx_len) } else { 0 };
-        let done = (before + self.scan.place()).saturating_mul(100).checked_div(self.len()).unwrap_or(100);
+        let done = (before + self.scan.place()).saturating_mul(100).checked_div(self.bytes()).unwrap_or(100);
         u8::try_from(done.min(100)).unwrap_or(100)
     }
 
