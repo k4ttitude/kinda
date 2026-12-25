@@ -214,10 +214,11 @@ impl<S: Storage> Ui<S> {
             self.fill_library_page(page);
             self.mark(Refresh::Screen);
         }
-        if matches!(self.screen(), Screen::Dictionary { .. } | Screen::ReaderDefaults) {
+        // Also under another screen: going back doesn't list them.
+        if self.stack.iter().any(|s| matches!(s, Screen::Dictionary { .. } | Screen::ReaderDefaults)) {
             self.list_dictionaries();
             // The list may be shorter now.
-            if let Some(screen @ Screen::Dictionary { .. }) = self.stack.last_mut() {
+            for screen in self.stack.iter_mut().filter(|s| matches!(s, Screen::Dictionary { .. })) {
                 *screen = Screen::Dictionary { page: 0 };
             }
             self.mark(Refresh::Screen);

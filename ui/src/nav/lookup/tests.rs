@@ -223,7 +223,7 @@ fn without_a_dictionary_the_button_opens_the_usb_drive() {
 }
 
 /// A dictionary too big to be read at once.
-fn big() -> Vec<(&'static str, Vec<u8>)> {
+pub fn big_dictionary() -> Vec<(&'static str, Vec<u8>)> {
     let mut idx = Vec::new();
     for i in 0..30_000u32 {
         idx.extend_from_slice(format!("a{i:06}\0").as_bytes());
@@ -234,7 +234,7 @@ fn big() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn open_big() -> (Ui, Pixels) {
-    let files = big();
+    let files = big_dictionary();
     open(&files.iter().map(|(p, d)| (*p, d.as_slice())).collect::<Vec<_>>())
 }
 
@@ -449,10 +449,14 @@ fn the_settings_list_again_when_the_card_was_out_for_a_moment() {
     draw(&mut ui, &mut frame);
     let card = core::mem::take(&mut ui.storage);
     assert!(ui.card_came(card, crate::nav::Came::Same));
-    if ui.screen() == (Screen::Dictionary { page: 0 }) {
-        assert_eq!(ui.dictionary.list.len(), 1);
-        assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::Screen));
-    } else {
-        assert_eq!(ui.screen(), Screen::Reader, "over a book it goes back to the page");
-    }
+    assert_eq!((ui.screen(), ui.dictionary.list.len()), (Screen::Dictionary { page: 0 }, 1));
+    assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::Screen));
+    // Also when the list is under another screen.
+    ui.act(Action::Back);
+    ui.act(Action::Open(Screen::ReaderDefaults));
+    ui.act(Action::Open(Screen::StatusBar { page: 0 }));
+    let card = core::mem::take(&mut ui.storage);
+    assert!(ui.card_came(card, crate::nav::Came::Same));
+    ui.act(Action::Back);
+    assert_eq!((ui.screen(), ui.dictionary.list.len()), (Screen::ReaderDefaults, 1));
 }

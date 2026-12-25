@@ -457,6 +457,8 @@ impl<S: Storage> Ui<S> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::big_dictionary;
 
 /// Why the dictionary isn't ready.
 enum Waits {

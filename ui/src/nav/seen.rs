@@ -1,7 +1,11 @@
-//! What the user saw when they touched the screen. Input that queues up
-//! during a panel update aims at what was shown before it, so the firmware
-//! and the emulator take a `Seen` right after each draw and check queued
-//! events against it.
+//! What the user saw when they touched the screen. The firmware and the
+//! emulator take a `Seen` after each draw and check queued events against one:
+//!
+//! - After a change the user made, the one of the new screen: they expect it,
+//!   and quick taps that follow, while the panel still shows it, count.
+//! - After a change that came by itself (the dictionary's answer, a card, a
+//!   dialog), the one from before it: a touch during the panel update still
+//!   aimed at what was there.
 
 use super::{Overlay, Screen, Ui};
 use crate::{input::Event, reader::Position, storage::Storage};
@@ -10,10 +14,12 @@ use crate::{input::Event, reader::Position, storage::Storage};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seen {
     screen: Screen,
+    /// What's over it, but for toasts: nothing aims at those. An input takes
+    /// one away and does what it does (`Ui::handle`).
     overlay: Option<Overlay>,
     /// A popup was up (`Ui::modal`).
     modal: bool,
-    /// The page of the open book.
+    /// The page of the open book, while holding a word looks it up.
     place: Option<Position>,
 }
 
@@ -28,7 +34,7 @@ impl Seen {
     /// Why `event`, made while this was shown, no longer counts in `now`;
     /// `None` if it does. A touch would hit something never shown once the
     /// screen changed. A long press looks up the word there, so it also needs
-    /// its page. Taps go on over a page turn: turning several pages quickly
+    /// its page (a hold on blank space is dropped with it). Taps go on over a page turn: turning several pages quickly
     /// is several of them. Keys and swipes aim at nothing, and always count.
     #[must_use]
     pub fn drops(&self, now: &Seen, event: Event) -> Option<&'static str> {
@@ -44,7 +50,12 @@ impl<S: Storage> Ui<S> {
     /// What the last draw showed. Take it right after drawing, before any
     /// input is handled.
     pub fn seen(&self) -> Seen {
-        Seen { screen: self.screen(), overlay: self.overlay(), modal: self.modal(), place: self.reader().map(crate::reader::Reader::position) }
+        let overlay = self.overlay().filter(|overlay| match overlay {
+            Overlay::LowBattery(_) | Overlay::Frontlight => true,
+            Overlay::Charging(_) | Overlay::CardOut => false,
+        });
+        let place = self.reader().filter(|_| !self.dictionary.is_off()).map(crate::reader::Reader::position);
+        Seen { screen: self.screen(), overlay, modal: self.modal(), place }
     }
 }
 
@@ -63,11 +74,16 @@ mod tests {
 
     type Ui = super::super::Ui<MemStorage>;
 
-    /// Handles `events` as the firmware does those that queued during one
-    /// update, and says which were dropped.
+    /// Draws, then handles `events` as the firmware does those that queued
+    /// while the user saw that, and says which were dropped.
     fn queued(ui: &mut Ui, events: &[Event]) -> alloc::vec::Vec<bool> {
         rendered(ui);
         let seen = ui.seen();
+        aimed(ui, seen, events)
+    }
+
+    /// Handles `events`, aimed at what `seen` says.
+    fn aimed(ui: &mut Ui, seen: Seen, events: &[Event]) -> alloc::vec::Vec<bool> {
         let mut one = |&event: &Event| {
             let drops = seen.drops(&ui.seen(), event).is_some();
             if !drops {
@@ -97,14 +113,42 @@ mod tests {
         let tap = Event::Tap(Point::new(342, 1190));
         assert_eq!(queued(&mut ui, &[WORD, tap, WORD]), [false, true, true], "the panel came up under them");
         assert!(ui.lookup().is_some());
-        // Its answer in place of the progress is another panel, too.
-        let before = ui.seen();
-        let held = ui.lookup().map(|l| l.title.clone());
-        ui.act(Action::CloseLookup);
+    }
+
+    #[test]
+    fn touches_while_the_answer_is_drawn_aimed_at_the_progress() {
+        let files = super::super::lookup::big_dictionary();
+        let mut ui = reading_with(&files.iter().map(|(p, d)| (*p, d.as_slice())).collect::<alloc::vec::Vec<_>>());
         ui.handle(WORD);
-        assert_eq!(ui.lookup().map(|l| l.title.clone()), held);
-        assert!(!before.same_screen(&ui.seen()), "the same word again, but a new panel");
-        assert!(!matches!(ui.lookup().unwrap().body, Body::Building { .. }));
+        rendered(&mut ui);
+        let before = ui.seen();
+        while matches!(ui.lookup().unwrap().body, Body::Building { .. }) {
+            assert!(before.same_screen(&ui.seen()), "its own progress is no other panel");
+            assert!(ui.work());
+            rendered(&mut ui);
+        }
+        let tap = Event::Tap(Point::new(640, 1000));
+        assert_eq!(aimed(&mut ui, before, &[tap, WORD, Event::Key(Key::Home)]), [true, true, false]);
+        assert_eq!(ui.screen(), Screen::Home, "a key aims at nothing");
+    }
+
+    #[test]
+    fn toasts_and_an_off_dictionary_drop_nothing() {
+        let mut ui = reading_with(&ENGLISH);
+        rendered(&mut ui);
+        let before = ui.seen();
+        ui.show(Overlay::Charging(50), Some(10));
+        assert!(before.same_screen(&ui.seen()), "a toast comes");
+        let with_toast = ui.seen();
+        ui.tick(10);
+        assert_eq!(ui.overlay(), None);
+        assert!(with_toast.same_screen(&ui.seen()), "and goes by itself");
+        ui.show(Overlay::LowBattery(5), None);
+        assert!(!before.same_screen(&ui.seen()), "a dialog takes touches");
+        ui.act(Action::CloseOverlay);
+        // Off: a hold runs its area's command, on any page.
+        ui.act(Action::PickDictionary(None));
+        assert_eq!(queued(&mut ui, &[NEXT, WORD]), [false, false]);
     }
 
     #[test]

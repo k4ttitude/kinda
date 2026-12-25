@@ -176,9 +176,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         // Background work when due, drawn before the next input (as on the
         // device). A job waits until its popup was drawn, a lap later.
+        let before = ui.seen();
         if ui.deadline().is_some_and(|d| d <= now_ms) {
             ui.work();
         }
+        // The screen changed by itself: touches while it's drawn aim at what
+        // was there before.
+        let by_itself = !before.same_screen(&ui.seen());
         let refresh = if let Some(refresh) = ui.take_prerendered() {
             std::mem::swap(&mut framebuffer, &mut ahead);
             println!("drawn ahead");
@@ -187,7 +191,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Ok(refresh) = ui.render(&mut framebuffer);
             refresh
         };
-        // Taps that queue up behind a held frame aim at what it shows.
+        // Taps that queue up behind a held frame aim at what it shows, if
+        // the user asked for it.
         let mut behind_update = None;
         if let Some(refresh) = refresh {
             let modeled = if asleep {
@@ -203,7 +208,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("refresh: {refresh:?}{}", panel::suffix(modeled.as_ref()));
             if panel_time && let Some(m) = &modeled {
                 std::thread::sleep(Duration::from_micros(m.min_us));
-                behind_update = Some(ui.seen());
+                behind_update = Some(if by_itself { before } else { ui.seen() });
                 // A POWER press down since before the update is dropped.
                 gestures.set_updating(true);
             }

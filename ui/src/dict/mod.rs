@@ -437,11 +437,19 @@ impl Dictionary {
             }
             let data = self.read(storage, hit)?;
             // An entry in the same word goes on under the title.
-            if under != &hit.word {
+            let from = text.paras.len();
+            let headed = under != &hit.word;
+            if headed {
                 text.heading(&hit.word);
+            }
+            let headings = text.paras.len();
+            text.add(&data, &self.files.ifo.types, &hit.word);
+            if headed && text.paras.len() == headings {
+                // Nothing to show under it.
+                text.paras.truncate(from);
+            } else {
                 under = &hit.word;
             }
-            text.add(&data, &self.files.ifo.types, &hit.word);
         }
         Ok((!text.is_empty()).then_some(Answer::Found { word: title, text }))
     }
@@ -535,6 +543,10 @@ impl Dictionary {
                 return;
             }
             let Ok(entry) = core::str::from_utf8(entry) else { return };
+            // The word itself, with an entry Kinda can't show.
+            if entry == word {
+                return;
+            }
             letters.clear();
             letters.extend(entry.chars().flat_map(char::to_lowercase));
             if letters == last {
@@ -669,7 +681,8 @@ pub(crate) mod tests {
         assert_eq!(answer(&mut s, "A", "truth"), ("truth".into(), "real\n".into()), "its synonym names no entry");
         assert_eq!(answer(&mut s, "A", "truths").1, "# truth\nreal\n", "only a picture: the plain form shows under its name");
         s.files.insert("/dictionaries/A/a.dict".into(), b"<b/><img>".to_vec());
-        assert_eq!(answer(&mut s, "A", "truth"), (String::new(), "truth truths".into()), "nothing to show counts as not found");
+        assert_eq!(answer(&mut s, "A", "truth"), (String::new(), "truths".into()), "nothing to show counts as not found");
+        assert_eq!(answer(&mut s, "A", "truths"), (String::new(), "truth".into()), "no heading alone, and not the word itself");
         let from = installed(&mut s).unwrap().swap_remove(0);
         s.files.insert("/dictionaries/A/a.dict".into(), b"real<img>".to_vec());
         let (i, found) = built(&mut s, &from).unwrap().look_up(&mut s, &["half-truth", "truth"]).unwrap();

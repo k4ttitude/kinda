@@ -1231,6 +1231,8 @@ async fn ui_loop(
     let mut view = View { screen, panel, board, links, drives: Drives::new(), light: ui.light(), holds: ui.hold_keys() };
     let mut usb_port = Some(usb_port);
     let mut clock = Clock::new();
+    // What was shown before the screen last changed by itself.
+    let mut before: Option<Seen> = None;
     loop {
         clock.run(&mut ui, board).await;
         // POWER pressed, or the sleep time passed: go the power-off way.
@@ -1241,6 +1243,16 @@ async fn ui_loop(
         if ui.wants_drive() && !power.signaled() {
             usb_drive(&mut ui, &mut view, &mut usb_port, &mut critical).await;
             // Only without a card, which the screen has to say, or to sleep.
+            continue;
+        }
+        // The panel took 0.3 s to show a change the user didn't ask for (the
+        // dictionary's answer, a card, a dialog): touches made meanwhile
+        // aimed at what was there before.
+        if let Some(before) = before.take()
+            && !before.same_screen(&ui.seen())
+        {
+            links.drop_presses.signal(Dropped::AllButPowerHold);
+            handle_queued(&mut ui, links, before);
             continue;
         }
         // Idle until the next input, and only with none queued. The draw
@@ -1267,9 +1279,11 @@ async fn ui_loop(
         match woke {
             Either4::Third(reading) => {
                 take_reading(&mut ui, links, reading, &mut critical);
+                before = Some(shown);
                 continue;
             }
             Either4::Fourth(()) => {
+                before = Some(shown);
                 #[cfg(feature = "remote")]
                 if let Ok(request) = links.requests.try_receive() {
                     if remote::restarts(&request) {
