@@ -88,7 +88,7 @@ fn the_mark_and_the_panel_come_and_go_in_one_update() {
     assert_eq!((lookup.title.as_str(), lookup.above), ("acknowledge", false));
     assert!(matches!(&lookup.body, Body::Entry { pages, .. } if pages.len() == 1));
     let panel = lookup.rows.clone();
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "opens");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "opens");
     // Outside the panel and the mark the page is as it was, and the mark is
     // the page inverted.
     let changed = |y: i32| (0..684).filter(|&x| frame.0[(y * 684 + x) as usize] != page[(y * 684 + x) as usize]).count();
@@ -102,12 +102,12 @@ fn the_mark_and_the_panel_come_and_go_in_one_update() {
     let first = number(&ui);
     hold(&mut ui, "other", 1);
     assert_ne!(number(&ui), first, "a tap meant for the first panel is dropped");
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "another word");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "another word");
     // A tap on the page closes both.
     ui.handle(Event::Tap(Point::new(342, 30)));
     assert_eq!(ui.screen(), Screen::Reader);
     assert!(ui.lookup().is_none());
-    assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::Lookup));
+    assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::LookupClosed));
     assert!(frame.0 == page, "the page is back, pixel for pixel");
 }
 
@@ -116,7 +116,7 @@ fn two_words_of_one_line_swap_their_marks() {
     let (mut ui, mut frame) = open(&ENGLISH);
     for (word, step) in [("truth", "first"), ("universally", "second"), ("truth", "back")] {
         hold(&mut ui, word, 0);
-        assert_drawn(&mut ui, &mut frame, Refresh::Lookup, step);
+        assert_drawn(&mut ui, &mut frame, Refresh::Partial, step);
     }
 }
 
@@ -135,7 +135,7 @@ fn every_place_on_the_page_works_and_the_word_stays_visible() {
                 assert!(b.rows().end <= rows.start || b.rows().start >= rows.end, "the panel covers the word at {x}, {y}");
             }
             assert!(rows.start == 0 || rows.end == 1216);
-            assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "opens");
+            assert_drawn(&mut ui, &mut frame, Refresh::Partial, "opens");
             ui.act(Action::CloseLookup);
             draw(&mut ui, &mut frame);
             assert!(frame.0 == page, "{x}, {y}");
@@ -154,7 +154,7 @@ fn a_long_entry_has_pages_and_the_panel_keeps_its_height() {
     let (mut ui, mut frame) = open(&files);
     let place = ui.reader().unwrap().position();
     hold(&mut ui, "other", 1);
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "opens");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "opens");
     let (rows, pages) = (ui.lookup().unwrap().rows.clone(), ui.lookup_pages());
     assert!(pages > 2, "{pages}");
     let last = u16::try_from(pages - 1).unwrap();
@@ -194,7 +194,7 @@ fn similar_words_can_be_tapped() {
     assert_eq!(lookup.title, "Bennet");
     assert!(matches!(&lookup.body, Body::Similar(words) if words == &["benet", "bonnet"]));
     let marks = lookup.marks.clone();
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "not found");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "not found");
     tap_on(&mut ui, Action::SimilarWord(1));
     let lookup = ui.lookup().unwrap();
     assert_eq!((lookup.title.as_str(), &lookup.marks), ("bonnet", &marks), "the word on the page stays marked");
@@ -215,7 +215,7 @@ fn without_a_dictionary_the_button_opens_the_usb_drive() {
     let (mut ui, mut frame) = open(&[]);
     hold(&mut ui, "truth", 0);
     assert!(matches!(ui.lookup().unwrap().body, Body::NoDictionary));
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "none");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "none");
     tap_on(&mut ui, Action::Open(Screen::UsbDrive(Drive::Waiting)));
     assert!(ui.wants_drive() && ui.lookup().is_none());
     ui.act(Action::Back);
@@ -244,7 +244,7 @@ fn the_first_lookup_shows_how_far_it_is_and_then_the_word() {
     hold(&mut ui, "truth", 0);
     assert!(matches!(ui.lookup().unwrap().body, Body::Building { .. }));
     assert!(!ui.work(), "not before the panel is drawn");
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "building");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "building");
     let (mut updates, mut steps) = (0, 0);
     while matches!(ui.lookup().unwrap().body, Body::Building { .. }) {
         assert_eq!(ui.deadline(), Some(ui.clock_ms));
@@ -305,7 +305,7 @@ fn a_card_that_is_out_says_so() {
     // Before Kinda noticed, and after.
     hold(&mut ui, "truth", 0);
     assert!(matches!(ui.lookup().unwrap().body, Body::CardOut));
-    assert_drawn(&mut ui, &mut frame, Refresh::Lookup, "out");
+    assert_drawn(&mut ui, &mut frame, Refresh::Partial, "out");
     ui.act(Action::CloseLookup);
     ui.card_gone();
     hold(&mut ui, "truth", 0);

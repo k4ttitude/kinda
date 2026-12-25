@@ -46,7 +46,7 @@ const NEVER: fn(u32) -> bool = |_| false;
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::Lookup(LookupTable::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::LookupClosed(Close::Page), Change::LookupClosed(Close::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -254,24 +254,35 @@ fn the_least_drive_time_is_the_phase_floor_per_phase() {
 }
 
 #[test]
-fn a_looked_up_word_drives_only_its_region_with_the_table_picked() {
+fn closing_the_dictionary_drives_the_whole_page() {
     let drives = after_boot();
-    // A word whose letters and their gray edges turn over.
     let (shown, next) = (edge_row(false), edge_row(true));
-    let tap = drives.plan(&shown, &next, Change::Partial, NEVER).unwrap();
-    for (table, drive, phases) in [(LookupTable::Tap, Drive::Tap, 12..36), (LookupTable::Trimmed, Drive::TapTrimmed, 1..36), (LookupTable::Full, Drive::TapFull, 0..48)] {
+    for (close, drive) in [(Close::Page, Drive::RedriveBlack), (Close::Full, Drive::Gc16)] {
         // Never the periodic full refresh, however many screens passed.
-        let update = drives.plan(&shown, &next, Change::Lookup(table), |_| true).unwrap();
-        assert_eq!((update.drive(), update.phases(&shown, &next)), (drive, phases), "{table:?}");
-        assert_eq!((update.rows(), update.chunks()), (tap.rows(), tap.chunks()), "the region of a tap");
-        assert_eq!(drive.since_full(3), 3);
-        // Every change of gray ends driven: none is left as it was.
-        let (codes, _) = drive.waveform();
-        for from in 0..16 {
-            for to in (0..16).filter(|&to| to != from) {
-                assert!((0..codes.len()).any(|p| waveform::code_of(codes, from, to, p) != 0) || image::LEVEL.iter().all(|&l| usize::from(l) != from && usize::from(l) != to), "{table:?}: {from} to {to}");
-            }
-        }
+        assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(close), |_| true), Some(Update::whole(drive)), "{close:?}");
     }
-    assert_eq!(drives.plan(&shown, &shown, Change::Lookup(LookupTable::Full), NEVER), None, "nothing changed");
+    let tap = drives.plan(&shown, &next, Change::Partial, NEVER);
+    assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(Close::Region), NEVER), tap);
+    assert_eq!(drives.plan(&shown, &shown, Change::LookupClosed(Close::Page), NEVER), None, "nothing changed");
+}
+
+/// Darken minus lighten frames that `rounds` lookups on one page leave on a
+/// pixel, from the page's gray over the panel's and back. A push in one
+/// direction adds up, and no refresh takes it back.
+#[test]
+fn lookups_on_one_page_leave_little_charge() {
+    let net = |drive: Drive, from: u8, to: u8| -> i32 {
+        let (table, _) = drive.waveform();
+        (0..table.len()).map(|p| match waveform::code_of(table, usize::from(from), usize::from(to), p) { 1 => 1, 2 => -1, _ => 0 }).sum()
+    };
+    let covered = |page: u8, panel: u8, close| net(Drive::Tap, page, panel) + net(close, panel, page);
+    // Text and paper the panel doesn't cover: driven at the close only.
+    assert_eq!((net(Drive::RedriveBlack, 0, 0), net(Drive::RedriveBlack, 15, 15)), (2, -2));
+    assert!((1..15).all(|gray| net(Drive::RedriveBlack, gray, gray) == 0));
+    // Under the panel's paper: nearer to none than with a tap's close.
+    assert_eq!((covered(0, 15, Drive::RedriveBlack), covered(0, 15, Drive::Tap)), (-2, -7));
+    assert_eq!((covered(15, 15, Drive::RedriveBlack), covered(15, 15, Drive::Tap)), (-4, -4));
+    for gray in image::LEVEL {
+        assert!(covered(gray, 15, Drive::RedriveBlack).abs() <= covered(gray, 15, Drive::Tap).abs(), "{gray}");
+    }
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Marks and unmarks words on Kinda's panel, to compare how each drive leaves
-the page. Needs a build with the `remote` feature, and a book of plain text.
+"""Marks and unmarks words on Kinda's panel, to compare how each
+way to close leaves the page. Needs a build with the `remote` feature, and a book of plain text.
 
-    tools/lookup_ghosts.py --book "/books/Dune/Dune.epub" --chapter 8 tap trimmed full tap+clean
+    tools/lookup_ghosts.py --book "/books/Dune/Dune.epub" --chapter 8 page region full
 
 It uses the first dictionary in /dictionaries, and first finds 20 places that
-have a word. For each drive it opens the page on a fully refreshed screen, holds
+have a word. For each way it opens the page on a fully refreshed screen, holds
 the words and closes the panel each time, waits for you to look at the page, turns it, and waits again.
 It prints the update times and phases. It runs in the sandbox, so the reading
 place, stats and settings stay as they were.
@@ -26,7 +26,7 @@ WORDS = 20
 PICK_DICTIONARY = ["key home", "tap 150 1165", "tap 300 326", "tap 300 386", "tap 300 206"]
 # The panel's power chip doesn't always answer: that update never shows.
 NO_POWER = "tps: power on failed"
-MARKED = re.compile(r": Lookup, drawn in")
+MARKED = re.compile(r"^(Lookup \{.*\}: Partial|Reader: LookupClosed), drawn in")
 DRAWN = re.compile(r"drawn in (\d+) ms")
 LOOKED_UP = re.compile(r"looked up in (\d+) ms")
 UPDATE = re.compile(r"^(?P<drive>\w+) update of gate rows .* in (?P<ms>\d+) ms \((?P<phases>\d+) phases")
@@ -156,14 +156,14 @@ def measure(device, args, places, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("drives", nargs="+", help="tap, trimmed or full, each also with +clean: a full refresh at the next turn")
+    parser.add_argument("drives", nargs="+", help="page (what Kinda does), region or full, each also with +clean: a full refresh at the next turn")
     parser.add_argument("--book", required=True)
     parser.add_argument("--chapter", type=int, default=0)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--port")
     parser.add_argument("--no-wait", dest="wait", action="store_false", help="don't stop for a look: times only")
     args = parser.parse_args()
-    bad = [d for d in args.drives if not re.fullmatch(r"(tap|trimmed|full)(\+clean)?", d)]
+    bad = [d for d in args.drives if not re.fullmatch(r"(page|region|full)(\+clean)?", d)]
     if bad:
         parser.error(f"unknown drive {bad[0]}")
     device = None

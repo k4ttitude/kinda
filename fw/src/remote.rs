@@ -28,7 +28,7 @@ use esp_hal::{
     peripherals::TIMG0,
     timer::timg::{MwdtStage, Wdt},
 };
-use kinda_panel::drive::LookupTable;
+use kinda_panel::drive::Close;
 use kinda_remote::{
     command::{Command, HELP, Tag, parse, tag},
     line::Lines,
@@ -52,7 +52,7 @@ const PORT_BYTES: usize = 64;
 
 /// What tests changed, shared by the input loop, the UI loop and the SD
 /// driver. All run on one executor and hold the lock for a copy only.
-static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None, lookup: LookupTable::Tap }));
+static TEST: Mutex<CriticalSectionRawMutex, Cell<Test>> = Mutex::new(Cell::new(Test { drive: None, reset_at: None, out: None, close: Close::Page }));
 
 #[derive(Clone, Copy)]
 struct Test {
@@ -62,8 +62,8 @@ struct Test {
     reset_at: Option<Instant>,
     /// From when to when the card is out.
     out: Option<(Instant, Instant)>,
-    /// How a looked-up word is driven.
-    lookup: LookupTable,
+    /// How closing the dictionary's panel is driven.
+    close: Close,
 }
 
 /// Changes `TEST`.
@@ -245,10 +245,10 @@ pub fn serve<S: Storage>(ui: &mut Ui<S>, (tag, command): Request) {
                 log::warn!("remote: {tag}error the drive didn't open");
             }
         }
-        Command::Lookup { table, clean } => {
-            change(|t| t.lookup = table);
+        Command::Lookup { close, clean } => {
+            change(|t| t.close = close);
             ui.set_clean_lookups(clean);
-            log::info!("remote: {tag}ok {table:?}, a full refresh after: {clean}");
+            log::info!("remote: {tag}ok {close:?}, a full refresh after: {clean}");
         }
         Command::Help => {
             for line in HELP {
@@ -285,9 +285,9 @@ pub async fn at(at: Option<Instant>) {
     }
 }
 
-/// The table that marks a looked-up word.
-pub fn lookup_table() -> LookupTable {
-    TEST.lock(Cell::get).lookup
+/// How closing the dictionary's panel is driven.
+pub fn lookup_close() -> Close {
+    TEST.lock(Cell::get).close
 }
 
 /// Whether the card counts as out now.
