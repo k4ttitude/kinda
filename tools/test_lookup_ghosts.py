@@ -17,8 +17,21 @@ class Lines(unittest.TestCase):
         self.assertEqual(ghosts.DRAWN.search(lines[0])[1], "41")
         self.assertEqual(ghosts.LOOKED_UP.search("a word looked up in 12 ms")[1], "12")
 
-    def test_marks_twenty_places_on_the_page(self):
-        self.assertEqual(len(set(ghosts.PLACES)), 20)
+    def test_the_clocks_update_isnt_the_marks(self):
+        clock = ["Reader: Partial, drawn in 64 ms", "Tap update of gate rows 13..100, chunks 0..4 in 329 ms (24 phases from 12, of 12000 us)"]
+        close = ["Reader: Lookup, drawn in 69 ms", "Tap update of gate rows 0..684, chunks 0..67 in 373 ms (24 phases from 12, of 12000 us)"]
+        self.assertEqual(ghosts.of_lookup(clock + close + clock), close)
+        self.assertEqual(ghosts.of_lookup(clock + close[:1]), [])
+        self.assertEqual(ghosts.of_lookup(clock), [])
+
+    def test_closes_the_panel_on_the_page(self):
+        # A word near the top has its panel at the bottom.
+        self.assertEqual(ghosts.away_from_panel(150), "tap 342 8")
+        self.assertEqual(ghosts.away_from_panel(1050), "tap 342 1208")
+        self.assertTrue(all(abs(y - 608) > 100 for _, y in ghosts.PLACES), "no word near the middle: its side isn't sure")
+
+    def test_has_more_places_than_it_needs(self):
+        self.assertGreater(len(set(ghosts.PLACES)), ghosts.WORDS)
         self.assertTrue(all(0 <= x < 684 and 60 <= y < 1150 for x, y in ghosts.PLACES))
 
 
