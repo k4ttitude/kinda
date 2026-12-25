@@ -83,7 +83,7 @@ fn an_update_that_failed_is_tried_again_a_few_times() {
     assert_eq!(tries(&mut missed), [250, 750, 1_750, 3_750, 7_750]);
     assert!(missed.is_behind(), "giving up doesn't make it shown");
     assert_eq!(missed.take_due(None, 1_000_000), None);
-    assert_eq!(tries(&mut Missed::new(LOCK_WAITS_MS)), [250, 750, 1_750]);
+    assert_eq!(tries(&mut Missed::new(LOCK_WAITS_MS)), [250, 750]);
     assert_eq!(tries(&mut Missed::new(&[])), []);
 }
 

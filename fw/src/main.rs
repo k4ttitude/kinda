@@ -1828,7 +1828,10 @@ async fn power_off(
     Timer::after(Duration::from_millis(50)).await;
     let mut failed = false;
     loop {
-        screen.finish_rails_off(board).await;
+        // Whatever `rails_off_at` says: the next chance may be `RETRY_OFF` away.
+        if screen.rails_off_at.is_some() {
+            screen.rails_off(board).await;
+        }
         {
             let mut b = board.lock().await;
             let Board { bus, expander } = &mut *b;

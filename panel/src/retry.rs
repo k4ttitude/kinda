@@ -65,7 +65,7 @@ impl Wake {
 pub const SCREEN_WAITS_MS: &[u64] = &[250, 500, 1_000, 2_000, 4_000];
 /// The same for the lock screen, after which the power goes either way: the
 /// user is waiting for Kinda to go off.
-pub const LOCK_WAITS_MS: &[u64] = &[250, 500, 1_000];
+pub const LOCK_WAITS_MS: &[u64] = &[250, 500];
 /// No try for the lock screen starts later than this after the first. A
 /// user who keeps holding POWER because nothing happens gets a forced cut 4 s
 /// after Kinda began to save, and that would lose the end of the reading
