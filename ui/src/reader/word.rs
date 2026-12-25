@@ -77,14 +77,21 @@ fn run(text: &str, at: usize, belongs: impl Fn(char) -> bool) -> Option<Range<us
     (from < to).then_some(from..to)
 }
 
-/// `at`, or if there's no word, the edge of the one that the punctuation
-/// around it touches: the one before (`thing,”`), else the one after (`(“It`).
+/// A place in the word meant by the character at `at`: `at` itself, or if
+/// that's punctuation, an edge of the word it touches. An opening quote right
+/// before a letter means the word after it (`said—“It`); else the word before
+/// comes first (`thing,”`), then the one after (`(“It`).
 fn beside_word(text: &str, at: usize) -> Option<usize> {
+    let (before, after) = text.split_at_checked(at)?;
+    let letter = |c: char| c.is_alphanumeric() || nfc::is_mark(c);
+    let mut next = after.chars();
+    let opens = next.next().is_some_and(|c| !in_word(c) && !c.is_whitespace()) && next.as_str().starts_with(letter);
+    if opens && !before.ends_with(letter) {
+        return Some(text.len() - next.as_str().len());
+    }
     if run(text, at, in_word).is_some() {
         return Some(at);
     }
-    let (before, after) = text.split_at_checked(at)?;
-    let letter = |c: char| c.is_alphanumeric() || nfc::is_mark(c);
     let punctuation = |c: char| !letter(c) && !c.is_whitespace();
     let before = before.trim_end_matches(punctuation);
     if before.ends_with(letter) {
@@ -384,6 +391,25 @@ mod tests {
         }
         let r = open(text, Settings::default());
         assert_eq!(held(&r, middle(&r, "*")), None, "a lone mark touches no word");
+    }
+
+    /// Between two words, a quote is the one's it opens, also at the start of
+    /// a line whose dash stayed on the line above.
+    #[test]
+    fn an_opening_quote_belongs_to_the_word_after_it() {
+        for (text, mark, word) in [("he said—“It is", "“", "It"), ("he said--“It is", "“", "It"), ("he said…‘Not it", "‘", "Not"), ("one/(other)", "(", "other"), ("“twice.”)—he", "”", "twice"), ("“twice.”)—he", ")", "twice"), ("he said—“It is", "—", "said")] {
+            let r = open(text, Settings::default());
+            assert_eq!(held(&r, middle(&r, mark)).map(|h| h.0), Some(word), "{mark} in {text}");
+        }
+        let r = open(&(0..60).map(|i| format!("{} said—“It ", "x".repeat(i % 7 + 1))).collect::<alloc::string::String>(), Settings::default());
+        let page = r.layout.page(0);
+        let starts = page.iter().filter(|l| r.doc.text[l.text.start as usize..].starts_with('“')).count();
+        assert!(starts > 0, "no line starts with a quote");
+        let end = page.last().unwrap().text.end as usize;
+        for (i, quote) in r.doc.text[..end].match_indices('“') {
+            let at = r.marks(&(i as u32..(i + quote.len()) as u32)).boxes[0].center();
+            assert_eq!(held(&r, at).map(|h| h.0), Some("It"));
+        }
     }
 
     #[test]
