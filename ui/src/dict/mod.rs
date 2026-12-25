@@ -389,17 +389,34 @@ impl Dictionary {
         &self.files.name
     }
 
-    /// Looks up `raw`, as it stands in a book: as it is, in other cases, and
-    /// for an English word its plain form too ("acknowledged" shows its own
-    /// entry, if there is one, and then "acknowledge").
+    /// Looks up the first of `words` the dictionary has, as they stand in a
+    /// book: as they are, in other cases, and for an English word its plain
+    /// form too ("acknowledged" shows its own entry, if there is one, and then
+    /// "acknowledge"). Says which one it was; without any, words like the last.
+    ///
+    /// It blocks. A word that's there takes 2 to 4 card reads, one that isn't
+    /// up to 12 with 150 KB in all (`dict_bench`), for the similar words. The
+    /// device logs the time ("a word looked up in N ms"); not measured yet.
     ///
     /// # Errors
     ///
     /// The card's, `Stale` if the files changed, or they are damaged.
-    pub fn look_up(&self, storage: &mut impl Storage, raw: &str) -> Result<Answer, Error> {
-        let word = words::clean(raw);
-        let mut hits = self.hits(storage, &word)?;
-        let plain = words::without_possessive(&word);
+    pub fn look_up(&self, storage: &mut impl Storage, words: &[&str]) -> Result<(usize, Answer), Error> {
+        for (i, raw) in words.iter().enumerate() {
+            if let Some(found) = self.find(storage, &words::clean(raw))? {
+                return Ok((i, found));
+            }
+        }
+        let last = words::clean(words.last().copied().unwrap_or_default());
+        let similar = self.similar(storage, words::without_possessive(&last))?;
+        Ok((words.len().saturating_sub(1), Answer::Similar(similar)))
+    }
+
+    /// What the dictionary says about `word`, `None` if that's nothing Kinda
+    /// can show (a sound or a picture).
+    fn find(&self, storage: &mut impl Storage, word: &str) -> Result<Option<Answer>, Error> {
+        let mut hits = self.hits(storage, word)?;
+        let plain = words::without_possessive(word);
         if hits.is_empty() && plain != word {
             hits = self.hits(storage, plain)?;
         }
@@ -411,18 +428,22 @@ impl Dictionary {
             }
         }
         hits.truncate(MAX_HITS);
-        let Some(first) = hits.first() else { return Ok(Answer::Similar(self.similar(storage, plain)?)) };
-        let title = first.word.clone();
+        let Some(title) = hits.first().map(|h| h.word.clone()) else { return Ok(None) };
         let mut text = Text::default();
-        for (i, hit) in hits.iter().enumerate() {
+        let mut under = &title;
+        for hit in &hits {
+            if text.full() {
+                break;
+            }
             let data = self.read(storage, hit)?;
             // An entry in the same word goes on under the title.
-            if i > 0 && hits.get(i - 1).is_some_and(|before| before.word != hit.word) {
+            if under != &hit.word {
                 text.heading(&hit.word);
+                under = &hit.word;
             }
             text.add(&data, &self.files.ifo.types, &hit.word);
         }
-        Ok(Answer::Found { word: title, text })
+        Ok((!text.is_empty()).then_some(Answer::Found { word: title, text }))
     }
 
     /// The entries of `word`, the ones in its own case first.
@@ -454,7 +475,8 @@ impl Dictionary {
                 }
             };
             self.idx.find(storage, &path, tail, form.as_bytes(), &mut add)?;
-            for n in numbers {
+            // A number past the end: that synonym is damaged, not the word.
+            for n in numbers.into_iter().filter(|&n| n < self.idx.count) {
                 self.idx.nth(storage, &path, tail, n, &mut add)?;
             }
             for hit in found {
@@ -505,14 +527,16 @@ impl Dictionary {
             return Ok(Vec::new());
         }
         let mut best: Vec<(usize, String)> = Vec::new();
-        let mut last = Vec::new();
+        // Reused for every word compared.
+        let (mut last, mut letters) = (Vec::new(), Vec::new());
         self.idx.around(storage, &self.files.idx(), self.files.idx_tail(), &word.to_lowercase(), SIMILAR_REACH, |entry| {
             // A letter takes 1 to 4 bytes: this only passes over the longest.
             if entry.len() > 4 * (wanted.len() + max) || entry.contains(&b' ') {
                 return;
             }
             let Ok(entry) = core::str::from_utf8(entry) else { return };
-            let letters = lower(entry);
+            letters.clear();
+            letters.extend(entry.chars().flat_map(char::to_lowercase));
             if letters == last {
                 return;
             }
@@ -523,7 +547,7 @@ impl Dictionary {
                     best.truncate(MAX_SIMILAR);
                 }
             }
-            last = letters;
+            core::mem::swap(&mut last, &mut letters);
         })?;
         Ok(best.into_iter().map(|(_, word)| word).collect())
     }
@@ -564,7 +588,7 @@ pub(crate) mod tests {
     /// The word shown and the text, or the similar words.
     fn answer(storage: &mut MemStorage, name: &str, word: &str) -> (String, String) {
         let from = installed(storage).unwrap().into_iter().find(|d| d.name == name).unwrap();
-        match built(storage, &from).unwrap().look_up(storage, word).unwrap() {
+        match built(storage, &from).unwrap().look_up(storage, &[word]).unwrap().1 {
             Answer::Found { word, text } => (word, entry::tests::dump(&text)),
             Answer::Similar(words) => (String::new(), words.join(" ")),
         }
@@ -635,6 +659,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bad_synonym_or_an_empty_entry_hides_nothing_else() {
+        let mut s = MemStorage::with(&[
+            ("/dictionaries/A/a.ifo", b"sametypesequence=h\n"),
+            ("/dictionaries/A/a.idx", b"truth\0\0\0\0\0\0\0\0\x04truths\0\0\0\0\x04\0\0\0\x05"),
+            ("/dictionaries/A/a.syn", b"truth\0\0\0\0\x09"),
+            ("/dictionaries/A/a.dict", b"real<img>"),
+        ]);
+        assert_eq!(answer(&mut s, "A", "truth"), ("truth".into(), "real\n".into()), "its synonym names no entry");
+        assert_eq!(answer(&mut s, "A", "truths").1, "# truth\nreal\n", "only a picture: the plain form shows under its name");
+        s.files.insert("/dictionaries/A/a.dict".into(), b"<b/><img>".to_vec());
+        assert_eq!(answer(&mut s, "A", "truth"), (String::new(), "truth truths".into()), "nothing to show counts as not found");
+        let from = installed(&mut s).unwrap().swap_remove(0);
+        s.files.insert("/dictionaries/A/a.dict".into(), b"real<img>".to_vec());
+        let (i, found) = built(&mut s, &from).unwrap().look_up(&mut s, &["half-truth", "truth"]).unwrap();
+        assert!(i == 1 && matches!(found, Answer::Found { .. }), "the first one there is");
+    }
+
+    #[test]
     fn the_index_is_saved_and_follows_the_files() {
         let mut s = card();
         let from = installed(&mut s).unwrap().swap_remove(0);
@@ -691,7 +733,7 @@ pub(crate) mod tests {
                 let Ok(dictionary) = built(&mut s, &from) else { continue };
                 for word in ["acknowledged", "Bennet", "was", "đẹp", "truth"] {
                     // Any answer but a panic.
-                    if let Ok(Answer::Found { text, .. }) = dictionary.look_up(&mut s, word) {
+                    if let Ok((_, Answer::Found { text, .. })) = dictionary.look_up(&mut s, &[word]) {
                         flow::Flow::new(&text, 616).pages(300);
                     }
                 }
@@ -709,7 +751,7 @@ pub(crate) mod tests {
             idx[nul + 5..nul + 9].fill(0xFF);
             let from = installed(&mut s).unwrap().swap_remove(1 - tail);
             let first = if tail == 1 { "acknowledge" } else { "sáng" };
-            assert_eq!(built(&mut s, &from).unwrap().look_up(&mut s, first), Err(Error::Damaged), "{base}");
+            assert_eq!(built(&mut s, &from).unwrap().look_up(&mut s, &[first]), Err(Error::Damaged), "{base}");
         }
     }
 }

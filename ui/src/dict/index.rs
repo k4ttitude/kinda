@@ -225,10 +225,14 @@ impl Table {
         let mut scan = Self::open(sample, storage, path, tail, LOOKUP_CHUNK)?;
         let end = u64::from(sample.at) + MAX_SCAN;
         while let Some(item) = scan.next(storage)? {
+            // Whatever the order says: a damaged list may repeat one word.
+            if item.at >= end {
+                break;
+            }
             match self.order.cmp(item.word, word) {
-                Ordering::Less if item.at < end => {}
+                Ordering::Less => {}
                 Ordering::Equal => found(&item),
-                Ordering::Less | Ordering::Greater => break,
+                Ordering::Greater => break,
             }
         }
         Ok(())
@@ -393,6 +397,14 @@ mod tests {
         assert_eq!(table(&file(&["z", "b", "y", "a", "x", "c"])), Err(Error::Damaged));
         assert_eq!(table(&[]).unwrap().count, 0);
         assert_eq!(found(&[], &table(&[]).unwrap(), "a"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_word_repeated_without_end_is_read_only_so_far() {
+        let words = alloc::vec!["truth"; 100_000];
+        let data = file(&words);
+        let found = found(&data, &table(&data).unwrap(), "truth").len();
+        assert!(found > 0 && found as u64 <= MAX_SCAN.div_ceil(10), "{found} entries of 10 bytes");
     }
 
     #[test]

@@ -70,6 +70,8 @@ impl<S: Storage> Ui<S> {
             new.status_bar_loaded = false;
             new.save_status_bar();
         }
+        new.dictionary.keep_unsaved(core::mem::take(&mut self.dictionary));
+        new.save_dictionary();
         // It's shown once per level: not seen yet, it has to stay.
         new.overlay = self.overlay.filter(|o| matches!(o, Overlay::LowBattery(_)));
         *self = new;

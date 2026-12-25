@@ -104,6 +104,7 @@ impl<S: Storage> Ui<S> {
                 // Nothing that belongs to the old card goes to this one.
                 self.device_unsaved = DeviceChanges::NONE;
                 self.status_bar_unsaved = Changes::default();
+                self.dictionary.forget_unsaved();
                 self.start_over(storage);
             }
             Came::Same => {
@@ -159,7 +160,7 @@ impl<S: Storage> Ui<S> {
             self.session = false;
             self.turns.clear();
         }
-        self.dictionary.card_changed(new.dictionary);
+        self.dictionary.card_changed(state.is_ok().then_some(new.dictionary));
         self.save_device();
         self.save_status_bar();
         self.save_dictionary();
@@ -211,6 +212,14 @@ impl<S: Storage> Ui<S> {
             // A job may name a book by its place in the old list.
             self.waiting = None;
             self.fill_library_page(page);
+            self.mark(Refresh::Screen);
+        }
+        if matches!(self.screen(), Screen::Dictionary { .. } | Screen::ReaderDefaults) {
+            self.list_dictionaries();
+            // The list may be shorter now.
+            if let Some(screen @ Screen::Dictionary { .. }) = self.stack.last_mut() {
+                *screen = Screen::Dictionary { page: 0 };
+            }
             self.mark(Refresh::Screen);
         }
         if new_look || self.screen() != top {

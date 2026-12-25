@@ -69,7 +69,8 @@ pub struct Text {
 }
 
 impl Text {
-    fn full(&self) -> bool {
+    /// Whether no more text fits.
+    pub(super) fn full(&self) -> bool {
         self.text.len() >= MAX_TEXT || self.paras.len() >= MAX_PARAS
     }
 
@@ -88,6 +89,10 @@ impl Text {
     fn store(&mut self, s: &str) -> Range<usize> {
         let from = self.text.len();
         for c in s.chars() {
+            // One word can be the whole entry.
+            if self.text.len() >= MAX_TEXT {
+                break;
+            }
             let shown = match c {
                 '\u{2002}'..='\u{200A}' | '\u{202F}' => '\u{A0}',
                 '\u{2010}' | '\u{2011}' => '-',
@@ -276,7 +281,9 @@ impl Text {
         let indent = u8::from(!item.number.is_empty());
         self.start(Para { marker, indent, ..Para::default() });
         let mut rest = item.text.as_str();
-        while let Some((before, quoted)) = rest.split_once("; \"").or_else(|| rest.split_once(": \"")) {
+        while !self.full()
+            && let Some((before, quoted)) = before_example(rest)
+        {
             let (example, after) = quoted.split_once('"').unwrap_or((quoted, ""));
             self.unlinked(before);
             self.example(example, indent);
@@ -312,6 +319,16 @@ impl Text {
 struct Item {
     number: String,
     text: String,
+}
+
+/// Splits `s` at the first quote that starts an example (`; "` or `: "`), in
+/// one pass.
+fn before_example(s: &str) -> Option<(&str, &str)> {
+    s.match_indices('"').find_map(|(i, _)| {
+        let (before, quoted) = s.split_at_checked(i)?;
+        let before = before.strip_suffix("; ").or_else(|| before.strip_suffix(": "))?;
+        Some((before, quoted.get(1..)?))
+    })
 }
 
 /// A part of speech at the start of a line, and what follows it.
@@ -554,6 +571,7 @@ pub(super) mod tests {
             dump(&of(src, "m")),
             "# noun\n>[1]a unit of language that native speakers can identify\n>+_words are the blocks_\n>+_he hardly said ten words_\n>[2]a brief statement [syn: Son, Logos]\n# verb\nput into words or an expression\n"
         );
+        assert_eq!(dump(&of("n 1: a unit: \"first one\"; \"second one\"", "m")), "# noun\n>[1]a unit\n>+_first one_\n>+_second one_\n");
         assert_eq!(dump(&of("first line\nsecond line\n\n1) one\n2) two", "m")), "first line\nsecond line\n>[1]one\n>[2]two\n");
     }
 
@@ -585,6 +603,8 @@ pub(super) mod tests {
     fn long_entries_are_cut_and_garbage_never_panics() {
         let t = of(&"word ".repeat(100_000), "m");
         assert!(t.text.len() < MAX_TEXT + 200 && t.text.ends_with('…'));
+        assert!(of(&"x".repeat(100_000), "m").text.len() < MAX_TEXT + 200, "one word");
+        assert!(of(&": \"\"".repeat(16_000), "m").paras.len() <= MAX_PARAS + 3);
         assert!(of(&"<li>a".repeat(50_000), "h").paras.len() <= MAX_PARAS + 1);
         let pieces = ["<", ">", "</", "<li>", "<ol>", "</ol>", "&", "&#x110000;", "<b", "é", "\u{301}", "\"", "; \"", "1:", "\n", "n ", " ", "\0", "<!--", "{", "<tr>", "</tr>", "<dd>"];
         let mut seed = 7u32;

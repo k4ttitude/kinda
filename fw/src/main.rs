@@ -1381,8 +1381,11 @@ fn handle<S: Storage>(ui: &mut Ui<S>, event: Event) {
 /// Handles the events that queued during the update. Taps aim at what the
 /// user sees, so once the screen differs from `shown`, later taps are
 /// dropped: they would hit a screen that was never shown. Keys and swipes
-/// still count.
+/// still count. A long press looks up the word there, so it's also dropped
+/// once the page turned: nobody saw the new one yet.
 fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
+    let place = |ui: &Ui<S>| ui.reader().map(kinda_ui::reader::Reader::position);
+    let page = place(ui);
     while !links.power.signaled()
         && !ui.wants_sleep()
         && let Ok(event) = links.events.try_receive()
@@ -1390,6 +1393,10 @@ fn handle_queued<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
         let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
         if is_tap && (ui.screen(), ui.overlay(), ui.modal()) != shown {
             log::info!("dropped {event:?}: the screen or overlay changed");
+            continue;
+        }
+        if matches!(event, Event::LongPress(_)) && place(ui) != page {
+            log::info!("dropped {event:?}: the page turned");
             continue;
         }
         handle(ui, event);
@@ -1617,6 +1624,9 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, links: &Links, shown: Shown) {
     if (ui.screen(), ui.overlay(), ui.modal()) == shown {
         return;
     }
+    // A finger that's down aimed at it too: the dictionary's answer may come
+    // up under it, in place of the panel that showed the progress.
+    links.drop_presses.signal(Dropped::AllButPowerHold);
     // Input queued during the step aimed at what was shown then. If the
     // popup came or went, taps would hit something unseen. While a job ran,
     // only holding POWER counts, as before it (`Ui::handle`).

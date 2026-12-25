@@ -560,7 +560,7 @@ mod tests {
                 }
             }
             let at = Point::new(100, 100);
-            let Ok(()) = (if leaned { REGULAR_30.draw_leaned(&mut Rows(&mut rows), s, at, INK) } else { REGULAR_30.draw(&mut Rows(&mut rows), s, at, INK) });
+            let Ok(()) = if leaned { REGULAR_30.draw_leaned(&mut Rows(&mut rows), s, at, INK) } else { REGULAR_30.draw(&mut Rows(&mut rows), s, at, INK) };
             rows
         };
         // Straight stems: ASCII, and a letter with one bitmap.

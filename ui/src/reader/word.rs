@@ -23,7 +23,7 @@ const PAD_PX: i32 = 4;
 /// The columns left out of a mark's corners, from its top or bottom row
 /// inwards: the design's 4 px corner.
 const CORNER: [i32; 3] = [3, 1, 1];
-/// The most text taken for one word, in bytes to each side of the finger.
+/// The most text taken for one word, in characters to each side of the finger.
 const MAX_WORD: usize = 256;
 
 /// A word on the page, as byte ranges of the chapter's text.
@@ -68,8 +68,8 @@ const fn is_hyphen(c: char) -> bool {
 /// nothing.
 fn run(text: &str, at: usize, belongs: impl Fn(char) -> bool) -> Option<Range<usize>> {
     let (before, after) = text.split_at_checked(at)?;
-    let from = at - before.chars().rev().take_while(|&c| belongs(c)).map(char::len_utf8).take(MAX_WORD).sum::<usize>();
-    let to = at + after.chars().take_while(|&c| belongs(c)).map(char::len_utf8).take(MAX_WORD).sum::<usize>();
+    let from = at - before.chars().rev().take_while(|&c| belongs(c)).take(MAX_WORD).map(char::len_utf8).sum::<usize>();
+    let to = at + after.chars().take_while(|&c| belongs(c)).take(MAX_WORD).map(char::len_utf8).sum::<usize>();
     let word = text.get(from..to)?;
     let ends = |c: char| !c.is_alphanumeric() && !nfc::is_mark(c);
     let from = from + (word.len() - word.trim_start_matches(ends).len());

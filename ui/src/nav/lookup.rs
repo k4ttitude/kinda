@@ -95,13 +95,26 @@ impl Dictionaries {
     }
 
     /// After the card was out: what's on it may have changed. A choice not
-    /// saved yet stays.
-    pub(super) fn card_changed(&mut self, new: Self) {
+    /// saved yet stays, and so does the old one if `new` is `None`: the card
+    /// couldn't say.
+    pub(super) fn card_changed(&mut self, new: Option<Self>) {
         self.open = None;
         self.list.clear();
-        if !self.unsaved {
+        if let Some(new) = new.filter(|_| !self.unsaved) {
             self.choice = new.choice;
         }
+    }
+
+    /// Takes over a choice of `old` that no card has yet.
+    pub(super) fn keep_unsaved(&mut self, old: Self) {
+        if old.unsaved {
+            (self.choice, self.unsaved) = (old.choice, true);
+        }
+    }
+
+    /// Another card came: it gets nothing from the one before.
+    pub(super) const fn forget_unsaved(&mut self) {
+        self.unsaved = false;
     }
 }
 
@@ -230,17 +243,13 @@ impl<S: Storage> Ui<S> {
     fn show_answer(&mut self, held: Held, again: bool) {
         let (Some(dictionary), Some(reader)) = (&self.dictionary.open, &self.reader) else { return };
         // The word with all its hyphens first, then the part held.
-        let mut asked = Ok((held.part.clone(), Answer::Similar(Vec::new())));
-        for range in [&held.whole, &held.part] {
-            asked = dictionary.look_up(&mut self.storage, reader.text(range)).map(|answer| (range.clone(), answer));
-            if held.whole == held.part || !matches!(asked, Ok((_, Answer::Similar(_)))) {
-                break;
-            }
-        }
-        match asked {
-            Ok((range, answer)) => {
-                let marks = reader.marks(&range);
-                let word = String::from(reader.text(&range));
+        let words = [reader.text(&held.whole), reader.text(&held.part)];
+        let words = if held.whole == held.part { words.get(1..).unwrap_or_default() } else { &words };
+        match dictionary.look_up(&mut self.storage, words) {
+            Ok((i, answer)) => {
+                let range = if i + 1 < words.len() { &held.whole } else { &held.part };
+                let marks = reader.marks(range);
+                let word = String::from(reader.text(range));
                 self.show_found(held, marks, word, answer);
             }
             // Changed, or gone, since it was opened.
@@ -321,8 +330,8 @@ impl<S: Storage> Ui<S> {
         let Some(word) = words.get(usize::from(i)).cloned() else { return };
         let (held, marks) = (held.clone(), marks.clone());
         let Some(dictionary) = &self.dictionary.open else { return };
-        match dictionary.look_up(&mut self.storage, &word) {
-            Ok(answer) => self.show_found(held, marks, word, answer),
+        match dictionary.look_up(&mut self.storage, &[&word]) {
+            Ok((_, answer)) => self.show_found(held, marks, word, answer),
             Err(e) => {
                 self.dictionary.open = None;
                 self.show_message(held, Self::why(e));

@@ -132,7 +132,7 @@ fn bench(s: &mut Counted, words: &[String]) -> Result<(), Box<dyn Error>> {
     println!("opened with the saved index in {:.2} ms; {}", start.elapsed().as_secs_f64() * 1e3, s.take());
     for word in words {
         let start = Instant::now();
-        let answer = dictionary.look_up(s, word).map_err(|e| format!("{word}: {e:?}"))?;
+        let (_, answer) = dictionary.look_up(s, &[word.as_str()]).map_err(|e| format!("{word}: {e:?}"))?;
         let looked_up = start.elapsed();
         let shown = match &answer {
             Answer::Found { word, text } => format!("{word}, {} lines", Flow::new(text, 616).lines.len()),

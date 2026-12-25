@@ -40,7 +40,7 @@ def stardict(name: str, entries: dict[str, str], synonyms: dict[str, str], kind:
         ifo += f"synwordcount={len(synonyms)}\n"
     (folder / f"{name}.ifo").write_text(ifo)
     if packed:
-        (folder / f"{name}.dict.dz").write_bytes(dictzip(data, 500))
+        (folder / f"{name}.dict.dz").write_bytes(dictzip(data, 600))
     else:
         (folder / f"{name}.dict").write_bytes(data)
 

@@ -424,3 +424,35 @@ fn the_pull_down_and_the_clock_work_over_the_panel() {
     ui.tidy_lookup();
     assert!(ui.lookup().is_none());
 }
+
+#[test]
+fn the_choice_survives_a_card_that_comes_or_cant_be_read() {
+    use crate::nav::Came;
+    // Picked before the first card: that card gets it.
+    let mut ui = Ui::new(MemStorage::no_card());
+    ui.act(Action::PickDictionary(None));
+    assert!(ui.card_came(MemStorage::with(&ENGLISH), Came::First));
+    assert!(ui.dictionary.is_off() && !ui.dictionary.unsaved, "and it's saved there");
+    // Another card gets nothing from the one before.
+    ui.storage.fail_writes = true;
+    ui.act(Action::Open(Screen::Dictionary { page: 0 }));
+    ui.act(Action::PickDictionary(Some(0)));
+    assert!(ui.dictionary.unsaved);
+    assert!(ui.card_came(MemStorage::with(&ENGLISH), Came::Other));
+    assert_eq!(ui.dictionary.choice, Choice::First);
+}
+
+#[test]
+fn the_settings_list_again_when_the_card_was_out_for_a_moment() {
+    let (mut ui, mut frame) = open(&ENGLISH);
+    ui.act(Action::Open(Screen::Dictionary { page: 0 }));
+    draw(&mut ui, &mut frame);
+    let card = core::mem::take(&mut ui.storage);
+    assert!(ui.card_came(card, crate::nav::Came::Same));
+    if ui.screen() == (Screen::Dictionary { page: 0 }) {
+        assert_eq!(ui.dictionary.list.len(), 1);
+        assert_eq!(draw(&mut ui, &mut frame), Some(Refresh::Screen));
+    } else {
+        assert_eq!(ui.screen(), Screen::Reader, "over a book it goes back to the page");
+    }
+}

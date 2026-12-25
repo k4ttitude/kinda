@@ -24,6 +24,9 @@ const HEADER_CRC: u8 = 1 << 1;
 const FIXED: usize = 12;
 /// The longest file name and comment in the header.
 const MAX_NAMES: usize = 4 << 10;
+/// The smallest piece accepted: dictzip makes them 58 KB, and a file with
+/// tiny ones would take a card read for every few bytes.
+const MIN_CHUNK: u16 = 512;
 
 /// Where each piece of a `.dict.dz` file is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +85,7 @@ impl DictZip {
         };
         let (version, chunk, count) = (u16_at(field, 0)?, u16_at(field, 2)?, usize::from(u16_at(field, 4)?));
         let sizes = field.get(6..6 + 2 * count)?;
-        if version != 1 || chunk == 0 {
+        if version != 1 || chunk < MIN_CHUNK {
             return None;
         }
         let mut at = data;
@@ -172,6 +175,12 @@ mod tests {
                 assert!(zip.read(&mut s, "/d", 1500, 3000).map_or(true, |d| d.len() == 3000));
             }
         }
+        // Pieces of one byte: the size is at 18, after the gzip header, the
+        // field's name and size, and the version.
+        let mut tiny = LINES.to_vec();
+        tiny[18..20].copy_from_slice(&1u16.to_le_bytes());
+        let mut s = MemStorage::with(&[("/d", &tiny)]);
+        assert_eq!(DictZip::open(&mut s, "/d"), Err(Error::Damaged));
         // Plain gzip has no list of pieces.
         let mut s = MemStorage::with(&[("/d", &[0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0])]);
         assert_eq!(DictZip::open(&mut s, "/d"), Err(Error::Damaged));

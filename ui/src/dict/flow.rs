@@ -134,9 +134,9 @@ impl Flow {
             let mut rest = atom.text.clone();
             loop {
                 let s = text.text.get(rest.clone()).unwrap_or_default();
-                let fits = if x16 + font.width16(s) <= width16 { s.len() } else { fitting(font, s, width16 - x16) };
+                let (fits, used16) = fitting(font, s, width16 - x16);
                 self.piece(text, left, x16, atom.face, rest.start..rest.start + fits, space16 > 0);
-                x16 += font.width16(s.get(..fits).unwrap_or_default());
+                x16 += used16;
                 rest.start += fits;
                 if rest.is_empty() {
                     break;
@@ -200,16 +200,21 @@ impl Flow {
     }
 }
 
-/// The bytes of `s` that fit in `room16`, at least one character.
-fn fitting(font: &Font, s: &str, room16: i32) -> usize {
+/// The bytes of `s` that fit in `room16`, at least one character, and their
+/// width. It looks no further than they go: a definition in Chinese is one
+/// word of many lines.
+fn fitting(font: &Font, s: &str, room16: i32) -> (usize, i32) {
     let mut used16 = 0;
+    let mut prev = None;
     for (i, c) in s.char_indices() {
-        used16 += font.width16(c.encode_utf8(&mut [0; 4]));
-        if used16 > room16 && i > 0 {
-            return i;
+        let next16 = used16 + prev.map_or(0, |p| font.kern16(p, c)) + font.width16(c.encode_utf8(&mut [0; 4]));
+        if next16 > room16 && i > 0 {
+            return (i, used16);
         }
+        used16 = next16;
+        prev = Some(c);
     }
-    s.len()
+    (s.len(), used16)
 }
 
 #[cfg(test)]
