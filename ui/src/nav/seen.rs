@@ -6,6 +6,8 @@
 //! - After a change that came by itself (the dictionary's answer, a card, a
 //!   dialog), the one from before it: a touch during the panel update still
 //!   aimed at what was there.
+//!   What comes after the "Loading" popup counts as this too: the popup was
+//!   all there was to see.
 
 use super::{Overlay, Screen, Ui};
 use crate::{input::Event, reader::Position, storage::Storage};
