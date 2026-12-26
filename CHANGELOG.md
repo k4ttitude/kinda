@@ -2,6 +2,13 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.7.1
+
+- Fixed gray and blurry text.
+- Fixed page turns and taps that sometimes didn't show on the screen.
+- Fewer unrelated entries in the dictionary.
+- More words found in damaged or unsorted dictionaries.
+
 ## v0.7.0
 
 - Hold a word to see its definition, with StarDict dictionaries on the SD card.
