@@ -13,7 +13,7 @@ use core::{
 
 /// The shortest phase: 12,000 µs, the vendor's 85 Hz pace (340 clocks a
 /// line, 700 lines, `render_lcd.c:98-99`), which dpReader also uses. A scan
-/// takes 11.84 ms on the device (measured), so this leaves 160 µs between
+/// takes 11.86 ms on the device (measured), so this leaves 140 µs between
 /// one scan's end and the next one's start.
 pub const PHASE_FLOOR_US: u32 = 12_000;
 
@@ -48,10 +48,10 @@ impl RowQueue {
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     /// One gate row on the bus (µs). Row `r` of a frame can be rewritten
-    /// once the LCD has sent it, `(r + 3) × row_us` after the LCD starts.
+    /// once the LCD has sent it, `(r + 3) × row_us` after `lead_us`.
     pub row_us: f32,
-    /// From a phase's planned start to the LCD's start: the SPV and CKV
-    /// start sequence (µs).
+    /// From a phase's planned start to the row before the first: the LCD's
+    /// start, and the blank rows in which the gate clock starts (µs).
     pub lead_us: u32,
     /// Added to the estimate for interrupts and timer jitter (µs).
     pub jitter_us: u32,

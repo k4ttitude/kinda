@@ -5,7 +5,7 @@
 //! 8-bit bus, so 304 bytes per row with the first pixel in bits 7:6. Per pixel
 //! `01` darkens, `10` lightens and `00` leaves it alone.
 
-use core::{marker::PhantomData, ops::Range};
+use core::{marker::PhantomData, ops::{Range, RangeInclusive}};
 
 use esp_hal::{
     Blocking,
@@ -14,9 +14,9 @@ use esp_hal::{
     gpio::{Level, Output},
     lcd_cam::lcd::{
         ClockMode, Phase, Polarity,
-        dpi::{Config, Dpi, FrameTiming},
+        dpi::{Config, Dpi, DpiTransfer, FrameTiming},
     },
-    rmt::{LoopMode, PulseCode, TxChannel, TxError},
+    rmt::{LoopMode, PulseCode, TxChannel, TxError, TxLoop},
     time::{Duration, Instant, Rate},
 };
 
@@ -43,12 +43,33 @@ const ROW_NS: u64 = 16_900;
 const CKV_PULSE: [PulseCode; 2] = [PulseCode::new(Level::High, 159, Level::Low, 10), PulseCode::end_marker()];
 const CKV_CYCLES: u16 = GATE_ROWS as u16 + 5;
 
+/// Rows in which the LCD sends nothing, before the one it needs itself: time
+/// to start the gate clock. With 3, the first data row comes 4 gate clocks
+/// after CKV's start, as with the vendor's start. Another number moves the
+/// image.
+pub const BLANK_ROWS: usize = 3;
+
+/// The CPU's clock (`CpuClock::max` in `main`), for waits by its cycles.
+const CPU_MHZ: u32 = 320;
+
+/// From `Dpi::send`'s return to the call that starts the gate clock.
+///
+/// The LCD latches a new row (XLE) every 16.9 µs, and the gate clock moves to
+/// the next gate row just as often. The latch has to fall into the 1 µs in
+/// which CKV is low, between two rows. Earlier or later, a gate row is open
+/// while the source lines hold its neighbour's data, and the text blurs.
+///
+/// With 15 µs, plus the 2.4 µs the call takes, a row closes about 0.6 µs
+/// before XLE rises, by the timings in `dpi_config`. That side matters more: a
+/// pixel keeps the voltage it has when its row closes.
+const CKV_WAIT_CYCLES: u32 = 15 * CPU_MHZ;
+
 /// The longest a scan may take from the LCD's start. One takes 11.6 ms
-/// (`GATE_ROWS` + 2 rows of `ROW_NS`), so past this the LCD has stalled.
+/// (`GATE_ROWS` + 5 rows of `ROW_NS`), so past this the LCD has stalled.
 const SCAN_LIMIT: Duration = Duration::from_millis(20);
 
-/// How long the gate clock may run on after the LCD. It has 5 rows more, so
-/// it ends within about 0.1 ms.
+/// How long the gate clock may run on after the LCD. It has as many rows but
+/// starts about 17 µs later.
 const CKV_LIMIT: Duration = Duration::from_millis(2);
 
 /// Why a scan didn't reach every gate row.
@@ -78,8 +99,8 @@ pub fn dpi_config() -> Config {
             hsync_width: XLE_CLOCKS,
             hsync_position: 1,
             vertical_active_height: GATE_ROWS,
-            vertical_blank_front_porch: 1,
-            vertical_total_height: GATE_ROWS + 2,
+            vertical_blank_front_porch: 1 + BLANK_ROWS,
+            vertical_total_height: GATE_ROWS + 2 + BLANK_ROWS,
             vsync_width: 1,
         })
         .with_hsync_idle_level(Level::Low)
@@ -100,6 +121,9 @@ pub struct Epd<'d> {
     spv: Output<'d>,
     xoe: Output<'d>,
     mode: Output<'d>,
+    /// The least and the most CPU cycles from the LCD's start to the gate
+    /// clock's, since `take_clock_gap`.
+    clock_gap: Option<(u32, u32)>,
 }
 
 impl<'d> Epd<'d> {
@@ -113,7 +137,16 @@ impl<'d> Epd<'d> {
         mode: Output<'d>,
     ) -> Self {
         noop.fill(NOOP);
-        Self { dpi: Some(dpi), frame: Some(frame), noop: Some(noop), ckv, spv, xoe, mode }
+        Self { dpi: Some(dpi), frame: Some(frame), noop: Some(noop), ckv, spv, xoe, mode, clock_gap: None }
+    }
+
+    /// The least and the most time (ns) from the LCD's start to the gate
+    /// clock's, over the scans since the last call. More than about 500 ns
+    /// between the two blurs the text (see `CKV_WAIT_CYCLES`).
+    pub fn take_clock_gap(&mut self) -> Option<RangeInclusive<u32>> {
+        // At most some 100 µs: fits.
+        let ns = |cycles: u32| cycles * 1000 / CPU_MHZ;
+        self.clock_gap.take().map(|(least, most)| ns(least)..=ns(most))
     }
 
     /// Gate driver on: XOE and MODE high. Only with the TPS65185 rails up.
@@ -228,20 +261,8 @@ impl<'d> Epd<'d> {
     /// `Dpi::send`, spins until the DMA has fetched its first data.
     async fn send<B: DmaTxBuffer<Final = B>, R>(&mut self, buffer: B, during: impl AsyncFnOnce(Instant) -> R) -> (B, Result<R, ScanError>) {
         let dpi = self.dpi.take().expect("dpi is back after every scan");
-        let delay = Delay::new();
 
-        // Start of frame, vendor order: SPV low and CKV start together, SPV high
-        // after 17 µs, LCD start 15 µs later.
-        let (ckv, transfer) = critical_section::with(|_| {
-            self.spv.set_low();
-            let ckv = self.ckv.transmit_loop(&CKV_PULSE, LoopMode::Finite(CKV_CYCLES));
-            delay.delay_micros(17);
-            self.spv.set_high();
-            delay.delay_micros(15);
-            set_vendor_lcd_bits(&dpi);
-            (ckv, dpi.send(false, buffer))
-        });
-        let started = Instant::now();
+        let Started { at: started, transfer, ckv } = start_scan(dpi, buffer, &mut self.ckv, &mut self.spv, &mut self.clock_gap);
         let out = during(started).await;
 
         let deadline = started + SCAN_LIMIT;
@@ -271,9 +292,11 @@ impl<'d> Epd<'d> {
         self.dpi = Some(dpi);
 
         let clocked = match ckv {
+            // The LCD didn't start, so neither did the clock.
+            None => Ok(()),
             // It may have a whole frame to go. Its drop stops it.
-            Ok(_) if sent.is_err() => Ok(()),
-            Ok(ckv) => {
+            Some(Ok(_)) if sent.is_err() => Ok(()),
+            Some(Ok(ckv)) => {
                 let deadline = Instant::now() + CKV_LIMIT;
                 // The time first, as above.
                 loop {
@@ -287,10 +310,70 @@ impl<'d> Epd<'d> {
                     core::hint::spin_loop();
                 }
             }
-            Err(e) => Err(ScanError::Ckv(e)),
+            Some(Err(e)) => Err(ScanError::Ckv(e)),
         };
         (buffer, sent.and(clocked).map(|()| out))
     }
+}
+
+/// A scan that `start_scan` started.
+struct Started<'d, 'c, B: DmaTxBuffer> {
+    /// When the LCD started.
+    at: Instant,
+    transfer: Result<DpiTransfer<'d, B, Blocking>, (DmaError, Dpi<'d, Blocking>, B)>,
+    /// The gate clock. `None` if the LCD didn't start: without data, no gate
+    /// row may open.
+    ckv: Option<Result<TxLoop<'c>, TxError>>,
+}
+
+/// Starts the LCD, then the gate clock in its blank rows: SPV low, CKV's
+/// start, and SPV high after 17 µs. Notes the time between the two in
+/// `clock_gap`.
+///
+/// The vendor starts the LCD last, 32 µs after CKV. But `Dpi::send` took 5.6
+/// to 43 µs from flash, by what the cache held, so the rows were off by up to
+/// a whole one, and differently in each build (device, 2026-12-26). Its last
+/// step starts the LCD, so its return is a time to count from.
+///
+/// In RAM (2 KB), so that nothing between the two starts waits for flash. The
+/// compiler inlines `Dpi::send` here, which nothing guarantees: check that
+/// after an update of esp-hal or Rust (`llvm-nm` shows no `Dpi::send`).
+/// `clock_gap` can't show it, since it starts at the return.
+#[esp_hal::ram]
+fn start_scan<'d, 'c, B: DmaTxBuffer>(
+    dpi: Dpi<'d, Blocking>,
+    buffer: B,
+    ckv: &'c mut TxChannel<'_, Blocking>,
+    spv: &mut Output<'_>,
+    clock_gap: &mut Option<(u32, u32)>,
+) -> Started<'d, 'c, B> {
+    critical_section::with(|_| {
+        set_vendor_lcd_bits(&dpi);
+        let transfer = dpi.send(false, buffer);
+        let sent = cpu_cycles();
+        let at = Instant::now();
+        if transfer.is_err() {
+            return Started { at, transfer, ckv: None };
+        }
+        spv.set_low();
+        while cpu_cycles().wrapping_sub(sent) < CKV_WAIT_CYCLES {}
+        let ckv = ckv.transmit_loop(&CKV_PULSE, LoopMode::Finite(CKV_CYCLES));
+        let gap = cpu_cycles().wrapping_sub(sent);
+        Delay::new().delay_micros(17);
+        spv.set_high();
+        let (least, most) = clock_gap.unwrap_or((gap, gap));
+        *clock_gap = Some((least.min(gap), most.max(gap)));
+        Started { at, transfer, ckv: Some(ckv) }
+    })
+}
+
+/// The CPU's cycle counter. It wraps after 13 s.
+#[inline(always)]
+fn cpu_cycles() -> u32 {
+    let cycles: u32;
+    // SAFETY: reads the `mcycle` register, which changes nothing.
+    unsafe { core::arch::asm!("csrr {0}, mcycle", out(reg) cycles, options(nomem, nostack, preserves_flags)) };
+    cycles
 }
 
 /// Sets two LCD_CAM bits that esp-hal's `Dpi` leaves at reset, as the vendor
@@ -334,9 +417,9 @@ impl<'f> RowWriter<'f> {
         let row = self.queue.take()?;
         if let Some(started) = self.sent_from {
             // The LCD sends gate row r during about (r + 1..r + 2) × 16.9 µs
-            // after it starts (one blank row first); the DMA reads ahead of
-            // it. A row's margin on top.
-            let due = started + Duration::from_micros((row as u64 + 3) * ROW_NS / 1000);
+            // after its `BLANK_ROWS` (one more blank row first); the DMA reads
+            // ahead of it. A row's margin on top.
+            let due = started + Duration::from_micros((row + 3 + BLANK_ROWS) as u64 * ROW_NS / 1000);
             while Instant::now() < due {
                 core::hint::spin_loop();
             }

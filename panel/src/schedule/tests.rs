@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use super::*;
 use crate::GATE_ROWS;
 
-const TIMING: Timing = Timing { row_us: 16.9, lead_us: 40, jitter_us: 100 };
+const TIMING: Timing = Timing { row_us: 16.9, lead_us: 80, jitter_us: 100 };
 
 #[test]
 fn two_cores_take_every_row_once() {

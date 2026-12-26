@@ -694,10 +694,10 @@ fn custom_halt() -> ! {
 
 /// One gate row on the bus, in µs: 338 clocks at 20 MHz.
 const ROW_US: f32 = 16.9;
-/// The panel's timing for `schedule::phase_period`: SPV and CKV start 32 µs
-/// before the LCD (`Epd::send`), plus 8 µs of margin for the critical
-/// section around them; and 100 µs for interrupts and timer jitter.
-const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 40, jitter_us: 100 };
+/// The panel's timing for `schedule::phase_period`: `Dpi::send` takes about
+/// 6 µs, then the LCD sends `epd::BLANK_ROWS` (51 µs), plus 23 µs of margin; and 100 µs for interrupts and timer
+/// jitter.
+const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 80, jitter_us: 100 };
 /// How long the input poller holds core 0 when it polls during a scan: an
 /// I²C read of the keys and one of touch, at most 0.23 ms each (measured).
 /// The gauge and the charger wait for the update to end (see `Updating`).
@@ -706,7 +706,7 @@ const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 40, jitter_us: 100 };
 /// drives a whole period.
 const POLL_US: u32 = 460;
 /// Time `wait_until` must have left before it yields to the poller. At
-/// the 12 ms floor a scan leaves about 160 µs, so the poller runs inside the
+/// the 12 ms floor a scan leaves about 140 µs, so the poller runs inside the
 /// scans instead (`Poll::Yield`, `Epd::scan_polling`).
 const POLL_SPARE_US: u32 = 1_500;
 /// A phase that starts this late gets a warning in the log.
@@ -857,6 +857,9 @@ impl Screen {
             table_max.as_micros(),
             rewritten_max.as_micros()
         );
+        if let Some(gap) = panel.take_clock_gap() {
+            log::info!("the gate clock ran {} to {} ns after the LCD's start", gap.start(), gap.end());
+        }
         outcome
     }
 
