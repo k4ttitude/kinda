@@ -32,7 +32,12 @@ CORNERS = Path(__file__).with_name("screencap-corners.json")
 # camera that lacks one just reports it and keeps going.
 V4L2_LOCKS = [
     "focus_automatic_continuous=0",
+    # Autofocus off sends the lens to the last stored value, not to where it was.
+    # 90 is sharpest with the rack at its lowest notch; find it again after moving the camera.
+    "focus_absolute=90",
     "auto_exposure=1",  # 1 = manual on UVC
+    # For the device's own frontlight in a dark room. Above about 330 the picture gets no brighter.
+    "exposure_time_absolute=240",
     "white_balance_automatic=0",
 ]
 
@@ -54,13 +59,14 @@ def grab(device: str) -> np.ndarray:
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
-    # The first frames come before exposure settles.
-    for _ in range(10):
+    # Up to 7 frames came black after the start, and the lens needs time to move: wait about 1 s.
+    for _ in range(30):
         ok, frame = cap.read()
     cap.release()
     if not ok:
         sys.exit(f"no frame from {device}")
-    return frame
+    # In the rack the device lies on its side, its top at the right of the frame.
+    return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
 
 def order(pts: np.ndarray) -> np.ndarray:
