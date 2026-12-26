@@ -37,10 +37,10 @@ use esp_hal::{
 
 use board::{Bus, Expander};
 use embedded_graphics::prelude::Point;
-use epd::Epd;
+use epd::{Epd, ScanError};
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Close, Drive, Drives, TurnTable, Update},
+    drive::{Change, Close, Drive, Drives, Outcome, TurnTable, Update},
     image::{Gray, PairTable, Skip},
     retry::{LOCK_LIMIT_MS, LOCK_WAITS_MS, Missed, SCREEN_WAITS_MS},
     schedule::{self, Cores, Timing},
@@ -743,9 +743,9 @@ struct Screen {
 
 impl Screen {
     /// Powers the panel, turns `shown` into `next` with `update` (its
-    /// phases from `Update::phases`), and powers it off again. Returns
-    /// whether the panel shows `next` now. If not, the rails didn't come up:
-    /// nothing was driven, and `shown` still is what the panel shows.
+    /// phases from `Update::phases`), and powers it off again. Only after
+    /// `Outcome::Shown` is `shown` the new image. A scan that fails ends the
+    /// update at once, so the gate driver and the rails go off.
     ///
     /// A pixel holds its last scan's voltage until it's scanned again, so a
     /// phase drives from its scan to the next one. Every phase therefore
@@ -759,7 +759,7 @@ impl Screen {
         board: &Shared<Board>,
         updating: &Updating,
         update: Update,
-    ) -> bool {
+    ) -> Outcome {
         // Named, not `_`: a `_` pattern drops the guard at once.
         let _running = updating.start();
         let started = Instant::now();
@@ -777,7 +777,7 @@ impl Screen {
         // `Drive` uses drives every change); with none, there's nothing to show.
         if waveform.is_empty() {
             self.shown.copy_rows(&self.next, rows);
-            return true;
+            return Outcome::Shown;
         }
         // Core 1 wakes now, so it's spinning by the first frame: waking
         // takes up to a scheduler tick, the rails some ms.
@@ -785,7 +785,6 @@ impl Screen {
         #[cfg(feature = "remote")]
         remote::hold_update().await;
         let powered = tps::power_on(board).await;
-        let shown = powered.is_ok();
         let mut period = Duration::from_ticks(0);
         let mut times = BuildTimes {
             driven: 0,
@@ -797,30 +796,48 @@ impl Screen {
             tables: 0,
             cores: None,
         };
-        match powered {
+        let outcome = match powered {
             Ok(_) => {
                 panel.output_on();
-                if drive == Drive::Full {
-                    // `shown` keeps the image from before the clear: the
-                    // pass after it lightens that image's ink.
-                    panel.clear().await;
-                }
-                let frames_of = (&self.shown, &self.next, &mut *self.pairs);
-                period = Self::drive_phases(frames_of, &mut awake, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await;
+                // `shown` keeps the image from before the clear: the pass
+                // after it lightens that image's ink.
+                let cleared = if drive == Drive::Full { panel.clear().await } else { Ok(()) };
+                let driven = match cleared {
+                    Ok(()) => {
+                        let frames_of = (&self.shown, &self.next, &mut *self.pairs);
+                        Self::drive_phases(frames_of, &mut awake, panel, waveform, skip, rows.clone(), chunks.clone(), &mut times).await
+                    }
+                    Err(e) => Err(e),
+                };
                 panel.output_off();
                 // Back to all no-ops, so the next update writes only its own rows.
+                // A clear that failed left the whole frame, which `Full` covers.
                 panel.frame_mut()[rows.start * epd::ROW_BYTES..rows.end * epd::ROW_BYTES].fill(epd::NOOP);
-                self.shown.copy_rows(&self.next, rows.clone());
+                match driven {
+                    Ok(took) => {
+                        period = took;
+                        self.shown.copy_rows(&self.next, rows.clone());
+                        Outcome::Shown
+                    }
+                    Err(e) => {
+                        log::error!("epd: scan failed: {e:?}");
+                        Outcome::Lost
+                    }
+                }
             }
-            Err(e) => log::error!("tps: power on failed: {e:?}"),
-        }
+            Err(e) => {
+                log::error!("tps: power on failed: {e:?}");
+                Outcome::NotDriven
+            }
+        };
         // Core 1 back to sleep: it leaves the images alone from here.
         drop(awake);
         self.rails_off(board).await;
         #[cfg(feature = "remote")]
         remote::update_ended();
         // One line per update: the old text first, so greps for it still match.
-        // The build fields are zero when the panel didn't power on.
+        // The build fields are zero when the panel didn't power on, the period
+        // also when a scan failed.
         let BuildTimes { driven, white, first_table, first, table_max, rewritten_max, tables, cores } = times;
         let cores = match cores {
             None => 0,
@@ -840,7 +857,7 @@ impl Screen {
             table_max.as_micros(),
             rewritten_max.as_micros()
         );
-        shown
+        outcome
     }
 
     /// Switches the panel's rails off. If that fails, `rails_off_at` says
@@ -866,7 +883,7 @@ impl Screen {
     /// on: the first frame, timed row by row to set the period between
     /// phases, then every phase in `waveform`, each next frame rebuilt on
     /// both cores behind the scan. Fills the frame parts of `times` and
-    /// returns the period.
+    /// returns the period. Stops at the first scan that fails.
     #[expect(clippy::too_many_arguments, reason = "the update's parts, split from `Screen` so core 1's guard can borrow its own")]
     async fn drive_phases(
         frames_of: (&Gray, &Gray, &mut PairTable),
@@ -877,8 +894,8 @@ impl Screen {
         rows: Range<usize>,
         chunks: Range<usize>,
         times: &mut BuildTimes,
-    ) -> Duration {
-        let Some(first_frame) = waveform.first() else { return Duration::from_ticks(0) };
+    ) -> Result<Duration, ScanError> {
+        let Some(first_frame) = waveform.first() else { return Ok(Duration::from_ticks(0)) };
         let (old, new, pairs) = frames_of;
         let active = old.active(new, rows.clone(), chunks, skip);
         let mut frames = core1::Frames::new(awake, old, new, &active, pairs, rows.start, skip);
@@ -906,19 +923,19 @@ impl Screen {
             match waveform.get(i + 1) {
                 Some(next) if next != phase => {
                     times.tables = times.tables.saturating_add(1);
-                    panel.scan_rewriting(rows.clone(), async |writer| frames.build(next, writer, Timed::No, Poll::Yield).await).await;
+                    panel.scan_rewriting(rows.clone(), async |writer| frames.build(next, writer, Timed::No, Poll::Yield).await).await?;
                     times.table_max = times.table_max.max(Duration::from_micros(u64::from(frames.table_us())));
                     // From the phase's planned start: a late start eats the slack too.
                     times.rewritten_max = times.rewritten_max.max(planned.elapsed());
                 }
                 // The frame repeats: core 1 isn't needed, and the poller gets its turn.
-                _ => panel.scan_polling().await,
+                _ => panel.scan_polling().await?,
             }
         }
         // End the last phase's drive if it drives.
         if waveform.last().is_some_and(|p| p.iter().flatten().any(|&b| b != 0)) {
             wait_until(start).await;
-            panel.scan_noop().await;
+            panel.scan_noop().await?;
         }
         if late > Duration::from_micros(LATE_WARN_US) {
             log::warn!("a phase started {} us late; it still drove a whole period", late.as_micros());
@@ -926,7 +943,7 @@ impl Screen {
         // Counted after the phases: inside the first frame it would
         // lengthen the period it explains (16 KB of PSRAM masks).
         (times.driven, times.white) = (active.driven_chunks(), active.white_chunks());
-        period
+        Ok(period)
     }
 }
 
@@ -1199,7 +1216,8 @@ struct View<'a, 'p> {
     panel: &'a mut Epd<'p>,
     board: &'a Shared<Board>,
     links: &'a Links,
-    /// The first update clears the panel; later ones follow the UI's refresh.
+    /// The first update clears the panel, and so does the one after a scan
+    /// that failed; the others follow the UI's refresh.
     drives: Drives,
     /// An update that failed, and when to try it again.
     missed: Missed,
@@ -1243,11 +1261,9 @@ impl View<'_, '_> {
             let shown = match update {
                 Some(update) => {
                     let drive = update.drive();
-                    let shown = screen.update(panel, board, &links.updating, update).await;
-                    if shown {
-                        drives.shown(change, drive);
-                    }
-                    shown
+                    let outcome = screen.update(panel, board, &links.updating, update).await;
+                    drives.ended(change, drive, outcome);
+                    outcome == Outcome::Shown
                 }
                 // The panel shows this image already.
                 None => true,
@@ -1812,10 +1828,10 @@ async fn power_off(
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
         let mut missed = Missed::new(LOCK_WAITS_MS);
         let last_try = Instant::now() + Duration::from_millis(LOCK_LIMIT_MS);
-        while !screen.update(panel, board, updating, Update::lock_screen()).await {
+        while screen.update(panel, board, updating, Update::lock_screen()).await != Outcome::Shown {
             missed.failed(Change::Screen, Instant::now().as_millis());
             let Some(at) = missed.try_at_ms().map(Instant::from_millis).filter(|&at| at <= last_try) else {
-                log::error!("the lock screen didn't show: the panel keeps the last page");
+                log::error!("the lock screen didn't show");
                 break;
             };
             Timer::at(at).await;

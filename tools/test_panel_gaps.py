@@ -15,6 +15,9 @@ class Results(unittest.TestCase):
         lines = [GAP, FAILED, UPDATE, "Home: Screen, drawn in 60 ms", GAP, UPDATE]
         self.assertEqual(gaps.results(lines), [(219.028, False, "I2c(AcknowledgeCheckFailed(Data))", 0), (219.028, True, None, 0)])
 
+    def test_a_failed_scan_is_a_failure(self):
+        self.assertEqual(gaps.results([GAP, "epd: scan failed: Stalled", UPDATE]), [(219.028, False, "Stalled", 0)])
+
     def test_reads_how_long_the_chip_took(self):
         lines = [GAP, "tps: not up yet: I2c(AcknowledgeCheckFailed(Data))", "tps: on after 61 ms and 3 failed tries", UPDATE]
         self.assertEqual(gaps.results(lines), [(219.028, True, None, 61)])

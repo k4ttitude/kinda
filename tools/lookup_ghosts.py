@@ -28,8 +28,8 @@ WORDS = 20
 PUSHES_MAX = 5
 # Home to the first dictionary: Settings, Reader defaults, Dictionary, its row.
 PICK_DICTIONARY = ["key home", "tap 150 1165", "tap 300 326", "tap 300 386", "tap 300 206"]
-# The panel's power chip doesn't always answer: that update never shows.
-NO_POWER = "tps: power on failed"
+# The power chip didn't come up, or a scan failed: that update never shows.
+NOT_SHOWN = re.compile(r"^(tps: power on|epd: scan) failed")
 MARKED = re.compile(r"^(Lookup \{.*\}: Partial|Reader: LookupClosed), drawn in")
 DRAWN = re.compile(r"drawn in (\d+) ms")
 LOOKED_UP = re.compile(r"looked up in (\d+) ms")
@@ -130,7 +130,7 @@ def measure(device, args, places, name):
     while left:
         x, y = left[0]
         lines = mark(device, f"hold {x} {y}")
-        if any(NO_POWER in text for text in lines) and failed < 5:
+        if any(map(NOT_SHOWN.search, lines)) and failed < 5:
             # The panel didn't show it, so there is nothing to take off: again.
             failed += 1
             mark(device, away_from_panel(y))

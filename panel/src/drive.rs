@@ -37,7 +37,8 @@ pub const CLEAR_REST_SCANS: usize = 3;
 pub enum Drive {
     /// Clear to white (`CLEAR_SCANS`), then `waveform::GC16_AFTER_CLEAR`:
     /// GC16 from white, with old ink lightened once more. The first update
-    /// after boot (which doesn't know the old ink), and the lock screen.
+    /// after boot or after a scan that failed (neither knows the old ink), and
+    /// the lock screen.
     Full,
     /// GC16 on every pixel: the cleanest update, with a full flash:
     /// leaving a book, and every few screens and turns.
@@ -264,12 +265,26 @@ pub fn min_drive_us(phases: usize) -> u64 {
     u64::try_from(phases).unwrap_or(u64::MAX).saturating_mul(u64::from(PHASE_FLOOR_US))
 }
 
+/// How an update ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// The panel shows the new image.
+    Shown,
+    /// The panel didn't power on: it still shows the old image.
+    NotDriven,
+    /// A scan failed on the way, so some pixels may be between the two
+    /// images. Nobody knows what the panel shows.
+    Lost,
+}
+
 /// What the next update's drive depends on from the ones before: whether
-/// the panel has been cleared since boot, and the screen changes since the
-/// last full GC16.
+/// it's known what the panel shows, and the screen changes since the last
+/// full GC16.
 #[derive(Clone, Copy, Debug)]
 pub struct Drives {
-    first: bool,
+    /// What the panel shows isn't known: right after boot, or after
+    /// `Outcome::Lost`. The next update clears it.
+    unknown: bool,
     since_full: u32,
     /// `PushBlack` updates since the screen or page last changed.
     pushes: u8,
@@ -285,7 +300,7 @@ impl Drives {
     /// Right after boot: the first update clears the panel.
     #[must_use]
     pub const fn new() -> Self {
-        Self { first: true, since_full: 0, pushes: 0 }
+        Self { unknown: true, since_full: 0, pushes: 0 }
     }
 
     /// Screen changes since the last full GC16, for `full_due`.
@@ -297,14 +312,15 @@ impl Drives {
     /// How to show `next` over `shown` for a UI `change`, or `None` when
     /// the images are the same. `full_due` says, from the screen changes
     /// since the last full GC16, whether this screen change gets one
-    /// (`Display::full_due` in the UI). The first update clears the panel;
+    /// (`Display::full_due` in the UI). The first update clears the panel, and
+    /// so does the one after `Outcome::Lost`;
     /// taps and overlays drive only their region, which may hold gray text:
     /// `waveform::TAP` draws it.
     #[must_use]
     pub fn plan(&self, shown: &Gray, next: &Gray, change: Change, full_due: impl Fn(u32) -> bool) -> Option<Update> {
         let changed = shown.changed_rows(next);
         match (change, changed) {
-            _ if self.first => Some(Update::whole(Drive::Full)),
+            _ if self.unknown => Some(Update::whole(Drive::Full)),
             (_, None) => None,
             (Change::Clean, Some(_)) => Some(Update::whole(Drive::Gc16)),
             (Change::Screen | Change::Turn(_), Some(_)) if full_due(self.since_full) => Some(Update::whole(Drive::Gc16)),
@@ -323,11 +339,20 @@ impl Drives {
         }
     }
 
-    /// Records that the panel now shows `change`, driven with `drive`. An
-    /// update that didn't show (the panel failed to power) isn't recorded,
-    /// so the next one clears the panel again if this was the first.
+    /// Records how the update for `change`, driven with `drive`, ended. One
+    /// that never drove the panel changes nothing, so the next clears the
+    /// panel if this one was to.
+    pub fn ended(&mut self, change: Change, drive: Drive, outcome: Outcome) {
+        match outcome {
+            Outcome::Shown => self.shown(change, drive),
+            Outcome::NotDriven => {}
+            Outcome::Lost => self.unknown = true,
+        }
+    }
+
+    /// Records that the panel now shows `change`, driven with `drive`.
     pub fn shown(&mut self, change: Change, drive: Drive) {
-        self.first = false;
+        self.unknown = false;
         self.pushes = match change {
             Change::Partial | Change::LookupClosed(_) => self.pushes.saturating_add(u8::from(drive == Drive::PushBlack)),
             Change::Screen | Change::Turn(_) | Change::Clean => 0,

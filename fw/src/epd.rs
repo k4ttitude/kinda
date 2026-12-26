@@ -10,13 +10,13 @@ use core::{marker::PhantomData, ops::Range};
 use esp_hal::{
     Blocking,
     delay::Delay,
-    dma::{DmaLoopBuf, DmaTxBuf, DmaTxBuffer},
+    dma::{DmaError, DmaLoopBuf, DmaTxBuf, DmaTxBuffer},
     gpio::{Level, Output},
     lcd_cam::lcd::{
         ClockMode, Phase, Polarity,
         dpi::{Config, Dpi, FrameTiming},
     },
-    rmt::{LoopMode, PulseCode, TxChannel},
+    rmt::{LoopMode, PulseCode, TxChannel, TxError},
     time::{Duration, Instant, Rate},
 };
 
@@ -42,6 +42,29 @@ const ROW_NS: u64 = 16_900;
 // free-running for every row plus 5 extra.
 const CKV_PULSE: [PulseCode; 2] = [PulseCode::new(Level::High, 159, Level::Low, 10), PulseCode::end_marker()];
 const CKV_CYCLES: u16 = GATE_ROWS as u16 + 5;
+
+/// The longest a scan may take from the LCD's start. One takes 11.6 ms
+/// (`GATE_ROWS` + 2 rows of `ROW_NS`), so past this the LCD has stalled.
+const SCAN_LIMIT: Duration = Duration::from_millis(20);
+
+/// How long the gate clock may run on after the LCD. It has 5 rows more, so
+/// it ends within about 0.1 ms.
+const CKV_LIMIT: Duration = Duration::from_millis(2);
+
+/// Why a scan didn't reach every gate row.
+#[derive(Debug)]
+#[expect(dead_code, reason = "the fields are read through `Debug`, for the log")]
+pub enum ScanError {
+    /// The DMA didn't start, so the LCD sent nothing.
+    Dma(DmaError),
+    /// The gate clock didn't start, so no row was selected.
+    Ckv(TxError),
+    /// The LCD was still sending after `SCAN_LIMIT`.
+    Stalled,
+    /// The gate clock was still running `CKV_LIMIT` after the LCD's end: it
+    /// may have stopped halfway, or never have run.
+    CkvStalled,
+}
 
 /// LCD_CAM configuration for one frame of the panel.
 pub fn dpi_config() -> Config {
@@ -119,21 +142,24 @@ impl<'d> Epd<'d> {
     /// The clear before `Drive::Full` (see `CLEAR_SCANS`), one flash.
     /// Leaves the screen white and the frame all no-ops. Needs the gate
     /// driver on. Yields between frames so other tasks (input polling) run.
-    pub async fn clear(&mut self) {
+    /// Stops at a scan that fails, with the frame as it was then.
+    pub async fn clear(&mut self) -> Result<(), ScanError> {
         for (byte, scans) in [(DARKEN, CLEAR_SCANS), (LIGHTEN, CLEAR_SCANS), (NOOP, CLEAR_REST_SCANS)] {
             self.frame_mut().fill(byte);
             for _ in 0..scans {
-                self.scan().await;
+                self.scan().await?;
                 embassy_futures::yield_now().await;
             }
         }
+        Ok(())
     }
 
     /// Scans the frame once, about 11.8 ms. Doesn't yield.
-    pub async fn scan(&mut self) {
+    pub async fn scan(&mut self) -> Result<(), ScanError> {
         let frame = self.frame.take().expect("frame is back after every scan");
-        let (frame, ()) = self.send(frame, async |_| {}).await;
+        let (frame, sent) = self.send(frame, async |_| {}).await;
         self.frame = Some(frame);
+        sent
     }
 
     /// Scans the frame once and yields once to other tasks (the input
@@ -141,18 +167,20 @@ impl<'d> Epd<'d> {
     /// repeat the frame doesn't shut the poller out. The scan takes 11.8 ms,
     /// and it ends after the yield returns, so a slow task only delays its
     /// end, never cuts it short.
-    pub async fn scan_polling(&mut self) {
+    pub async fn scan_polling(&mut self) -> Result<(), ScanError> {
         let frame = self.frame.take().expect("frame is back after every scan");
-        let (frame, ()) = self.send(frame, async |_| embassy_futures::yield_now().await).await;
+        let (frame, sent) = self.send(frame, async |_| embassy_futures::yield_now().await).await;
         self.frame = Some(frame);
+        sent
     }
 
     /// Scans a frame of no-ops, which ends the previous scan's drive: a pixel
     /// keeps the voltage of its last scan until it's scanned again.
-    pub async fn scan_noop(&mut self) {
+    pub async fn scan_noop(&mut self) -> Result<(), ScanError> {
         let noop = self.noop.take().expect("no-op row is back after every scan");
-        let (noop, ()) = self.send(noop, async |_| {}).await;
+        let (noop, sent) = self.send(noop, async |_| {}).await;
         self.noop = Some(noop);
+        sent
     }
 
     /// Gate rows `rows` of the frame for building it while no scan runs:
@@ -166,11 +194,11 @@ impl<'d> Epd<'d> {
     /// the next scan. Returns when the scan is done and `during` has
     /// returned; `during` must have rewritten every row it took by then.
     /// The rows can go to both cores (see `RowWriter`).
-    pub async fn scan_rewriting<R>(&mut self, rows: Range<usize>, during: impl AsyncFnOnce(&RowWriter<'_>) -> R) -> R {
+    pub async fn scan_rewriting<R>(&mut self, rows: Range<usize>, during: impl AsyncFnOnce(&RowWriter<'_>) -> R) -> Result<R, ScanError> {
         let mut frame = self.frame.take().expect("frame is back after every scan");
         // The slice index checks once that `rows` lies inside the frame.
         let words: *mut [FrameRow] = &raw mut kinda_panel::frame_rows(frame.as_mut_slice()).expect(ALIGNED)[rows.clone()];
-        let (frame, out) = self
+        let (frame, sent) = self
             .send(frame, async |started| {
                 // SAFETY: the buffer is a static DMA buffer that outlives the
                 // transfer, and nothing but the writer touches it during the
@@ -188,13 +216,17 @@ impl<'d> Epd<'d> {
             })
             .await;
         self.frame = Some(frame);
-        out
+        sent
     }
 
     /// Sends one frame from `buffer`, running `during` with the time the LCD
     /// started while the DMA runs. The frame's end is then a spin: a yield
-    /// there could start the next phase late.
-    async fn send<B: DmaTxBuffer<Final = B>, R>(&mut self, buffer: B, during: impl AsyncFnOnce(Instant) -> R) -> (B, R) {
+    /// there could start the next phase late. The buffer comes back also when
+    /// the scan failed; `during` runs to its end first either way.
+    ///
+    /// One wait here has no limit: esp-hal's `start_transfer`, inside
+    /// `Dpi::send`, spins until the DMA has fetched its first data.
+    async fn send<B: DmaTxBuffer<Final = B>, R>(&mut self, buffer: B, during: impl AsyncFnOnce(Instant) -> R) -> (B, Result<R, ScanError>) {
         let dpi = self.dpi.take().expect("dpi is back after every scan");
         let delay = Delay::new();
 
@@ -209,40 +241,55 @@ impl<'d> Epd<'d> {
             set_vendor_lcd_bits(&dpi);
             (ckv, dpi.send(false, buffer))
         });
-        let out = during(Instant::now()).await;
+        let started = Instant::now();
+        let out = during(started).await;
 
-        let (dpi, buffer) = match transfer {
+        let deadline = started + SCAN_LIMIT;
+        let (dpi, buffer, sent) = match transfer {
             Ok(t) => {
-                while !t.is_done() {
+                // The time first: a scan that ended while something else ran
+                // here, however long, isn't a stalled one.
+                let sent = loop {
+                    let late = Instant::now() > deadline;
+                    if t.is_done() {
+                        break Ok(());
+                    }
+                    if late {
+                        break Err(ScanError::Stalled);
+                    }
                     core::hint::spin_loop();
-                }
+                };
                 // `stop`, not `wait`: it also resets the DMA channel and the LCD FIFO.
                 // After `wait`, bytes the DMA had already fetched start the next
                 // frame and rotate every row (by 76 bytes with a looping buffer).
-                t.stop()
+                // It also ends the DMA of a stalled scan.
+                let (dpi, buffer) = t.stop();
+                (dpi, buffer, sent)
             }
-            Err((e, dpi, buffer)) => {
-                log::error!("epd: send {e:?}");
-                (dpi, buffer)
-            }
+            Err((e, dpi, buffer)) => (dpi, buffer, Err(ScanError::Dma(e))),
         };
         self.dpi = Some(dpi);
 
-        // CKV runs 5 rows past the LCD, so it ends within ~0.1 ms of the frame.
-        match ckv {
+        let clocked = match ckv {
+            // It may have a whole frame to go. Its drop stops it.
+            Ok(_) if sent.is_err() => Ok(()),
             Ok(ckv) => {
-                let deadline = Instant::now() + Duration::from_millis(2);
-                while !ckv.is_loopcount_interrupt_set() {
-                    if Instant::now() > deadline {
-                        log::warn!("epd: CKV still running 2 ms after the frame");
-                        break;
+                let deadline = Instant::now() + CKV_LIMIT;
+                // The time first, as above.
+                loop {
+                    let late = Instant::now() > deadline;
+                    if ckv.is_loopcount_interrupt_set() {
+                        break Ok(());
+                    }
+                    if late {
+                        break Err(ScanError::CkvStalled);
                     }
                     core::hint::spin_loop();
                 }
             }
-            Err(e) => log::error!("epd: ckv {e:?}"),
-        }
-        (buffer, out)
+            Err(e) => Err(ScanError::Ckv(e)),
+        };
+        (buffer, sent.and(clocked).map(|()| out))
     }
 }
 

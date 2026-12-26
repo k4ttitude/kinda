@@ -376,6 +376,18 @@ struct Hit {
     len: u32,
 }
 
+/// What `Dictionary::find` has put together so far.
+#[derive(Debug, Default)]
+struct Shown {
+    /// The first entry's word.
+    title: Option<String>,
+    /// The word the text goes on under: the title or the last heading.
+    under: String,
+    text: Text,
+    /// An entry was left out because it's damaged.
+    damaged: bool,
+}
+
 /// What a dictionary says about a word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -390,9 +402,11 @@ impl Dictionary {
     }
 
     /// Looks up the first of `words` the dictionary has, as they stand in a
-    /// book: as they are, in other cases, and for an English word its plain
-    /// form too ("acknowledged" shows its own entry, if there is one, and then
-    /// "acknowledge"). Says which one it was; without any, words like the last.
+    /// book: as they are, in other cases, and in the plain form of an English
+    /// word. After an entry of its own that comes only for the endings of verbs
+    /// and plurals ("acknowledged" shows its own entry, if there is one, and
+    /// then "acknowledge"). Says which one it was; without any, words like the
+    /// last.
     ///
     /// It blocks. A word that's there takes 2 to 4 card reads, one that isn't
     /// up to 12 with about 170 KB in all (`dict_bench`), for the similar words. The
@@ -400,12 +414,20 @@ impl Dictionary {
     ///
     /// # Errors
     ///
-    /// The card's, `Stale` if the files changed, or they are damaged.
+    /// The card's, `Stale` if the files changed, or `Damaged` if a damaged
+    /// entry was all there is.
     pub fn look_up(&self, storage: &mut impl Storage, words: &[&str]) -> Result<(usize, Answer), Error> {
+        let mut damaged = false;
         for (i, raw) in words.iter().enumerate() {
-            if let Some(found) = self.find(storage, &words::clean(raw))? {
-                return Ok((i, found));
+            match self.find(storage, &words::clean(raw)) {
+                Ok(Some(found)) => return Ok((i, found)),
+                Ok(None) => {}
+                Err(Error::Damaged) => damaged = true,
+                Err(e @ (Error::Storage(_) | Error::Stale)) => return Err(e),
             }
+        }
+        if damaged {
+            return Err(Error::Damaged);
         }
         let last = words::clean(words.last().copied().unwrap_or_default());
         let similar = self.similar(storage, words::without_possessive(&last))?;
@@ -413,32 +435,65 @@ impl Dictionary {
     }
 
     /// What the dictionary says about `word`, `None` if that's nothing Kinda
-    /// can show (a sound or a picture).
+    /// can show (a sound or a picture). `Damaged` only if a damaged entry was
+    /// all there is.
     fn find(&self, storage: &mut impl Storage, word: &str) -> Result<Option<Answer>, Error> {
         let mut hits = self.hits(storage, word)?;
         let plain = words::without_possessive(word);
         if hits.is_empty() && plain != word {
             hits = self.hits(storage, plain)?;
         }
-        for form in words::plain_forms(plain) {
-            let more = self.hits(storage, &form)?;
-            if !more.is_empty() {
-                hits.extend(more.into_iter().filter(|m| !hits.iter().any(|h| h.offset == m.offset)).collect::<Vec<_>>());
-                break;
+        let mut shown = Shown::default();
+        self.show(storage, &hits, &mut shown)?;
+        if shown.text.is_empty() || words::may_be_inflected(plain) {
+            for form in words::plain_forms(plain) {
+                let mut more = match self.hits(storage, &form) {
+                    Ok(more) => more,
+                    Err(Error::Damaged) => {
+                        shown.damaged = true;
+                        break;
+                    }
+                    Err(e @ (Error::Storage(_) | Error::Stale)) => return Err(e),
+                };
+                if !more.is_empty() {
+                    more.retain(|m| !hits.iter().any(|h| h.offset == m.offset));
+                    // As many in all as a word may have.
+                    more.truncate(MAX_HITS.saturating_sub(hits.len()));
+                    self.show(storage, &more, &mut shown)?;
+                    break;
+                }
             }
         }
-        hits.truncate(MAX_HITS);
-        let Some(title) = hits.first().map(|h| h.word.clone()) else { return Ok(None) };
-        let mut text = Text::default();
-        let mut under = &title;
-        for hit in &hits {
-            if text.full() {
+        match shown {
+            Shown { title: Some(word), text, .. } if !text.is_empty() => Ok(Some(Answer::Found { word, text })),
+            Shown { damaged: true, .. } => Err(Error::Damaged),
+            Shown { .. } => Ok(None),
+        }
+    }
+
+    /// Adds the entries `hits` to `shown`, but for damaged ones: those hide
+    /// none of the others.
+    fn show(&self, storage: &mut impl Storage, hits: &[Hit], shown: &mut Shown) -> Result<(), Error> {
+        for hit in hits {
+            if shown.text.full() {
                 break;
             }
-            let data = self.read(storage, hit)?;
+            if shown.title.is_none() {
+                shown.title = Some(hit.word.clone());
+                shown.under.clone_from(&hit.word);
+            }
+            let data = match self.read(storage, hit) {
+                Ok(data) => data,
+                Err(Error::Damaged) => {
+                    shown.damaged = true;
+                    continue;
+                }
+                Err(e @ (Error::Storage(_) | Error::Stale)) => return Err(e),
+            };
+            let text = &mut shown.text;
             // An entry in the same word goes on under the title.
             let from = text.paras.len();
-            let headed = under != &hit.word;
+            let headed = shown.under != hit.word;
             if headed {
                 text.heading(&hit.word);
             }
@@ -448,10 +503,10 @@ impl Dictionary {
                 // Nothing to show under it.
                 text.paras.truncate(from);
             } else {
-                under = &hit.word;
+                shown.under.clone_from(&hit.word);
             }
         }
-        Ok((!text.is_empty()).then_some(Answer::Found { word: title, text }))
+        Ok(())
     }
 
     /// The entries of `word`, the ones in its own case first.
@@ -517,6 +572,9 @@ impl Dictionary {
         let len = hit.len.min(MAX_ENTRY) as usize;
         match &self.files.data {
             Data::Packed(zip) => zip.read(storage, &format!("{}.dict.dz", self.files.base), hit.offset, len),
+            // No file on a FAT card is that long. Its driver calls the place an
+            // I/O error, as if the card had failed.
+            Data::Plain if hit.offset > u64::from(u32::MAX) => Err(Error::Damaged),
             Data::Plain => {
                 let mut data = vec![0; len];
                 let read = storage.read_at(&format!("{}.dict", self.files.base), hit.offset, &mut data)?;
@@ -687,6 +745,43 @@ pub(crate) mod tests {
         s.files.insert("/dictionaries/A/a.dict".into(), b"real<img>".to_vec());
         let (i, found) = built(&mut s, &from).unwrap().look_up(&mut s, &["half-truth", "truth"]).unwrap();
         assert!(i == 1 && matches!(found, Answer::Found { .. }), "the first one there is");
+    }
+
+    /// A dictionary "A" of plain text. An entry without text is damaged: it
+    /// lies past the end of the data.
+    fn made(entries: &[(&str, Option<&str>)]) -> MemStorage {
+        let (mut idx, mut dict) = (Vec::new(), Vec::new());
+        for (word, text) in entries {
+            let at = if text.is_some() { u32::try_from(dict.len()).unwrap() } else { 1 << 20 };
+            let len = u32::try_from(text.map_or(9, str::len)).unwrap();
+            idx.extend([word.as_bytes(), &[0], &at.to_be_bytes(), &len.to_be_bytes()].concat());
+            dict.extend_from_slice(text.unwrap_or_default().as_bytes());
+        }
+        MemStorage::with(&[("/dictionaries/A/a.ifo", b"sametypesequence=m\n"), ("/dictionaries/A/a.idx", &idx), ("/dictionaries/A/a.dict", &dict)])
+    }
+
+    #[test]
+    fn a_damaged_entry_hides_no_good_one() {
+        let found = |word: &str, text: &str| (String::from(word), String::from(text));
+        let mut s = made(&[("truth", None), ("truths", Some("own"))]);
+        assert_eq!(answer(&mut s, "A", "truths"), found("truths", "own\n"), "its plain form is damaged");
+        let mut s = made(&[("truth", Some("plain")), ("truths", None)]);
+        assert_eq!(answer(&mut s, "A", "truths"), found("truths", "# truth\nplain\n"), "its own entry is damaged");
+        let mut s = made(&[("Polish", None), ("polish", Some("rub"))]);
+        assert_eq!(answer(&mut s, "A", "Polish"), found("Polish", "# polish\nrub\n"), "one of two cases is");
+        let mut s = made(&[("half-truth", None), ("truth", Some("real"))]);
+        let from = installed(&mut s).unwrap().swap_remove(0);
+        let dictionary = built(&mut s, &from).unwrap();
+        assert!(matches!(dictionary.look_up(&mut s, &["half-truth", "truth"]), Ok((1, Answer::Found { .. }))));
+        assert_eq!(dictionary.look_up(&mut s, &["half-truth"]), Err(Error::Damaged), "nothing else to show");
+    }
+
+    #[test]
+    fn an_own_entry_brings_only_the_plain_form_of_a_verb_or_plural() {
+        let mut s = made(&[("but", Some("yet")), ("butter", Some("fat")), ("tall", Some("high")), ("turn", Some("spin")), ("turned", Some("lathe"))]);
+        assert_eq!(answer(&mut s, "A", "butter").1, "fat\n");
+        assert_eq!(answer(&mut s, "A", "turned").1, "lathe\n# turn\nspin\n");
+        assert_eq!(answer(&mut s, "A", "taller"), ("tall".into(), "high\n".into()), "no entry of its own: any ending");
     }
 
     #[test]

@@ -48,6 +48,15 @@ pub(super) fn without_possessive(word: &str) -> &str {
     word.strip_suffix("'s").or_else(|| word.strip_suffix("'S")).unwrap_or(word)
 }
 
+/// Whether `word`'s ending may be one of a verb or a plural ("asked",
+/// "making", "books"). A word like that is looked up in its plain form too,
+/// even if it has an entry of its own: "turned" has one, about a lathe. The
+/// others aren't: "butter" isn't more "but", nor "apply" more "app".
+pub(super) fn may_be_inflected(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    ["s", "ed", "ing"].iter().any(|ending| word.ends_with(ending))
+}
+
 /// The plain forms an English word may come from, the likeliest first:
 /// "acknowledged" gives "acknowledge" before "acknowledg". Some are no words;
 /// the dictionary tells. Empty for a word with other letters.
@@ -100,7 +109,9 @@ pub(super) fn plain_forms(word: &str) -> Vec<String> {
             let e_first = matches!(s.as_bytes(), [.., b'c' | b'e' | b'g' | b's' | b'u' | b'v' | b'z']) || short_vowel_then_consonant(s);
             add(s, if e_first { "e" } else { "" });
             add(s, if e_first { "" } else { "e" });
-        } else {
+        } else if s.bytes().any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y')) && !s.ends_with('e') && !(ending == "ing" && s == "do") {
+            // "used" and "dyed" lost an e. "thing" isn't "the", "need" isn't
+            // "nee", "doing" isn't "doe".
             add(s, "e");
         }
     }
@@ -200,7 +211,22 @@ mod tests {
             let forms = plain_forms(word);
             assert!(forms.iter().all(|f| f.len() >= 3) && !forms.iter().any(|f| f == word), "{word}: {forms:?}");
         }
-        assert_eq!(plain_forms("this"), Vec::<String>::new());
+        for word in ["this", "thing", "need", "seed", "being", "doing", "bring"] {
+            assert_eq!(plain_forms(word), Vec::<String>::new(), "{word}");
+        }
+        for (word, plain) in [("used", "use"), ("dyed", "dye"), ("owed", "owe"), ("suing", "sue")] {
+            assert_eq!(plain_forms(word), [plain], "{word}");
+        }
+    }
+
+    #[test]
+    fn only_verb_and_plural_endings_ask_for_the_plain_form_too() {
+        for word in ["asked", "Making", "books", "cities", "KNIVES"] {
+            assert!(may_be_inflected(word), "{word}");
+        }
+        for word in ["butter", "number", "tallest", "apply", "quickly", "left", ""] {
+            assert!(!may_be_inflected(word), "{word}");
+        }
     }
 
     #[test]

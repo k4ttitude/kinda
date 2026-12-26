@@ -332,3 +332,35 @@ fn a_missed_change_and_the_next_drive_as_the_larger_one() {
     }
     assert_eq!(TURN.and(REDRIVE_TURN), REDRIVE_TURN, "the newer of two alike");
 }
+
+#[test]
+fn a_failed_scan_makes_the_next_update_clear_the_panel() {
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let mut drives = after_boot();
+    drives.ended(TURN, Drive::StrongBlack, Outcome::Shown);
+    drives.ended(TURN, Drive::StrongBlack, Outcome::Lost);
+    // Even a tap, and with the images alike: the panel may show neither.
+    for next in [&white, &black] {
+        assert_eq!(drives.plan(&white, next, Change::Partial, NEVER), Some(Update::whole(Drive::Full)));
+    }
+    // It stays that way until an update shows.
+    drives.ended(Change::Partial, Drive::Full, Outcome::NotDriven);
+    drives.ended(Change::Partial, Drive::Full, Outcome::Lost);
+    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::Full)));
+    drives.ended(TURN, Drive::Full, Outcome::Shown);
+    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::StrongBlack)));
+}
+
+#[test]
+fn an_update_that_never_drove_the_panel_counts_for_nothing() {
+    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
+    let mut drives = after_boot();
+    let close = Change::LookupClosed(Close::Page);
+    for _ in 0..=PUSHES_MAX {
+        drives.ended(TURN, Drive::StrongBlack, Outcome::NotDriven);
+        drives.ended(close, Drive::PushBlack, Outcome::NotDriven);
+    }
+    assert_eq!(drives.since_full(), 0);
+    assert_eq!(drives.plan(&white, &black, close, NEVER), Some(Update::whole(Drive::PushBlack)));
+    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::StrongBlack)));
+}

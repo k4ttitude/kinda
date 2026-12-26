@@ -30,8 +30,9 @@ const KEY: usize = 12;
 const SAMPLE_BYTES: usize = KEY + 4;
 /// A saved table's order, stride, count, file size and number of samples.
 const HEAD_BYTES: usize = 20;
-/// One entry in this many may be out of order: such a word may not be found,
-/// but one misplaced word is no reason to refuse a dictionary.
+/// One entry in this many may be out of order: such a word may not be found
+/// (the others are, see `rising`), but one misplaced word is no reason to
+/// refuse a dictionary.
 const MISPLACED: u32 = 64;
 
 /// How a file is sorted.
@@ -181,7 +182,7 @@ impl Sampler {
         if misplaced > self.count / MISPLACED {
             return Err(Error::Damaged);
         }
-        Ok(Table { order, stride: self.stride, count: self.count, len, samples: self.samples })
+        Ok(Table::new(order, self.stride, self.count, len, self.samples))
     }
 }
 
@@ -194,15 +195,66 @@ pub(super) struct Table {
     /// The file's size.
     len: u32,
     samples: Vec<Sample>,
+    /// The samples a lookup searches: `rising(&samples)`, at most 16 KB.
+    sorted: Vec<u16>,
+}
+
+/// The numbers of the most samples whose keys never fall, in order. All of
+/// them if the file is sorted. A misplaced word that became a sample is left
+/// out: a binary search that met it would go the wrong way, and lose up to
+/// half of the words.
+///
+/// It is the longest rising subsequence, from the end of the list. A word
+/// misplaced by so little that it still fits between its neighbours stays in:
+/// `from` and `until` leave room for that.
+fn rising(samples: &[Sample], order: Order) -> Vec<u16> {
+    // Every sample gets a number: there are at most `MAX_SAMPLES`.
+    let numbered: Vec<(u16, &Sample)> = (0..).zip(samples).collect();
+    if samples.is_sorted_by(|a, b| order.cmp(&a.key, &b.key) != Ordering::Greater) {
+        return numbered.into_iter().map(|(i, _)| i).collect();
+    }
+    // `starts[n]`: of the runs of n + 1 samples that rise to the end, the
+    // first sample of the one that starts greatest. `after`: the sample that
+    // follows each one, from the last sample back.
+    let mut starts: Vec<(u16, &Sample)> = Vec::new();
+    let mut after: Vec<Option<u16>> = Vec::with_capacity(samples.len());
+    for (i, sample) in numbered.into_iter().rev() {
+        let run = starts.partition_point(|(_, s)| order.cmp(&s.key, &sample.key) != Ordering::Less);
+        after.push(run.checked_sub(1).and_then(|r| starts.get(r)).map(|&(next, _)| next));
+        match starts.get_mut(run) {
+            Some(start) => *start = (i, sample),
+            None => starts.push((i, sample)),
+        }
+    }
+    after.reverse();
+    core::iter::successors(starts.last().map(|&(i, _)| i), |&i| after.get(usize::from(i)).copied().flatten()).collect()
 }
 
 impl Table {
-    /// The last sample before every entry that starts with `word`'s first
-    /// bytes.
-    fn before(&self, word: &[u8]) -> Option<&Sample> {
+    fn new(order: Order, stride: u32, count: u32, len: u32, samples: Vec<Sample>) -> Self {
+        let sorted = rising(&samples, order);
+        Self { order, stride, count, len, samples, sorted }
+    }
+
+    /// The sample to look for `word` from: the second last before every entry
+    /// that starts with its first bytes. The last one may be a word that comes
+    /// a few places late, after `word`.
+    fn from(&self, word: &[u8]) -> Option<&Sample> {
         let key = key(word);
-        let after = self.samples.partition_point(|s| self.order.cmp(&s.key, &key) == Ordering::Less);
-        self.samples.get(after.saturating_sub(1))
+        let less = |&i: &u16| self.samples.get(usize::from(i)).is_some_and(|s| self.order.cmp(&s.key, &key) == Ordering::Less);
+        let after = self.sorted.partition_point(less);
+        // Before them all: from the file's first entry.
+        let i = after.checked_sub(2).and_then(|i| self.sorted.get(i)).copied().unwrap_or(0);
+        self.samples.get(usize::from(i))
+    }
+
+    /// Where the entries that start with `start` have ended for sure: the
+    /// second sample after them, since the first may be a word that comes a
+    /// few places early. `u64::MAX` for the end of the file.
+    fn until(&self, start: &[u8]) -> u64 {
+        let greater = |s: &Sample| self.order.cmp(s.key.get(..start.len()).unwrap_or(&s.key), start) == Ordering::Greater;
+        let first = self.sorted.partition_point(|&i| !self.samples.get(usize::from(i)).is_some_and(greater));
+        self.sorted.get(first + 1).and_then(|&i| self.samples.get(usize::from(i))).map_or(u64::MAX, |s| u64::from(s.at))
     }
 
     /// Reads the file from `sample`. `Stale` if another entry is there now.
@@ -220,19 +272,19 @@ impl Table {
 
     /// Calls `found` with every entry that is `word`, ignoring the case of
     /// ASCII letters if the file is sorted that way.
+    ///
+    /// A greater word doesn't end the search, since it may be a misplaced one:
+    /// `until` does.
     pub(super) fn find(&self, storage: &mut impl Storage, path: &str, tail: usize, word: &[u8], mut found: impl FnMut(&Item<'_>)) -> Result<(), Error> {
-        let Some(sample) = self.before(word) else { return Ok(()) };
+        let Some(sample) = self.from(word) else { return Ok(()) };
         let mut scan = Self::open(sample, storage, path, tail, LOOKUP_CHUNK)?;
-        let end = u64::from(sample.at) + MAX_SCAN;
+        let end = self.until(&key(word)).min(u64::from(sample.at) + MAX_SCAN);
         while let Some(item) = scan.next(storage)? {
-            // Whatever the order says: a damaged list may repeat one word.
             if item.at >= end {
                 break;
             }
-            match self.order.cmp(item.word, word) {
-                Ordering::Less => {}
-                Ordering::Equal => found(&item),
-                Ordering::Greater => break,
+            if self.order.cmp(item.word, word) == Ordering::Equal {
+                found(&item);
             }
         }
         Ok(())
@@ -258,17 +310,18 @@ impl Table {
     pub(super) fn around(&self, storage: &mut impl Storage, path: &str, tail: usize, word: &str, reach: u32, mut near: impl FnMut(&[u8])) -> Result<(), Error> {
         let letter = word.chars().next().map_or(0, char::len_utf8);
         let letter = word.as_bytes().get(..letter).unwrap_or_default();
-        let (Some(first), Some(here)) = (self.before(letter), self.before(word.as_bytes())) else { return Ok(()) };
+        let (Some(first), Some(here)) = (self.from(letter), self.from(word.as_bytes())) else { return Ok(()) };
         let from = here.at.saturating_sub(reach);
         let Some(start) = self.samples.iter().find(|s| s.at >= from.max(first.at)) else { return Ok(()) };
         let mut scan = Self::open(start, storage, path, tail, 8 * LOOKUP_CHUNK)?;
-        let end = u64::from(here.at) + u64::from(reach);
+        let end = self.until(letter).min(u64::from(here.at) + u64::from(reach));
         while let Some(item) = scan.next(storage)? {
+            if item.at >= end {
+                break;
+            }
             let start = item.word.get(..letter.len()).unwrap_or(item.word);
-            match self.order.cmp(start, letter) {
-                Ordering::Less => {}
-                Ordering::Equal if item.at < end => near(item.word),
-                Ordering::Equal | Ordering::Greater => break,
+            if self.order.cmp(start, letter) == Ordering::Equal {
+                near(item.word);
             }
         }
         Ok(())
@@ -314,7 +367,7 @@ impl Table {
                 Some(Sample { key: *word, at: u32::from_le_bytes(*at.first_chunk()?) })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((Self { order, stride, count, len, samples }, rest))
+        Some((Self::new(order, stride, count, len, samples), rest))
     }
 }
 
@@ -397,6 +450,70 @@ mod tests {
         assert_eq!(table(&file(&["z", "b", "y", "a", "x", "c"])), Err(Error::Damaged));
         assert_eq!(table(&[]).unwrap().count, 0);
         assert_eq!(found(&[], &table(&[]).unwrap(), "a"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn misplaced_words_hide_no_others() {
+        let mut seed = 3u32;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % below
+        };
+        // How far at most a word is from its place: anywhere, or near.
+        for (total, moved, reach) in [(20_000, 1, 20_000), (20_000, 150, 20_000), (300_000, 2_200, 300_000), (20_000, 150, 5), (20_000, 150, 20), (300_000, 2_200, 90)] {
+            let words: Vec<String> = (0..total).map(|i| format!("{i:06}")).collect();
+            let mut order: Vec<usize> = (0..total).collect();
+            let mut strays = alloc::vec![false; total];
+            for _ in 0..moved {
+                // Two words trade places: two are out of order then.
+                let a = random(total);
+                let b = (a + random(reach)) % total;
+                order.swap(a, b);
+                (strays[order[a]], strays[order[b]]) = (true, true);
+            }
+            let data = file(&order.iter().map(|&i| words[i].as_str()).collect::<Vec<_>>());
+            let Ok(t) = table(&data) else { panic!("{moved} of {total}, {reach} away: refused") };
+            let mut s = MemStorage::with(&[("/i", &data)]);
+            let lost = (0..total).step_by(total / 4_000).filter(|&i| {
+                let mut found = false;
+                t.find(&mut s, "/i", 4, words[i].as_bytes(), |_| found = true).unwrap();
+                !found && !strays[i]
+            });
+            assert_eq!(lost.count(), 0, "{moved} of {total}, up to {reach} away");
+        }
+    }
+
+    #[test]
+    fn a_stray_word_does_not_cut_the_similar_ones_short() {
+        let words: Vec<String> = (0..9_000).map(|i| format!("a{i:05}")).chain((0..9_000).map(|i| format!("b{i:05}"))).collect();
+        let near = |words: &[&str]| {
+            let data = file(words);
+            let (t, mut s, mut n) = (table(&data).unwrap(), MemStorage::with(&[("/i", &data)]), 0u32);
+            t.around(&mut s, "/i", 4, "a05000", 20_000, |_| n += 1).unwrap();
+            n
+        };
+        let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let sorted = near(&words);
+        words.insert(4_500, "zzzzzz");
+        assert!(sorted > 3_000 && near(&words).abs_diff(sorted) <= 1, "{sorted}");
+        // Only those with its first letter.
+        let data = file(&words);
+        table(&data).unwrap().around(&mut MemStorage::with(&[("/i", &data)]), "/i", 4, "a08999", 20_000, |w| assert_eq!(w[0], b'a')).unwrap();
+    }
+
+    #[test]
+    fn a_misplaced_sample_is_left_out_of_the_search() {
+        let sorted = |keys: &[&str]| {
+            let samples: Vec<Sample> = keys.iter().map(|k| Sample { key: key(k.as_bytes()), at: 0 }).collect();
+            rising(&samples, Order::Fold)
+        };
+        assert_eq!(sorted(&[]), Vec::<u16>::new());
+        assert_eq!(sorted(&["a", "B", "b", "c"]), [0, 1, 2, 3]);
+        assert_eq!(sorted(&["a", "z", "b", "c"]), [0, 2, 3]);
+        assert_eq!(sorted(&["a", "z", "y", "x", "b", "c", "d", "e"]), [0, 4, 5, 6, 7]);
+        assert_eq!(sorted(&["m", "n", "a", "o", "p"]), [0, 1, 3, 4]);
+        // Either could be the misplaced one: the greater stays.
+        assert_eq!(sorted(&["a", "d", "c", "e"]), [0, 1, 3]);
     }
 
     #[test]

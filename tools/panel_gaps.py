@@ -22,7 +22,7 @@ from remote import Device, Error
 STEPS = ["key next", "key next", "key prev", "pullup", "tap 342 600", "hold 342 600", "tap 342 1208", "key next", "key home", "tap 150 1165", "tap 300 326", "key home"]
 UPDATE = re.compile(r"^\w+ update of gate rows .* in (\d+) ms")
 # The update didn't show. Kinda may show it later, by trying again.
-FAILED = re.compile(r"^tps: power on failed: (.*)")
+FAILED = re.compile(r"^(?:tps: power on|epd: scan) failed: (.*)")
 GAP = re.compile(r"^remote: panel power goes on (\d+) us after")
 WAITED = re.compile(r"^tps: on after (\d+) ms and (\d+) failed tries")
 
