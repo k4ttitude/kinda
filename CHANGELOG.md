@@ -2,6 +2,12 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.7.2
+
+- Fixed specks in black text after page turns, menus and dictionary lookups.
+- Page turns flicker less.
+- Removed the Page turns setting.
+
 ## v0.7.1
 
 - Fixed gray and blurry text.
