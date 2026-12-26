@@ -20,7 +20,7 @@ import remote
 class Fake:
     """Kinda, as far as its serial port shows it."""
 
-    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32", lost=0, late=0, tick=False, ahead_s=0, ahead=True, drive="StrongBlack", stuck_folder=False, pulled_at=None, big_page=None):
+    def __init__(self, draws=(50, 60, 70), look="font:Literata size: 32", lost=0, late=0, tick=False, ahead_s=0, ahead=True, drive="EvenBlack", stuck_folder=False, pulled_at=None, big_page=None):
         self.master, slave = pty.openpty()
         tty.setraw(slave)
         # A name of its own, which goes with the cable. The terminal's name
@@ -94,7 +94,7 @@ class Fake:
                     return self.answer("error the book didn't open")
                 self.page, self.reading = 0, True
                 self.answer(f"ok {place}")
-                self.say("Reader: Screen, drawn in 199 ms", "Aligned update of gate rows 0..684 in 390 ms (24 phases)")
+                self.say("Reader: Screen, drawn in 199 ms", "EvenBlack update of gate rows 0..684 in 390 ms (24 phases)")
             case ["key", key]:
                 self.answer("ok")
                 if self.tick:
@@ -106,7 +106,7 @@ class Fake:
                 draw = self.draws[to % len(self.draws)]
                 if to == self.big_page:
                     self.say("Reader: Partial, drawn in 5 ms", "Tap update of gate rows 500..700, chunks 0..76 in 343 ms (24 phases)")
-                    self.say("chapter took 300 ms, heap 900 KB", f"Reader: Screen, drawn in {draw} ms", "Aligned update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases)")
+                    self.say("chapter took 300 ms, heap 900 KB", f"Reader: Screen, drawn in {draw} ms", "EvenBlack update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases)")
                     return
                 self.say("Reader: Turn, drawn in 0 ms (drawn ahead)" if key == "next" and self.ahead else f"Reader: Turn, drawn in {draw} ms")
                 self.say("a phase started 700 us late; it still drove a whole period")
@@ -175,14 +175,14 @@ class Test(unittest.TestCase):
     def test_a_clock_redraw_before_a_turn_isnt_the_turn(self):
         with open(self.measure(Fake(tick=True), "a")) as file:
             turns = json.load(file)["turns"]
-        self.assertEqual([(t["update"], t["update_ms"]) for t in turns], [("StrongBlack", 398)] * 6)
+        self.assertEqual([(t["update"], t["update_ms"]) for t in turns], [("EvenBlack", 398)] * 6)
         self.assertEqual([t["draw_ms"] for t in turns[3:]], [70, 60, 50])
 
     def test_a_turn_into_a_big_chapter_is_measured(self):
         with open(self.measure(Fake(big_page=2), "a", 2)) as file:
             turns = json.load(file)["turns"]
         self.assertEqual([(t["shown"], t["draw_ms"], t["update"], t["ahead_ms"]) for t in turns[:3]],
-                         [("Turn", 0, "StrongBlack", 61), ("Screen", 70, "Aligned", None), ("Turn", 60, "StrongBlack", 61)])
+                         [("Turn", 0, "EvenBlack", 61), ("Screen", 70, "EvenBlack", None), ("Turn", 60, "EvenBlack", 61)])
 
     def test_a_slow_draw_ahead_counts(self):
         with open(self.measure(Fake(ahead_s=0.7), "a", 2)) as file:

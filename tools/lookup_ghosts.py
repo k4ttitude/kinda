@@ -23,8 +23,8 @@ from remote import Device, Error
 # from the one before.
 PLACES = [(x, y) for y in (150, 1050, 400, 850, 740, 300, 950) for x in (120, 560, 260, 420)]
 WORDS = 20
-# Kinda closes only so many lookups on one page with the black push, then with
-# the full refresh (`PUSHES_MAX` in panel/src/drive.rs).
+# Kinda closes only so many lookups on one page without a flash, then with the
+# full refresh (`PUSHES_MAX` in panel/src/drive.rs).
 PUSHES_MAX = 5
 # Home to the first dictionary: Settings, Reader defaults, Dictionary, its row.
 PICK_DICTIONARY = ["key home", "tap 150 1165", "tap 300 326", "tap 300 386", "tap 300 206"]

@@ -38,7 +38,7 @@ use crate::{
     device::Device,
     light::{self, Light},
     cover::{self, CoverError, Fit, Image},
-    device::{Display, LockSource, Power, TurnTable},
+    device::{Display, LockSource, Power},
     power::{self, Battery, Notice},
     ruled, statusbar,
     stats::{Event as StatsEvent, Pace, Timestamp, Tracker},
@@ -306,8 +306,6 @@ pub enum Action {
     SetSleepAfter(u16),
     /// A full refresh every this many screen changes, then back.
     SetRefreshEvery(u8),
-    /// Display settings: the table page turns drive with.
-    SetTurnTable(TurnTable),
     /// Status bar settings: change the config. Adding or removing an item
     /// also goes back to its slot.
     EditBar(statusbar::Edit),
@@ -384,22 +382,21 @@ struct Repeat {
 pub enum Refresh {
     /// A change in part of the screen: taps, and overlays opening and
     /// closing (the reader menu, go to, the pull-down). On the device, the
-    /// aligned table (`kinda_panel::waveform::TAP`) on every pixel of the
-    /// changed region, so it draws the grays of UI text and those an overlay
+    /// tap table (`kinda_panel::waveform::TAP`) on every pixel of the changed
+    /// region, so it draws the grays of UI text and those an overlay
     /// uncovers too.
     Partial,
     /// The dictionary's panel closes over the page: the whole page is driven
     /// again (`kinda_panel::drive::Close`), or the text that was under the
     /// panel would be darker than the rest.
     LookupClosed,
-    /// A different screen, which may bring grays: the aligned table
-    /// (`kinda_panel::waveform::ALIGNED`) on every pixel, and every few
+    /// A different screen, which may bring grays: the fast table
+    /// (`kinda_panel::waveform::EVEN_BLACK`) on every pixel, and every few
     /// screens the full GC16, which clears ghosts.
     Screen,
-    /// A reader page turn, driven on every pixel with a stronger black than
-    /// `Screen` (`kinda_panel::drive::TurnTable`), and every few turns with
-    /// the full GC16. `max` merges it with a partial change into a turn,
-    /// where a screen change takes over whatever it merges with.
+    /// A reader page turn, driven as `Screen` is. `max` merges it with a
+    /// partial change into a turn, where a screen change takes over whatever
+    /// it merges with.
     Turn,
     /// Leaving a book for another screen: always the full GC16. The page's
     /// text leaves a ghost on the mostly white screen after it, which
@@ -693,7 +690,6 @@ struct DeviceChanges {
     lock: bool,
     cover: bool,
     refresh_every: bool,
-    turn_table: bool,
     layout: bool,
     /// Bit `i` for `Slot::ALL[i]`.
     slots: u32,
@@ -710,7 +706,6 @@ impl DeviceChanges {
         lock: false,
         cover: false,
         refresh_every: false,
-        turn_table: false,
         layout: false,
         slots: 0,
     };
@@ -734,9 +729,8 @@ impl DeviceChanges {
 
     /// Marks the display fields that differ between `old` and `new`.
     fn note_display(&mut self, old: Display, new: Display) {
-        let Display { refresh_every, turn_table } = new;
+        let Display { refresh_every } = new;
         self.refresh_every |= refresh_every != old.refresh_every;
-        self.turn_table |= turn_table != old.turn_table;
     }
 
     /// Marks the layout and the slots that differ between `old` and `new`.
@@ -759,7 +753,7 @@ impl DeviceChanges {
             }
         }
         // Every flag by name, so a new one fails the build until it is applied.
-        let Self { light_on, brightness, warmth, sleep_after_min, lock, cover, refresh_every, turn_table, layout, slots } = self;
+        let Self { light_on, brightness, warmth, sleep_after_min, lock, cover, refresh_every, layout, slots } = self;
         keep(light_on, ours.light.on, &mut card.light.on);
         keep(brightness, ours.light.brightness, &mut card.light.brightness);
         keep(warmth, ours.light.warmth, &mut card.light.warmth);
@@ -767,7 +761,6 @@ impl DeviceChanges {
         keep(lock, ours.power.lock, &mut card.power.lock);
         keep(cover, ours.power.cover, &mut card.power.cover);
         keep(refresh_every, ours.display.refresh_every, &mut card.display.refresh_every);
-        keep(turn_table, ours.display.turn_table, &mut card.display.turn_table);
         keep(layout, ours.controls.layout, &mut card.controls.layout);
         for (i, &slot) in Slot::ALL.iter().enumerate() {
             if slots & (1 << i) != 0 {
@@ -1355,8 +1348,7 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// How often the firmware gives a screen change the full GC16, and the
-    /// table for page turns.
+    /// How often the firmware gives a screen change the full GC16.
     pub fn display(&self) -> Display {
         self.device.display
     }
@@ -1684,12 +1676,8 @@ impl<S: Storage> Ui<S> {
                 self.act(Action::Back);
             }
             Action::SetRefreshEvery(refresh_every) => {
-                self.set_display(Display { refresh_every, ..self.device.display });
+                self.set_display(Display { refresh_every });
                 self.act(Action::Back);
-            }
-            Action::SetTurnTable(turn_table) => {
-                self.set_display(Display { turn_table, ..self.device.display });
-                self.mark(Refresh::Partial);
             }
             Action::SetControls(controls) => {
                 if controls != self.device.controls {
@@ -4293,34 +4281,6 @@ pub(super) mod tests {
         assert_eq!(ui.display().refresh_every, 15);
     }
 
-    /// "Page turns" switches in place, both ways, and keeps the refresh
-    /// interval, as picking an interval keeps the table.
-    #[test]
-    fn the_page_turns_row_switches_the_table_and_back() {
-        let mut ui = new();
-        ui.act(Action::Open(Screen::Settings));
-        ui.act(Action::Open(Screen::Display));
-        rendered(&mut ui);
-        // The second row, under Full refresh.
-        let row = 144 + 96 + 48;
-        tap(&mut ui, 342, row);
-        assert_eq!((ui.screen(), ui.display().turn_table), (Screen::Display, TurnTable::RedriveBlack));
-        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        ui.act(Action::Open(Screen::RefreshEvery));
-        ui.act(Action::SetRefreshEvery(15));
-        // Saved: a restart keeps both.
-        let mut ui = Ui::new(ui.storage);
-        assert_eq!(ui.display(), Display { refresh_every: 15, turn_table: TurnTable::RedriveBlack });
-        ui.act(Action::Open(Screen::Display));
-        rendered(&mut ui);
-        for turn_table in [TurnTable::Standard, TurnTable::RedriveBlack] {
-            tap(&mut ui, 342, row);
-            assert_eq!(ui.display(), Display { refresh_every: 15, turn_table });
-            assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-            assert_eq!(Device::load(&mut ui.storage).unwrap().display, ui.display(), "saved");
-        }
-    }
-
     #[test]
     fn a_reader_turn_is_a_turn() {
         let mut ui = reading();
@@ -4358,8 +4318,8 @@ pub(super) mod tests {
         tap(&mut ui, 342, 144 + 60);
         assert_eq!(ui.screen(), Screen::Display);
         rendered(&mut ui);
-        // Its third row, Frontlight.
-        tap(&mut ui, 342, 144 + 2 * 96 + 48);
+        // Its second row, Frontlight.
+        tap(&mut ui, 342, 144 + 96 + 48);
         assert_eq!(ui.overlay(), Some(Overlay::Frontlight));
         ui.act(Action::LightToggle);
         ui.handle(Event::Swipe(Swipe::Up));
@@ -4385,7 +4345,7 @@ pub(super) mod tests {
         assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
         // Now it reads: its light stays, the power and refresh just picked win.
         ui.storage.1.clear();
-        let mut card = Device { display: Display { refresh_every: 3, ..Display::default() }, ..Device::default() };
+        let mut card = Device { display: Display { refresh_every: 3 }, ..Device::default() };
         card.light.on = !card.light.on;
         card.save(&mut ui.storage).unwrap();
         ui.set_power(Power { sleep_after_min: 30, cover: Fit::Fit, ..Power::default() });
@@ -4403,13 +4363,15 @@ pub(super) mod tests {
         ui.act(Action::SetLock(LockSource::Art));
         ui.act(Action::LightToggle);
         assert!(!ui.storage.0.files.contains_key("/.kinda/device.json"), "nothing written over the unread file");
-        // The card's file differs from the defaults in every power and light field.
+        // The card's file differs from the defaults in every power, light and display field.
         let card = Device {
             power: Power { sleep_after_min: 30, lock: LockSource::Image, cover: Fit::Fit },
             light: Light { on: false, brightness: 75, warmth: 60 },
+            display: Display { refresh_every: 15 },
             ..Device::default()
         };
         assert!(card.power.sleep_after_min != Power::default().sleep_after_min && card.power.cover != Power::default().cover);
+        assert!(card.display != Display::default());
         assert!(card.light.brightness != Light::default().brightness && card.light.warmth != Light::default().warmth);
         ui.storage.1.clear();
         card.save(&mut ui.storage).unwrap();
@@ -4418,6 +4380,7 @@ pub(super) mod tests {
         let saved = Device::load(&mut ui.storage).unwrap();
         assert_eq!(saved.power, Power { lock: LockSource::Art, ..card.power });
         assert_eq!(saved.light, Light { on: true, ..card.light });
+        assert_eq!(saved.display, card.display);
         assert_eq!(ui.device, saved, "the UI shows what the card now holds");
         // A field set back to its old value since still counts as set.
         let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
@@ -4427,21 +4390,6 @@ pub(super) mod tests {
         card.save(&mut ui.storage).unwrap();
         ui.save_device();
         assert_eq!(Device::load(&mut ui.storage).unwrap().power, Power { lock: LockSource::Book, ..card.power });
-    }
-
-    #[test]
-    fn a_late_settings_read_keeps_the_display_field_not_touched_since() {
-        let card = Display { refresh_every: 15, turn_table: TurnTable::RedriveBlack };
-        let after = |card: Display, action: Action| {
-            // device.json can't be read at start; one field is set, then it can.
-            let mut ui = super::Ui::new(FailRead(MemStorage::default(), String::from("/.kinda/device.json")));
-            ui.storage.1.clear();
-            Device { display: card, ..Device::default() }.save(&mut ui.storage).unwrap();
-            ui.act(action);
-            Device::load(&mut ui.storage).unwrap().display
-        };
-        assert_eq!(after(Display { turn_table: TurnTable::Standard, ..card }, Action::SetTurnTable(TurnTable::RedriveBlack)), card);
-        assert_eq!(after(card, Action::SetRefreshEvery(3)), Display { refresh_every: 3, ..card });
     }
 
     #[test]

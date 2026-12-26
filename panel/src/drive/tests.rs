@@ -38,15 +38,12 @@ fn after_boot() -> Drives {
     drives
 }
 
-const TURN: Change = Change::Turn(TurnTable::Standard);
-const REDRIVE_TURN: Change = Change::Turn(TurnTable::RedriveBlack);
-
 const NEVER: fn(u32) -> bool = |_| false;
 
 #[test]
 fn the_first_update_clears_the_whole_panel_with_gc16() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Partial, Change::LookupClosed(Close::Page), Change::LookupClosed(Close::Full), Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::LookupClosed(Close::Page), Change::LookupClosed(Close::Full), Change::Screen, Change::Clean, Change::Turn] {
         // Even with nothing changed: the panel's state at boot is unknown.
         for next in [&white, &black] {
             let update = Drives::new().plan(&white, next, change, NEVER);
@@ -87,7 +84,7 @@ fn the_lock_screen_lightens_old_ink_that_turns_to_paper() {
 #[test]
 fn nothing_changed_means_no_update() {
     let image = with_rect(100, 100, 40, 30, 0);
-    for change in [Change::Partial, Change::Screen, Change::Clean, TURN, REDRIVE_TURN] {
+    for change in [Change::Partial, Change::Screen, Change::Clean, Change::Turn] {
         assert_eq!(after_boot().plan(&image, &image, change, |_| true), None, "{change:?}");
     }
 }
@@ -110,37 +107,25 @@ fn a_tap_drives_its_region_with_the_tap_table_from_its_first_phase() {
     // Text that goes: its gray edges start their erase at 12 too.
     let gone = drives.plan(&row, &Gray::new(), Change::Partial, NEVER).expect("changed");
     assert_eq!(gone.phases(&row, &Gray::new()), 12..table.len());
-    // Black on white: white to black starts at 21, black to white at 16.
+    // Black on white: white to black starts at 17, black to white at 16.
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let to_black = drives.plan(&white, &black, Change::Partial, NEVER).expect("changed");
-    assert_eq!(to_black.phases(&white, &black), 21..table.len());
+    assert_eq!(to_black.phases(&white, &black), 17..table.len());
     let to_white = drives.plan(&black, &white, Change::Partial, NEVER).expect("changed");
     assert_eq!(to_white.phases(&black, &white), 16..table.len());
 }
 
 #[test]
-fn page_drives_cover_the_panel_and_scan_one_lead_phase() {
-    let drives = after_boot();
-    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    let turn = drives.plan(&black, &white, TURN, NEVER).expect("changed");
-    assert_eq!(turn, Update::whole(Drive::StrongBlack));
-    assert!(core::ptr::eq(turn.drive().waveform().0, &waveform::STRONG_BLACK[..]));
-    // Black to white starts at 16; one no-op phase before it.
-    let phases = turn.phases(&black, &white);
-    assert_eq!(phases.start, 16 - PAGE_LEAD_PHASES);
-    assert!(phases.end <= waveform::STRONG_BLACK.len());
-}
-
-#[test]
-fn a_screen_change_drives_aligned_from_its_first_phase() {
+fn a_turn_and_a_new_screen_drive_the_page_from_its_first_phase() {
     let drives = after_boot();
     // Anti-aliased text changes: the trimmed GC16 would start at phase 0 or
-    // 1 and run 35 phases; `ALIGNED` starts at 12, one lead phase before.
+    // 1 and run 35 phases; `EVEN_BLACK` starts at 12, one lead phase before.
     let (row, inverted) = (edge_row(false), edge_row(true));
     let screen = drives.plan(&row, &inverted, Change::Screen, NEVER).expect("the row changed");
-    assert_eq!(screen, Update::whole(Drive::Aligned));
+    assert_eq!(screen, Update::whole(Drive::EvenBlack));
+    assert_eq!(drives.plan(&row, &inverted, Change::Turn, NEVER), Some(screen.clone()));
     let (table, skip) = screen.drive().waveform();
-    assert!(core::ptr::eq(table, &waveform::ALIGNED[..]));
+    assert!(core::ptr::eq(table, &waveform::EVEN_BLACK[..]));
     assert_eq!(skip, Skip::Nothing);
     let phases = screen.phases(&row, &inverted);
     assert_eq!(phases.start, 12 - PAGE_LEAD_PHASES);
@@ -150,40 +135,17 @@ fn a_screen_change_drives_aligned_from_its_first_phase() {
     // Anti-aliased text giving way to white: its edges' erase starts at 12.
     let cleared = drives.plan(&row, &Gray::new(), Change::Screen, NEVER).expect("changed");
     assert_eq!(cleared.phases(&row, &Gray::new()).start, 12 - PAGE_LEAD_PHASES);
-    // Black to white starts at 16, as for a page turn.
+    // Black to white starts at 16.
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let to_white = drives.plan(&black, &white, Change::Screen, NEVER).expect("changed");
     assert_eq!(to_white.phases(&black, &white).start, 16 - PAGE_LEAD_PHASES);
 }
 
 #[test]
-fn turns_drive_their_table_and_screens_and_taps_keep_aligned() {
-    let drives = after_boot();
-    // Anti-aliased text, and black alone: the same phases as a new screen.
-    let (row, inverted) = (edge_row(false), edge_row(true));
-    let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    let plan = |change, old: &Gray, new: &Gray| drives.plan(old, new, change, NEVER).expect("changed");
-    let cases = [(TURN, Drive::StrongBlack, &waveform::STRONG_BLACK), (REDRIVE_TURN, Drive::RedriveBlack, &waveform::REDRIVE_BLACK)];
-    for (change, drive, table) in cases {
-        for (old, new) in [(&row, &inverted), (&black, &white)] {
-            let (turn, screen) = (plan(change, old, new), plan(Change::Screen, old, new));
-            assert_eq!((&turn, &screen), (&Update::whole(drive), &Update::whole(Drive::Aligned)));
-            assert_eq!(turn.phases(old, new), screen.phases(old, new), "{drive:?}");
-            assert_eq!(plan(Change::Partial, old, new).drive(), Drive::Tap);
-        }
-        let (runs, skip) = drive.waveform();
-        assert!(core::ptr::eq(runs, &table[..]), "{drive:?}");
-        assert_eq!(skip, Skip::Nothing);
-        // It counts toward the next full refresh, as a new screen does.
-        assert_eq!(drive.since_full(1), 2);
-    }
-}
-
-#[test]
 fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
     let drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    for change in [Change::Screen, TURN, REDRIVE_TURN] {
+    for change in [Change::Screen, Change::Turn] {
         assert_eq!(drives.plan(&white, &black, change, |_| true), Some(Update::whole(Drive::Gc16)), "{change:?}");
     }
     assert_eq!(drives.plan(&white, &black, Change::Partial, |_| true).map(|u| u.drive()), Some(Drive::Tap));
@@ -194,7 +156,7 @@ fn a_due_full_refresh_takes_screen_changes_and_turns_but_not_taps() {
 fn leaving_a_book_gets_the_full_refresh_and_the_lock_screen_a_clear_too() {
     let mut drives = after_boot();
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
-    drives.shown(TURN, Drive::StrongBlack);
+    drives.shown(Change::Turn, Drive::EvenBlack);
     // Not due, and still full; the count starts over.
     let clean = drives.plan(&black, &white, Change::Clean, NEVER).expect("changed");
     assert_eq!(clean, Update::whole(Drive::Gc16));
@@ -217,18 +179,16 @@ fn screen_changes_count_toward_the_next_full_refresh() {
         (drive, drives.since_full())
     };
     assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Full, 0));
-    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::EvenBlack, 1));
     assert_eq!(step(&mut drives, Change::Partial, true), (Drive::Tap, 1));
-    assert_eq!(step(&mut drives, TURN, false), (Drive::StrongBlack, 2));
-    assert_eq!(step(&mut drives, TURN, true), (Drive::Gc16, 0));
-    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Aligned, 1));
-    assert_eq!(step(&mut drives, Change::Screen, true), (Drive::Aligned, 2));
+    assert_eq!(step(&mut drives, Change::Turn, false), (Drive::EvenBlack, 2));
+    assert_eq!(step(&mut drives, Change::Turn, true), (Drive::Gc16, 0));
+    assert_eq!(step(&mut drives, Change::Screen, false), (Drive::EvenBlack, 1));
+    assert_eq!(step(&mut drives, Change::Screen, true), (Drive::EvenBlack, 2));
     assert_eq!(step(&mut drives, Change::Screen, false), (Drive::Gc16, 0));
-    // Turns alone, with either table.
-    for (change, drive) in [(TURN, Drive::StrongBlack), (REDRIVE_TURN, Drive::RedriveBlack)] {
-        for (next_black, shown) in [(true, (drive, 1)), (false, (drive, 2)), (true, (Drive::Gc16, 0))] {
-            assert_eq!(step(&mut drives, change, next_black), shown);
-        }
+    // Turns alone.
+    for (next_black, shown) in [(true, (Drive::EvenBlack, 1)), (false, (Drive::EvenBlack, 2)), (true, (Drive::Gc16, 0))] {
+        assert_eq!(step(&mut drives, Change::Turn, next_black), shown);
     }
 }
 
@@ -257,12 +217,10 @@ fn the_least_drive_time_is_the_phase_floor_per_phase() {
 fn closing_the_dictionary_drives_the_whole_page() {
     let drives = after_boot();
     let (shown, next) = (edge_row(false), edge_row(true));
-    for (close, drive) in [(Close::Page, Drive::PushBlack), (Close::Full, Drive::Gc16)] {
+    for (close, drive) in [(Close::Page, Drive::EvenBlack), (Close::Full, Drive::Gc16)] {
         // Never the periodic full refresh, however many screens passed.
         assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(close), |_| true), Some(Update::whole(drive)), "{close:?}");
     }
-    let push = Update::whole(Drive::PushBlack);
-    assert_eq!(push.phases(&shown, &next), 12..35, "from the first gray edge to the last push of white");
     let tap = drives.plan(&shown, &next, Change::Partial, NEVER);
     assert_eq!(drives.plan(&shown, &next, Change::LookupClosed(Close::Region), NEVER), tap);
     assert_eq!(drives.plan(&shown, &shown, Change::LookupClosed(Close::Page), NEVER), None, "nothing changed");
@@ -274,12 +232,12 @@ fn closing_the_dictionary_counts_as_a_tap() {
     let every_3 = |since: u32| since + 1 >= 3;
     let (page, panel) = (edge_row(false), edge_row(true));
     let mut drives = after_boot();
-    drives.shown(TURN, Drive::StrongBlack);
+    drives.shown(Change::Turn, Drive::EvenBlack);
     for _ in 0..PUSHES_MAX {
-        drives.shown(Change::LookupClosed(Close::Page), Drive::PushBlack);
+        drives.shown(Change::LookupClosed(Close::Page), Drive::EvenBlack);
     }
     assert_eq!(drives.since_full(), 1);
-    assert_eq!(drives.plan(&page, &panel, TURN, every_3), Some(Update::whole(Drive::StrongBlack)));
+    assert_eq!(drives.plan(&page, &panel, Change::Turn, every_3), Some(Update::whole(Drive::EvenBlack)));
 }
 
 /// Pushes in one direction add up, so one page gets only so many.
@@ -295,9 +253,9 @@ fn many_lookups_on_one_page_get_the_full_refresh() {
         drives.shown(change, drive);
         drive
     };
-    for (change, drive) in [(TURN, Drive::StrongBlack), (REDRIVE_TURN, Drive::Gc16), (Change::Screen, Drive::Aligned)] {
+    for (change, drive) in [(Change::Turn, Drive::EvenBlack), (Change::Turn, Drive::Gc16), (Change::Screen, Drive::EvenBlack)] {
         for _ in 0..PUSHES_MAX {
-            assert_eq!(look(&mut drives), Drive::PushBlack);
+            assert_eq!(look(&mut drives), Drive::EvenBlack);
         }
         // And it stays so until the page changes: the full refresh doesn't
         // take the pushes back.
@@ -306,39 +264,25 @@ fn many_lookups_on_one_page_get_the_full_refresh() {
     }
 }
 
-/// All black on the page ends with the same push, wherever the panel was,
-/// and nothing that is black is lightened first.
-#[test]
-fn closing_the_dictionary_pushes_all_black_alike() {
-    let codes = |from: u8, to: u8| -> alloc::vec::Vec<u8> { (0..waveform::PUSH_BLACK.len()).map(|p| waveform::code_of(&waveform::PUSH_BLACK, usize::from(from), usize::from(to), p)).collect() };
-    assert_eq!(codes(0, 0), codes(15, 0));
-    assert!(codes(0, 0).iter().all(|&code| code != 2) && codes(0, 0).contains(&1));
-    // Everything else is a tap's.
-    for (from, to) in (0..16).flat_map(|from| (0..16).map(move |to| (from, to))).filter(|&change| change != (0, 0)) {
-        assert!((0..waveform::TAP.len()).all(|p| codes(from, to)[p] == waveform::code_of(waveform::TAP, usize::from(from), usize::from(to), p)), "{from} to {to}");
-    }
-    // The push that adds up over closes on one page: see `PUSH_BLACK`.
-    assert_eq!(codes(0, 0).iter().filter(|&&code| code == 1).count(), 11);
-}
-
 #[test]
 fn a_missed_change_and_the_next_drive_as_the_larger_one() {
     let closed = Change::LookupClosed(Close::Page);
-    let by_size = [Change::Partial, closed, TURN, Change::Screen, Change::Clean];
+    let by_size = [Change::Partial, closed, Change::Turn, Change::Screen, Change::Clean];
     for (i, &small) in by_size.iter().enumerate() {
         for &large in &by_size[i..] {
             assert_eq!((small.and(large), large.and(small)), (large, large));
         }
     }
-    assert_eq!(TURN.and(REDRIVE_TURN), REDRIVE_TURN, "the newer of two alike");
+    let lookup_closed = Change::LookupClosed(Close::Full);
+    assert_eq!(closed.and(lookup_closed), lookup_closed, "the newer of two alike");
 }
 
 #[test]
 fn a_failed_scan_makes_the_next_update_clear_the_panel() {
     let (white, black) = (Gray::new(), with_rect(100, 100, 40, 30, 0));
     let mut drives = after_boot();
-    drives.ended(TURN, Drive::StrongBlack, Outcome::Shown);
-    drives.ended(TURN, Drive::StrongBlack, Outcome::Lost);
+    drives.ended(Change::Turn, Drive::EvenBlack, Outcome::Shown);
+    drives.ended(Change::Turn, Drive::EvenBlack, Outcome::Lost);
     // Even a tap, and with the images alike: the panel may show neither.
     for next in [&white, &black] {
         assert_eq!(drives.plan(&white, next, Change::Partial, NEVER), Some(Update::whole(Drive::Full)));
@@ -346,9 +290,9 @@ fn a_failed_scan_makes_the_next_update_clear_the_panel() {
     // It stays that way until an update shows.
     drives.ended(Change::Partial, Drive::Full, Outcome::NotDriven);
     drives.ended(Change::Partial, Drive::Full, Outcome::Lost);
-    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::Full)));
-    drives.ended(TURN, Drive::Full, Outcome::Shown);
-    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::StrongBlack)));
+    assert_eq!(drives.plan(&white, &black, Change::Turn, NEVER), Some(Update::whole(Drive::Full)));
+    drives.ended(Change::Turn, Drive::Full, Outcome::Shown);
+    assert_eq!(drives.plan(&white, &black, Change::Turn, NEVER), Some(Update::whole(Drive::EvenBlack)));
 }
 
 #[test]
@@ -357,10 +301,10 @@ fn an_update_that_never_drove_the_panel_counts_for_nothing() {
     let mut drives = after_boot();
     let close = Change::LookupClosed(Close::Page);
     for _ in 0..=PUSHES_MAX {
-        drives.ended(TURN, Drive::StrongBlack, Outcome::NotDriven);
-        drives.ended(close, Drive::PushBlack, Outcome::NotDriven);
+        drives.ended(Change::Turn, Drive::EvenBlack, Outcome::NotDriven);
+        drives.ended(close, Drive::EvenBlack, Outcome::NotDriven);
     }
     assert_eq!(drives.since_full(), 0);
-    assert_eq!(drives.plan(&white, &black, close, NEVER), Some(Update::whole(Drive::PushBlack)));
-    assert_eq!(drives.plan(&white, &black, TURN, NEVER), Some(Update::whole(Drive::StrongBlack)));
+    assert_eq!(drives.plan(&white, &black, close, NEVER), Some(Update::whole(Drive::EvenBlack)));
+    assert_eq!(drives.plan(&white, &black, Change::Turn, NEVER), Some(Update::whole(Drive::EvenBlack)));
 }

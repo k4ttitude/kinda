@@ -40,7 +40,7 @@ use embedded_graphics::prelude::Point;
 use epd::{Epd, ScanError};
 use core1::{Poll, Timed};
 use kinda_panel::{
-    drive::{Change, Close, Drive, Drives, Outcome, TurnTable, Update},
+    drive::{Change, Close, Drive, Drives, Outcome, Update},
     image::{Gray, PairTable, Skip},
     retry::{LOCK_LIMIT_MS, LOCK_WAITS_MS, Missed, SCREEN_WAITS_MS},
     schedule::{self, Cores, Timing},
@@ -58,7 +58,7 @@ use embassy_sync::{
     signal::Signal,
 };
 use kinda_ui::{
-    Event, Gestures, Inputs, Key, Refresh, Ui, device,
+    Event, Gestures, Inputs, Key, Refresh, Ui,
     input::KeySet,
     light::Light,
     power::Battery,
@@ -1250,10 +1250,7 @@ impl View<'_, '_> {
                 Refresh::LookupClosed => Change::LookupClosed(lookup_close()),
                 Refresh::Screen => Change::Screen,
                 Refresh::Clean => Change::Clean,
-                Refresh::Turn => Change::Turn(match ui.display().turn_table {
-                    device::TurnTable::Standard => TurnTable::Standard,
-                    device::TurnTable::RedriveBlack => TurnTable::RedriveBlack,
-                }),
+                Refresh::Turn => Change::Turn,
             }
         });
         // Not on the way to sleep: the lock screen comes next.

@@ -11,7 +11,7 @@
 //!   reader can compose decomposed text (NFC) with a small table.
 //!
 //! UI text and icons are anti-aliased: the taps that change them drive the
-//! whole changed region with `kinda_panel::waveform::TAP` (`ALIGNED`), which draws grays (`Refresh::Partial`). The reader's body
+//! whole changed region with `kinda_panel::waveform::TAP` (`EVEN_BLACK`), which draws grays (`Refresh::Partial`). The reader's body
 //! text uses runtime fonts (`src/fonts/`), not these.
 //! Output: `$OUT_DIR/assets.rs` plus the `.bin` bitmaps it includes.
 

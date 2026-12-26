@@ -155,13 +155,13 @@ fn the_tables_have_the_shapes_the_driver_expects() {
     // firmware takes an update with no phase as already shown.
     for from in 0..16 {
         for to in (0..16).filter(|&to| to != from) {
-            for table in [&waveform::GC16[..], &waveform::GC16_FAST, &waveform::ALIGNED, waveform::TAP, &waveform::STRONG_BLACK, &waveform::REDRIVE_BLACK] {
+            for table in [&waveform::GC16[..], &waveform::GC16_FAST, &waveform::ALIGNED, &waveform::EVEN_BLACK] {
                 assert!(table.iter().any(|p| code(p, from, to) != 0), "{from} to {to}");
             }
         }
     }
     // No table uses the undefined code 11.
-    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED).chain(&waveform::STRONG_BLACK).chain(&waveform::REDRIVE_BLACK) {
+    for phase in waveform::DU.iter().chain(&waveform::GC16).chain(&waveform::GC16_FAST).chain(&waveform::ALIGNED).chain(&waveform::EVEN_BLACK) {
         for to in 0..16 {
             for from in 0..16 {
                 assert_ne!(code(phase, from, to), 3);
@@ -433,14 +433,13 @@ fn aligned_starts_a_gray_page_at_its_cut() {
     assert_eq!(driven_phases(&waveform::ALIGNED, &old, &new, rows, chunks, 1), driven_phases(&waveform::GC16_FAST, &old, &new, rows2, chunks2, 1));
 }
 
-/// `STRONG_BLACK` and `REDRIVE_BLACK` scan the phases `ALIGNED` does on a
-/// page with every gray and on a black and white one: their longer runs start
-/// inside the scan.
+/// `EVEN_BLACK` scans the phases `ALIGNED` does on a page with every gray and
+/// on a black and white one: its longer runs start inside the scan.
 #[test]
-fn the_stronger_tables_add_no_phases_to_a_page() {
+fn even_black_adds_no_phases_to_a_page() {
     let range = |table: &[waveform::Phase], (old, new): &(Gray, Gray)| driven_phases(table, old, new, 0..GATE_ROWS, 0..CHUNKS, 1);
     let (gray, black) = (text_pages(), black_text_pages());
-    for table in [&waveform::ALIGNED, &waveform::STRONG_BLACK, &waveform::REDRIVE_BLACK] {
+    for table in [&waveform::ALIGNED, &waveform::EVEN_BLACK] {
         assert_eq!((range(table, &gray), range(table, &black)), (11..35, 15..35));
     }
 }
@@ -468,28 +467,28 @@ fn edge_row(x: i32, inverted: bool) -> Gray {
 
 /// The earliest phase a tap that inverts a row of anti-aliased text may
 /// start on. A tap scans from there to the table's end (36 phases), each
-/// 12 ms or more, so 12 means 24 phases, about 290 ms: what `ALIGNED` gives.
+/// 12 ms or more, so 12 means 24 phases, about 290 ms: what `TAP` gives.
 const TAP_INVERT_FIRST_PHASE: usize = 12;
 
-/// Taps on anti-aliased UI text with the trimmed GC16 and with `ALIGNED`,
-/// each start phase from the tables. The tap table must start an inverted
-/// row no earlier than `TAP_INVERT_FIRST_PHASE`.
+/// Taps on anti-aliased UI text with the trimmed GC16 and with the firmware's
+/// tap table, each start phase from the tables. The tap table must start an
+/// inverted row no earlier than `TAP_INVERT_FIRST_PHASE`.
 #[test]
 fn taps_on_gray_text_start_late_with_the_tap_table() {
-    let (fast, aligned) = (&waveform::GC16_FAST[..], &waveform::ALIGNED[..]);
-    let both = |old: &Gray, new: &Gray| (tap_start(fast, old, new), tap_start(aligned, old, new));
+    let both = |old: &Gray, new: &Gray| (tap_start(&waveform::GC16_FAST, old, new), tap_start(waveform::TAP, old, new));
     let (white, mut black) = (Gray::new(), Gray::new());
     black.fill_solid(&Rectangle::new(Point::new(100, 100), Size::new(40, 30)), Gray4::BLACK).unwrap();
-    // Black and white: white to black at 21, black to white at 16, in both.
-    assert_eq!(both(&white, &black), (21, 21));
+    // White to black at 21, and at 17 with the tap table, which darkens for
+    // longer. Black to white at 16 in both.
+    assert_eq!(both(&white, &black), (21, 17));
     assert_eq!(both(&black, &white), (16, 16));
     // An inverted row: luma 1 (level 1) to luma 14 (level 13) starts at 1
-    // in the trimmed GC16, 35 phases; `ALIGNED` cuts its erase, so 12.
+    // in the trimmed GC16, 35 phases; the tap table cuts its erase, so 12.
     let (row, inverted) = (edge_row(100, false), edge_row(100, true));
     assert_eq!(both(&row, &inverted), (1, TAP_INVERT_FIRST_PHASE));
     assert_eq!(both(&inverted, &row), (1, TAP_INVERT_FIRST_PHASE));
     // A label that changes: its old edges go to white, the faintest (luma
-    // 14, level 13) from phase 8 in the trimmed GC16 and 12 in `ALIGNED`,
+    // 14, level 13) from phase 8 in the trimmed GC16 and 12 in the tap table,
     // where its erase is cut; the new edges come from white, which has no
     // erase: 12 in both.
     let mut faint = Gray::new();
@@ -497,6 +496,4 @@ fn taps_on_gray_text_start_late_with_the_tap_table() {
     assert_eq!(both(&faint, &white), (8, 12));
     assert_eq!(both(&white, &faint), (12, 12));
     assert_eq!(both(&edge_row(100, false), &edge_row(120, false)), (8, 12));
-    // The firmware's tap table.
-    assert!(tap_start(waveform::TAP, &row, &inverted) >= TAP_INVERT_FIRST_PHASE);
 }

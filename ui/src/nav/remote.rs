@@ -68,7 +68,7 @@ mod tests {
         assert!(shown.chapter == 4 && shown.offset <= 300, "{shown:?}");
         let line = ui.describe();
         assert!(line.starts_with("screen=Reader chapter=4 ") && line.contains(" book=/b.txt look=font:"), "{line}");
-        assert!(line.contains("refresh_every") && line.contains("turn_table"), "both change what a turn costs: {line}");
+        assert!(line.contains("refresh_every"), "it changes what a turn costs: {line}");
         assert!(!line.contains('\n'));
         // Past the end: the last chapter, as from a saved place.
         assert_eq!(ui.open_at("/b.txt", Position { chapter: 9999, offset: u32::MAX }), Ok(()));

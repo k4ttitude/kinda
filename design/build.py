@@ -686,7 +686,7 @@ def settings():
 @page("13-settings-display.html", "Settings, display")
 def settings_display():
     return screen(strip(), header("Display"),
-                  rows(row("Full refresh every", value="8 pages"), row("Page turns", value="Standard", chev=False), row("Default text darkness", value="70%"),
+                  rows(row("Full refresh every", value="8 pages"), row("Default text darkness", value="70%"),
                        row("Date and time", value="14:32")),
                   note("A full refresh flashes the screen once and clears ghosting.", foot=True))
 

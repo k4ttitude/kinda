@@ -17,9 +17,8 @@
 //! phase repeats). Times are the fastest of 20 warm runs: good for comparing
 //! commits and pages, not as device times, where the first frame reads cold
 //! PSRAM. Last, the phases and table builds a turn takes through the trimmed
-//! GC16, through `ALIGNED`, which new screens use, and through `STRONG_BLACK`
-//! and `REDRIVE_BLACK`, the reader's page turns, then the net push black
-//! pixels hold after each turn. `--dump` writes each page's `Gray` bytes, so
+//! GC16, through `ALIGNED`, and through `EVEN_BLACK`, which the firmware
+//! drives with, then the net push black pixels hold after each turn. `--dump` writes each page's `Gray` bytes, so
 //! another commit's frame code can time the same pages.
 
 use std::{error::Error, rc::Rc, time::Instant};
@@ -197,17 +196,15 @@ fn device_periods(active: &Active) -> (u32, u32) {
     (one, two)
 }
 
-/// For the trimmed GC16 (`GC16_FAST`, the lock screen), `ALIGNED` (new
-/// screens, and taps from their first phase), `STRONG_BLACK` and
-/// `REDRIVE_BLACK` (page turns), on every phase at once: the phases each turn
+/// For the trimmed GC16 (`GC16_FAST`), `ALIGNED` and `EVEN_BLACK` (page turns,
+/// new screens and taps), on every phase at once: the phases each turn
 /// drives (`driven_phases` with the firmware's lead phases) and the tables it
 /// builds (one per phase that differs from the one before), as means over the
 /// turns.
 fn print_phase_counts(images: &[Gray]) {
     print_table_counts("gc16_fast", &waveform::GC16_FAST, images);
     print_table_counts("aligned", &waveform::ALIGNED, images);
-    print_table_counts("strong_black", &waveform::STRONG_BLACK, images);
-    print_table_counts("redrive_black", &waveform::REDRIVE_BLACK, images);
+    print_table_counts("even_black", &waveform::EVEN_BLACK, images);
 }
 
 /// The push black pixels hold after each turn, per table: darken minus
@@ -217,8 +214,8 @@ fn print_phase_counts(images: &[Gray]) {
 /// count of frames, not a model of the ink.
 fn print_net_push(images: &[Gray]) {
     println!("net push after each turn: mean of the black pixels / most of any pixel");
-    let tables: [(&str, &[waveform::Phase]); 5] =
-        [("gc16", &waveform::GC16), ("gc16_fast", &waveform::GC16_FAST), ("aligned", &waveform::ALIGNED), ("strong_black", &waveform::STRONG_BLACK), ("redrive_black", &waveform::REDRIVE_BLACK)];
+    let tables: [(&str, &[waveform::Phase]); 4] =
+        [("gc16", &waveform::GC16), ("gc16_fast", &waveform::GC16_FAST), ("aligned", &waveform::ALIGNED), ("even_black", &waveform::EVEN_BLACK)];
     for (name, table) in tables {
         let net: Vec<i32> = (0..256).map(|pair| (0..table.len()).map(|p| net_frame(table, pair >> 4, pair & 15, p)).sum()).collect();
         let mut push = vec![0i32; images.first().map_or(0, |g| g.as_bytes().len() * 2)];

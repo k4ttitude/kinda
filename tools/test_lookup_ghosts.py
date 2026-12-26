@@ -10,16 +10,16 @@ class Lines(unittest.TestCase):
     def test_reads_the_firmwares_update_line(self):
         lines = [
             "Lookup { number: 3, page: 0 }: Partial, drawn in 41 ms",
-            "PushBlack update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases from 12, of 12000 us); more",
+            "EvenBlack update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases from 12, of 12000 us); more",
             "remote: #12 ok",
         ]
-        self.assertEqual(ghosts.updates(lines), [("PushBlack", 24, 390)])
+        self.assertEqual(ghosts.updates(lines), [("EvenBlack", 24, 390)])
         self.assertEqual(ghosts.DRAWN.search(lines[0])[1], "41")
         self.assertEqual(ghosts.LOOKED_UP.search("a word looked up in 12 ms")[1], "12")
 
     def test_the_clocks_update_isnt_the_marks(self):
         clock = ["Reader: Partial, drawn in 64 ms", "Tap update of gate rows 13..100, chunks 0..4 in 329 ms (24 phases from 12, of 12000 us)"]
-        close = ["Reader: LookupClosed, drawn in 69 ms", "PushBlack update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases from 12, of 12000 us)"]
+        close = ["Reader: LookupClosed, drawn in 69 ms", "EvenBlack update of gate rows 0..684, chunks 0..76 in 390 ms (24 phases from 12, of 12000 us)"]
         self.assertEqual(ghosts.of_lookup(clock + close + clock), close)
         self.assertEqual(ghosts.of_lookup(clock + close[:1]), [])
         self.assertEqual(ghosts.of_lookup(clock), [])

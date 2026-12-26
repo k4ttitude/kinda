@@ -241,9 +241,6 @@ pub const EVERY_PAGE: &str = "Every page";
 pub const EVERY: &str = "Every";
 pub const PAGES: &str = "pages";
 pub const OFF: &str = "Off";
-pub const PAGE_TURNS: &str = "Page turns";
-pub const TURN_STANDARD: &str = "Standard";
-pub const TURN_REDRIVE_BLACK: &str = "Redrive black";
 pub const REFRESH_NOTE: &str = "A full refresh flashes the screen once and clears ghosting. Page turns and new screens count; taps don't.";
 
 // Date and time (`13-settings-datetime.html`).

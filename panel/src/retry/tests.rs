@@ -3,9 +3,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::drive::TurnTable;
 
-const TURN: Change = Change::Turn(TurnTable::Standard);
+const TURN: Change = Change::Turn;
 
 /// A try every `step_ms` against a chip that answers from `answers_ms` on:
 /// when it got an answer, or gave up.
