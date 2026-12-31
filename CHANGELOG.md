@@ -2,6 +2,14 @@
 
 Each release on GitHub uses its section from this file as its notes.
 
+## v0.7.3
+
+- Fixed blurry vertical strokes in all text.
+- Fixed anti-aliased text that made some letters darker than others.
+- Full hinting keeps the shape of letters, and is now the default.
+- Text darkness now starts at 0%.
+- Menu text and icons are sharper.
+
 ## v0.7.2
 
 - Fixed specks in black text after page turns, menus and dictionary lookups.
