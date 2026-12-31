@@ -13,7 +13,7 @@ use core::{
 
 /// The shortest phase: 12,000 µs, the vendor's 85 Hz pace (340 clocks a
 /// line, 700 lines, `render_lcd.c:98-99`), which dpReader also uses. A scan
-/// takes 11.86 ms on the device (measured), so this leaves 140 µs between
+/// takes about 11.87 ms on the device, so this leaves about 130 µs between
 /// one scan's end and the next one's start.
 pub const PHASE_FLOOR_US: u32 = 12_000;
 

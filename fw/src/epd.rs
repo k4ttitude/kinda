@@ -44,9 +44,8 @@ const CKV_PULSE: [PulseCode; 2] = [PulseCode::new(Level::High, 159, Level::Low, 
 const CKV_CYCLES: u16 = GATE_ROWS as u16 + 5;
 
 /// Rows in which the LCD sends nothing, before the one it needs itself: time
-/// to start the gate clock. With 3, the first data row comes 4 gate clocks
-/// after CKV's start, as with the vendor's start. Another number moves the
-/// image.
+/// to start the gate clock. With 3, the first data row comes about 3.4 gate
+/// clocks after CKV's start. Another number moves the image.
 pub const BLANK_ROWS: usize = 3;
 
 /// The CPU's clock (`CpuClock::max` in `main`), for waits by its cycles.
@@ -55,21 +54,37 @@ const CPU_MHZ: u32 = 320;
 /// From `Dpi::send`'s return to the call that starts the gate clock.
 ///
 /// The LCD latches a new row (XLE) every 16.9 µs, and the gate clock moves to
-/// the next gate row just as often. The latch has to fall into the 1 µs in
-/// which CKV is low, between two rows. Earlier or later, a gate row is open
-/// while the source lines hold its neighbour's data, and the text blurs.
+/// the next gate row just as often. A pixel keeps the voltage it has when its
+/// row closes, so the latch must not fall near that moment: the row then ends
+/// up between its own data and its neighbour's. Half a period away it has its
+/// own data for the second half of its time, which is enough.
 ///
-/// With 15 µs, plus the 2.4 µs the call takes, a row closes about 0.6 µs
-/// before XLE rises, by the timings in `dpi_config`. That side matters more: a
-/// pixel keeps the voltage it has when its row closes.
-const CKV_WAIT_CYCLES: u32 = 15 * CPU_MHZ;
+/// Measured with the rack's camera on 1 px lines along the gate rows, upright
+/// in portrait (2026-12-31). They should show 1 px of ink:
+///
+/// | Wait | Ink |
+/// |---|---|
+/// | 7 to 13.5 µs | 0.97 to 0.99 px |
+/// | 14.8 µs | 0.01 px |
+/// | 16.1 µs | 0.67 px |
+/// | 17.4 µs | 0.93 px |
+/// | 18.7 to 23.9 µs | 0.97 to 0.99 px |
+///
+/// v0.7.1 and v0.7.2 waited 15 µs, worked out from the timings in
+/// `dpi_config` and not measured. Every upright stroke was blurred, and a
+/// faint gray beside black came out nearly black. The pattern repeats every
+/// row, so the good range goes on to about 30 µs, and 24 µs is its middle. A
+/// row less, about 7 µs, is as sharp but moves the image by one gate row: then
+/// 1.5 px are lost at the left edge of the screen, against under 1 px at each
+/// edge with 24 µs.
+const CKV_WAIT_CYCLES: u32 = 24 * CPU_MHZ;
 
 /// The longest a scan may take from the LCD's start. One takes 11.6 ms
 /// (`GATE_ROWS` + 5 rows of `ROW_NS`), so past this the LCD has stalled.
 const SCAN_LIMIT: Duration = Duration::from_millis(20);
 
 /// How long the gate clock may run on after the LCD. It has as many rows but
-/// starts about 17 µs later.
+/// starts about 26 µs later.
 const CKV_LIMIT: Duration = Duration::from_millis(2);
 
 /// Why a scan didn't reach every gate row.
@@ -141,8 +156,8 @@ impl<'d> Epd<'d> {
     }
 
     /// The least and the most time (ns) from the LCD's start to the gate
-    /// clock's, over the scans since the last call. More than about 500 ns
-    /// between the two blurs the text (see `CKV_WAIT_CYCLES`).
+    /// clock's, over the scans since the last call. The text
+    /// blurs if they're more than about 5 µs off (see `CKV_WAIT_CYCLES`).
     pub fn take_clock_gap(&mut self) -> Option<RangeInclusive<u32>> {
         // At most some 100 µs: fits.
         let ns = |cycles: u32| cycles * 1000 / CPU_MHZ;

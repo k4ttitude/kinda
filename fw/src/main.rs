@@ -706,7 +706,7 @@ const TIMING: Timing = Timing { row_us: ROW_US, lead_us: 80, jitter_us: 100 };
 /// drives a whole period.
 const POLL_US: u32 = 460;
 /// Time `wait_until` must have left before it yields to the poller. At
-/// the 12 ms floor a scan leaves about 140 µs, so the poller runs inside the
+/// the 12 ms floor a scan leaves about 130 µs, so the poller runs inside the
 /// scans instead (`Poll::Yield`, `Epd::scan_polling`).
 const POLL_SPARE_US: u32 = 1_500;
 /// A phase that starts this late gets a warning in the log.
