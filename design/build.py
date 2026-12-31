@@ -563,7 +563,7 @@ def typography3():
     return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
                   rows(setting("Hyphenation", toggle(True)), setting("Book fonts", toggle(False)),
                        setting("Focus reading", toggle(False)), row("Ruled Lines"),
-                       setting("Hinting", seg(["Off", "Light", "Full"], "Light"))),
+                       setting("Hinting", seg(["Off", "Light", "Full"], "Full"))),
                   bottom_tabs(TYPOGRAPHY_TABS, "Features"))
 
 

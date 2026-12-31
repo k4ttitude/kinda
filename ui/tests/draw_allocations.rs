@@ -66,8 +66,8 @@ impl DrawTarget for Ink {
 
 #[test]
 fn drawing_a_line_allocates_nothing_per_glyph() {
-    // Light hinting also takes the hinter path.
-    for hinting in [Hinting::Off, Hinting::Light] {
+    // Light and full hinting also take the hinter path.
+    for hinting in [Hinting::Off, Hinting::Light, Hinting::Full] {
         let engine = FontEngine::builtin();
         engine.set_render(Render { hinting, ..engine.render() });
         check(&engine);

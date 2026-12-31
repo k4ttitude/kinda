@@ -202,15 +202,15 @@ pub static GC16_FAST: [Phase; 36] = [
 /// the 240 changed transitions lose 1 to 11 phases.
 ///
 /// The cut is at 12 because a later one buys no time on anti-aliased
-/// text. The UI draws levels 0 to 10, 13 and 15 (`image::LEVEL`), and the
+/// text. The UI draws levels 0 to 9, 11, 13 and 15 (`image::LEVEL`), and the
 /// tail to level 13, the faintest edge, starts at phase 12 from black or
 /// white. So a page with gray edges has its first driven phase at 12
 /// wherever the cut is from there on, and the scan starts at 11 with the
 /// lead phase: 24 phases on a book page, against 35 for `GC16_FAST`.
 /// A cut at 16, where black to white starts, would drop 4 more erase
 /// phases and shorten only an update whose grays all go to black, white or
-/// a gray below 13 (anti-aliased text giving way to black and white): 20
-/// to 22 phases there, by the lightest gray it draws, against 24 here. Black
+/// a gray below 11 (anti-aliased text giving way to black and white): 20
+/// or 21 phases there, by the lightest gray it draws, against 24 here. Black
 /// and white alone start at 16, or 21 for white to black only, as in
 /// `GC16_FAST`.
 ///
@@ -601,9 +601,11 @@ mod tests {
         let no_faint_edge: Vec<usize> = ui.iter().copied().filter(|&l| l != 13).collect();
         let at_16 = aligned(16);
         assert_eq!((first_among(&ALIGNED, &ui), first_among(&at_16, &ui)), (Some(12), Some(12)));
-        // What a cut at 16 would shorten, and by how much; black and white
-        // alone start the same.
-        assert_eq!((first_among(&ALIGNED, &no_faint_edge), first_among(&at_16, &no_faint_edge)), (Some(12), Some(14)));
+        // Nor without that edge, since level 11 starts as early. Without
+        // both it would. Black and white alone start the same.
+        assert_eq!((first_among(&ALIGNED, &no_faint_edge), first_among(&at_16, &no_faint_edge)), (Some(12), Some(12)));
+        let dark: Vec<usize> = no_faint_edge.iter().copied().filter(|&l| l != 11).collect();
+        assert_eq!((first_among(&ALIGNED, &dark), first_among(&at_16, &dark)), (Some(12), Some(15)));
         assert_eq!((first_among(&ALIGNED, &[13, 0, 15]), first_among(&at_16, &[13, 0, 15])), (Some(12), Some(12)));
         assert_eq!((first_among(&ALIGNED, &[0, 15]), first_among(&at_16, &[0, 15])), (Some(16), Some(16)));
     }

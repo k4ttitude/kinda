@@ -2,9 +2,10 @@
 //! outline (TrueType or CFF), optionally through FreeType's auto-hinter,
 //! the outline may be slanted and offset, and `zeno` fills it.
 //!
-//! Hinting snaps stems and heights to whole pixels, so a stem prints as a
-//! solid core with thin gray edges instead of two half grays. The pen still
-//! moves by unhinted advances: hinting moves ink, never the layout.
+//! Hinting snaps heights to whole pixels. Full hinting also moves and
+//! slightly stretches each letter so that its upright stems start on one
+//! (`Rasterizer::fit_stems`), and leaves its shape alone. The pen still moves
+//! by unhinted advances: hinting moves ink, never the layout.
 
 use alloc::vec::Vec;
 
@@ -15,6 +16,7 @@ use skrifa::{
 };
 use zeno::{Command, Mask, Scratch, Vector};
 
+use super::outline::{Verb, contours, embolden, signed_area};
 use crate::glyphcache::Bitmap;
 
 /// The slant of a made-up italic, as x per y (about 12°), for a family
@@ -28,6 +30,20 @@ pub const EMBOLDEN: f32 = 1.0 / 24.0;
 /// A glyph wider or taller than this many sizes is broken (or hostile) and
 /// draws nothing, so a bad font on the card can't ask for a huge mask.
 const MAX_EXTENT: f32 = 4.0;
+
+/// The shortest edge that counts as a stem's, as a share of the size: longer
+/// than a serif is tall, and short enough for the piece of a "d" or an "a"
+/// that its bowl leaves free.
+const LEAST_STEM: f32 = 0.12;
+/// How far an upright edge may lean, as x per y.
+const UPRIGHT: f32 = 0.04;
+/// Stems nearer than this share of the size are one stem in pieces.
+const LEAST_SPAN: f32 = 0.12;
+/// The most a letter is stretched or squeezed to fit its stems: half a pixel
+/// between the stems of an "n" at the smallest size.
+const MOST_STRETCH: f32 = 0.07;
+/// What a pixel of stretch costs against a stem that is a pixel off.
+const STRETCH_COST: f32 = 0.05;
 
 /// How to draw a face the family lacks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,22 +60,13 @@ pub struct Job<'a> {
     pub size: u16,
     /// Hinted at `size`, or unhinted when `None`.
     pub hint: Option<&'a HintingInstance>,
-    /// The hinting snaps vertical stems too (full hinting), so the outline
-    /// offset keeps x on whole pixels as well as y.
-    pub snap_x: bool,
+    /// Fit the upright stems to whole pixels (full hinting).
+    pub fit_stems: bool,
     pub synthetic: Synthetic,
-    /// Stroke weight change in 1/16 px, both axes, kept centered: the
-    /// typography panel's weight setting.
+    /// Stroke weight change in 1/16 px, both axes: the typography panel's
+    /// weight setting. Unhinted it stays centered. Hinted it grows up from
+    /// the baseline, and less weight leaves the heights alone.
     pub weight16: i8,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Verb {
-    Move,
-    Line,
-    Quad,
-    Curve,
-    Close,
 }
 
 /// A rasterized glyph, borrowed: `Bitmap`'s fields with the coverage in the
@@ -68,7 +75,7 @@ enum Verb {
 pub struct Coverage<'a> {
     pub width: u16,
     pub height: u16,
-    /// Left edge of the bitmap, from the pen, in px.
+    /// Left edge of the bitmap, from the pen, in 1/16 px (`Bitmap::left`).
     pub left: i16,
     /// Rows from the baseline up to the bitmap's top row.
     pub top: i16,
@@ -106,6 +113,8 @@ pub struct Rasterizer {
     verbs: Vec<Verb>,
     /// Scratch for `embolden`.
     moved: Vec<[f32; 2]>,
+    /// Scratch for `fit_stems`.
+    stems: Vec<Stem>,
     path: Vec<Command>,
     coverage: Vec<u8>,
     scratch: Scratch,
@@ -143,20 +152,20 @@ impl Rasterizer {
         let bold = if job.synthetic.bold { size * EMBOLDEN } else { 0.0 };
         let strength = bold + f32::from(job.weight16) / 16.0;
         // A made-up bold keeps the left side bearing and the baseline, as
-        // FreeType's does; the weight setting stays centered. On a hinted
-        // axis the growth is whole pixels and the outline shifts by half of
-        // it, so edges the hinter snapped stay on the grid.
-        let (mut sx, mut sy, mut tx, mut ty) = (strength, strength, bold / 2.0, bold / 2.0);
+        // FreeType's does; the weight setting stays centered. Hinted, both
+        // grow up from the baseline, so the feet of the letters stay sharp,
+        // and never shrink that way: crossbars are hinted to 1 px at small
+        // sizes, and thinning those turns an "e" into a "c".
+        let (sx, mut sy, mut tx, mut ty) = (strength, strength, bold / 2.0, bold / 2.0);
         if job.hint.is_some() {
-            sy = libm::roundf(sy);
+            sy = sy.max(0.0);
             ty = sy / 2.0;
-            if job.snap_x {
-                sx = libm::roundf(sx);
-                tx = sx / 2.0;
-            }
         }
         if sx != 0.0 || sy != 0.0 {
-            embolden(&mut self.points, &self.verbs, &mut self.moved, sx, sy);
+            let done = embolden(&mut self.points, &self.verbs, &mut self.moved, sx, sy);
+            if !done {
+                (tx, ty) = (0.0, 0.0);
+            }
         }
         if tx != 0.0 || ty != 0.0 {
             for p in &mut self.points {
@@ -164,6 +173,7 @@ impl Rasterizer {
                 p[1] += ty;
             }
         }
+        let fit = if job.fit_stems { self.fit_stems(size) } else { Fit::NONE };
         // The bitmap's box in px, y down, one pixel bigger on each side for
         // rounding. Control points bound a curve, so their box holds it.
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -176,6 +186,15 @@ impl Rasterizer {
             x1 = x1.max(x);
             y0 = y0.min(-y);
             y1 = y1.max(-y);
+        }
+        // Fitting moves the letter's middle, and the pen makes up for it, or
+        // the gaps between letters would come out uneven.
+        let shift = (x0 + x1) / 2.0 * (1.0 - fit.scale) - fit.shift;
+        if fit != Fit::NONE {
+            for p in &mut self.points {
+                p[0] = fit.apply(p[0]);
+            }
+            (x0, x1) = (fit.apply(x0), fit.apply(x1));
         }
         let (left, right) = (libm::floorf(x0) - 1.0, libm::ceilf(x1) + 1.0);
         let (top, bottom) = (libm::floorf(y0) - 1.0, libm::ceilf(y1) + 1.0);
@@ -192,7 +211,71 @@ impl Rasterizer {
             .size(u32::from(width), u32::from(height))
             .offset(Vector::new(-left, -top))
             .render_into(&mut self.coverage, None);
-        Coverage { width, height, left: left as i16, top: (-top) as i16, coverage: &self.coverage }
+        // A sane glyph is within a few sizes of the pen and fits. `limit`
+        // doesn't bound the position, so a broken font's may not: the cast
+        // then stops at the end of `i16`, 2047 px away and off the screen.
+        let left16 = libm::roundf((left + shift) * 16.0) as i16;
+        Coverage { width, height, left: left16, top: (-top) as i16, coverage: &self.coverage }
+    }
+
+    /// The stretch and move that put the left edges of the outline's upright
+    /// stems on whole pixels, or as near as one stretch can.
+    ///
+    /// The whole letter moves as one, so curves and joins keep their shape.
+    /// FreeType's full hinting moves each stem on its own and bends the arcs
+    /// between them: the arch of an "n" got a dark lump where it meets the
+    /// stem, and round letters lost ink that straight ones gained.
+    fn fit_stems(&mut self, size: f32) -> Fit {
+        let least = size * LEAST_STEM;
+        let ccw = signed_area(&self.points, &self.verbs) > 0.0;
+        self.stems.clear();
+        for range in contours(&self.verbs) {
+            let c = &self.points[range];
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                // Ink is on the left of the way the contour runs if outer
+                // ones run counter-clockwise: a stem's left edge goes down.
+                let down = if ccw { -dy } else { dy };
+                if down >= least && libm::fabsf(dx) <= down * UPRIGHT {
+                    self.stems.push(Stem { x: (a[0] + b[0]) / 2.0, height: down });
+                }
+            }
+        }
+        let (mut first, mut last, mut heights) = (f32::MAX, f32::MIN, 0.0);
+        for s in &self.stems {
+            first = first.min(s.x);
+            last = last.max(s.x);
+            heights += s.height;
+        }
+        let span = last - first;
+        // No stem, or a broken outline.
+        if !(heights > 0.0 && span.is_finite()) {
+            return Fit::NONE;
+        }
+        let nearest = libm::roundf(span);
+        let mut best = (f32::MAX, 1.0);
+        for to in [nearest, nearest - 1.0, nearest + 1.0] {
+            // One stem, or its edge in two pieces: nothing to stretch.
+            let scale = if span < size * LEAST_SPAN { 1.0 } else { to / span };
+            if libm::fabsf(scale - 1.0) > MOST_STRETCH {
+                continue;
+            }
+            // How far the stems are off, squared, by their share of the
+            // height, and a little for the stretch itself.
+            let off: f32 = self.stems.iter().map(|s| {
+                let x = (s.x - first) * scale;
+                let d = x - libm::roundf(x);
+                d * d * s.height
+            }).sum();
+            let stretch = span * (scale - 1.0);
+            let cost = off / heights + stretch * stretch * STRETCH_COST;
+            if cost < best.0 {
+                best = (cost, scale);
+            }
+        }
+        let scale = best.1;
+        let at = first * scale;
+        Fit { scale, shift: libm::roundf(at) - at }
     }
 
     /// The outline as zeno commands, y down.
@@ -215,92 +298,27 @@ impl Rasterizer {
     }
 }
 
-/// Offsets every contour of the outline along its normals, so strokes grow
-/// by `x` px across and `y` px up and down (shrink if negative), keeping
-/// their center: FreeType's `FT_Outline_EmboldenXY` without its shift.
-/// Control points move like on-curve points, as in FreeType.
-fn embolden(points: &mut [[f32; 2]], verbs: &[Verb], moved: &mut Vec<[f32; 2]>, x: f32, y: f32) {
-    let (hx, hy) = (x / 2.0, y / 2.0);
-    // Outer contours run counter-clockwise (y up) in CFF fonts and clockwise
-    // in TrueType ones: the sign of the total area tells which.
-    let mut area = 0.0;
-    for range in contours(verbs) {
-        let c = &points[range];
-        for (i, a) in c.iter().enumerate() {
-            let b = c[(i + 1) % c.len()];
-            area += a[0] * b[1] - b[0] * a[1];
-        }
-    }
-    let ccw = area > 0.0;
-    moved.clear();
-    moved.extend_from_slice(points);
-    for range in contours(verbs) {
-        let start = range.start;
-        let c = &points[range];
-        let n = c.len();
-        // The unit direction from point `i` to the next distinct one, and
-        // the length of that step.
-        let step = |i: usize, back: bool| -> Option<([f32; 2], f32)> {
-            for k in 1..n {
-                let j = if back { (i + n - k) % n } else { (i + k) % n };
-                let (dx, dy) = if back { (c[i][0] - c[j][0], c[i][1] - c[j][1]) } else { (c[j][0] - c[i][0], c[j][1] - c[i][1]) };
-                let l = libm::sqrtf(dx * dx + dy * dy);
-                if l > 1e-4 {
-                    return Some(([dx / l, dy / l], l));
-                }
-            }
-            None
-        };
-        for i in 0..n {
-            let (Some((din, lin)), Some((dout, lout))) = (step(i, true), step(i, false)) else { continue };
-            // 1 + the cosine of the turn; near 0 the contour doubles back.
-            let d = din[0] * dout[0] + din[1] * dout[1] + 1.0;
-            if d <= 1.0 / 16.0 {
-                continue;
-            }
-            // The outward bisector, scaled so each edge moves by half the
-            // strength (the miter), but no farther than the shorter edge
-            // allows; x and y apart.
-            let (mut sx, mut sy) = (din[1] + dout[1], -(din[0] + dout[0]));
-            let mut q = dout[0] * din[1] - dout[1] * din[0];
-            if !ccw {
-                sx = -sx;
-                sy = -sy;
-                q = -q;
-            }
-            let l = lin.min(lout);
-            let scale = |half: f32| if half * q <= l * d { half / d } else { l / q };
-            moved[start + i] = [c[i][0] + sx * scale(hx), c[i][1] + sy * scale(hy)];
-        }
-    }
-    points.copy_from_slice(moved);
+/// Where `Rasterizer::fit_stems` puts an outline: `x` goes to
+/// `x * scale + shift`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fit {
+    scale: f32,
+    shift: f32,
 }
 
-/// The point ranges of each contour, from the verbs.
-fn contours(verbs: &[Verb]) -> impl Iterator<Item = core::ops::Range<usize>> + '_ {
-    let mut at = 0;
-    let mut start = 0;
-    let mut verbs = verbs.iter().peekable();
-    core::iter::from_fn(move || {
-        loop {
-            let verb = *verbs.next()?;
-            at += match verb {
-                Verb::Move | Verb::Line => 1,
-                Verb::Quad => 2,
-                Verb::Curve => 3,
-                Verb::Close => 0,
-            };
-            // A contour ends at a close or before the next move.
-            let ends = verb == Verb::Close || verbs.peek().is_none_or(|v| **v == Verb::Move);
-            if ends {
-                let range = start..at;
-                start = at;
-                if range.len() >= 2 {
-                    return Some(range);
-                }
-            }
-        }
-    })
+impl Fit {
+    const NONE: Self = Fit { scale: 1.0, shift: 0.0 };
+
+    fn apply(self, x: f32) -> f32 {
+        x * self.scale + self.shift
+    }
+}
+
+/// The left edge of an upright stem, or a piece of it, in px.
+#[derive(Clone, Copy)]
+struct Stem {
+    x: f32,
+    height: f32,
 }
 
 /// Collects a glyph's outline from `skrifa`, in px, y up.
@@ -343,11 +361,12 @@ mod tests {
     };
 
     use super::*;
+    use crate::fonts::{Font, FontData};
 
     const LITERATA: &[u8] = include_bytes!("../../fonts/Literata-Regular.ttf");
 
     fn job(glyph: u16, hint: Option<&HintingInstance>, synthetic: Synthetic, weight16: i8) -> Job<'_> {
-        Job { glyph, size: 32, hint, snap_x: false, synthetic, weight16 }
+        Job { glyph, size: 32, hint, fit_stems: false, synthetic, weight16 }
     }
 
     /// Ink: the sum of coverage.
@@ -355,30 +374,103 @@ mod tests {
         b.coverage.iter().map(|&c| u32::from(c)).sum()
     }
 
+    /// One glyph of `font`, fully hinted.
+    fn full(r: &mut Rasterizer, font: &Font, hint: &HintingInstance, c: char, size: u16, weight16: i8) -> Bitmap {
+        let glyph = font.face().glyph_index(c).unwrap().0;
+        r.rasterize(font.outlines(), &Job { glyph, size, hint: Some(hint), fit_stems: true, synthetic: Synthetic::default(), weight16 })
+    }
+
     #[test]
-    fn square_grows_by_the_strength_both_ways() {
-        // A 10 px square, clockwise (TrueType) and counter-clockwise (CFF).
-        for ccw in [false, true] {
-            let mut pts = [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, 0.0]];
-            if ccw {
-                pts.reverse();
+    fn full_hinting_starts_every_stem_on_a_pixel() {
+        // The two strokes of an "n" used to get different gray edges.
+        let semibold = include_bytes!("../../fonts/Literata-SemiBold.ttf");
+        let fonts = [LITERATA, semibold].map(|bytes| Font::new(FontData::Static(bytes)).unwrap());
+        let mut r = Rasterizer::default();
+        for (font, size) in fonts.iter().flat_map(|f| (24..=64).map(move |size| (f, size))) {
+            let hint = font.hinter(size).unwrap();
+            for weight16 in [0, 8] {
+                let mut inks = Vec::new();
+                for c in "hnil".chars() {
+                    let b = full(&mut r, font, &hint, c, size, weight16);
+                    // A row through the stems alone, a fifth of an em up.
+                    let y = usize::from(b.top.cast_unsigned() - size / 5);
+                    let row = &b.coverage[y * usize::from(b.width)..][..usize::from(b.width)];
+                    for stem in row.split(|&c| c < 13).filter(|s| !s.is_empty()) {
+                        assert!(stem[0] > 242, "{c} at {size} px, weight {weight16}: {row:?}");
+                        inks.push(stem.iter().map(|&c| f32::from(c)).sum::<f32>() / 255.0);
+                    }
+                }
+                assert_eq!(inks.len(), 6, "h 2, n 2, i 1, l 1");
+                let (least, most) = inks.iter().fold((f32::MAX, 0.0f32), |(a, b), &i| (a.min(i), b.max(i)));
+                assert!(most - least < size as f32 / 64.0 * 0.6 + 0.1, "{size} px, weight {weight16}: {inks:?}");
             }
-            let mut points = pts.to_vec();
-            let verbs = [Verb::Move, Verb::Line, Verb::Line, Verb::Line, Verb::Close];
-            embolden(&mut points, &verbs, &mut Vec::new(), 2.0, 2.0);
-            let xs: Vec<f32> = points.iter().map(|p| p[0]).collect();
-            let ys: Vec<f32> = points.iter().map(|p| p[1]).collect();
-            let span = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min);
-            assert!((span(&xs) - 12.0).abs() < 1e-3 && (span(&ys) - 12.0).abs() < 1e-3, "ccw {ccw}: {points:?}");
-            assert!((xs.iter().copied().fold(f32::MAX, f32::min) + 1.0).abs() < 1e-3, "stays centered");
         }
     }
 
     #[test]
-    fn contours_split_at_moves_and_closes() {
-        let verbs = [Verb::Move, Verb::Line, Verb::Quad, Verb::Close, Verb::Move, Verb::Curve, Verb::Move, Verb::Line];
-        let ranges: Vec<_> = contours(&verbs).collect();
-        assert_eq!(ranges, [0..4, 4..8, 8..10]);
+    fn full_hinting_keeps_every_letter_at_its_own_weight() {
+        // Diagonal and round letters came out up to 15% heavier than upright
+        // ones when each stem was snapped on its own.
+        let font = Font::new(FontData::Static(LITERATA)).unwrap();
+        let mut r = Rasterizer::default();
+        for size in [24, 28, 34, 42, 64] {
+            let hint = font.hinter(size).unwrap();
+            for weight16 in [0, 8, 16] {
+                for c in "hnmiluwyvsraeocdxbgkpt".chars() {
+                    let glyph = font.face().glyph_index(c).unwrap().0;
+                    let plain = r.rasterize(font.outlines(), &Job { size, ..job(glyph, None, Synthetic::default(), weight16) });
+                    let share = ink(&full(&mut r, &font, &hint, c, size, weight16)) as f32 / ink(&plain) as f32;
+                    assert!((0.9..1.1).contains(&share), "{c} at {size} px, weight {weight16}: {share}");
+                }
+            }
+        }
+    }
+
+    /// The ink's left and right edge from the pen, in px, from the coverage.
+    fn ink_span(b: &Bitmap) -> (f32, f32) {
+        let w = usize::from(b.width);
+        let column = |x: usize| b.coverage.iter().skip(x).step_by(w).copied().max().unwrap_or(0);
+        let first = (0..w).position(|x| column(x) > 0).unwrap();
+        let last = (0..w).rposition(|x| column(x) > 0).unwrap();
+        let left = f32::from(b.left) / 16.0;
+        let share = |x| f32::from(column(x)) / 255.0;
+        (left + first as f32 + 1.0 - share(first), left + last as f32 + share(last))
+    }
+
+    #[test]
+    fn full_hinting_leaves_each_letter_where_it_was() {
+        let font = Font::new(FontData::Static(LITERATA)).unwrap();
+        let mut r = Rasterizer::default();
+        let mut moved = 0;
+        for size in [24, 31, 34, 42] {
+            let hint = font.hinter(size).unwrap();
+            for c in "HIhnmil".chars() {
+                let glyph = font.face().glyph_index(c).unwrap().0;
+                let mut span = |hint: Option<&HintingInstance>| ink_span(&r.rasterize(font.outlines(), &Job { glyph, size, hint, fit_stems: hint.is_some(), synthetic: Synthetic::default(), weight16: 0 }));
+                let (plain, hinted) = (span(None), span(Some(&hint)));
+                let middle = |(a, b): (f32, f32)| (a + b) / 2.0;
+                assert!((middle(plain) - middle(hinted)).abs() < 0.2, "{c} at {size} px: {plain:?}, hinted {hinted:?}");
+                // Its own grid is off the pen's whole pixels.
+                moved += usize::from(hinted.0.fract().abs() > 0.1);
+            }
+        }
+        assert!(moved > 0, "no letter moved: the test proves nothing");
+    }
+
+    #[test]
+    fn thinning_keeps_the_crossbar_of_an_e() {
+        // An "e" keeps its crossbar at the lightest weight: three strokes
+        // down its middle.
+        let font = Font::new(FontData::Static(LITERATA)).unwrap();
+        let glyph = font.face().glyph_index('e').unwrap().0;
+        let mut r = Rasterizer::default();
+        for (size, fit_stems) in (24..=64).flat_map(|size| [(size, false), (size, true)]) {
+            let hint = font.hinter(size).unwrap();
+            let b = r.rasterize(font.outlines(), &Job { glyph, size, hint: Some(&hint), fit_stems, synthetic: Synthetic::default(), weight16: -16 });
+            let w = usize::from(b.width);
+            let column: Vec<u8> = b.coverage.iter().skip(w / 2).step_by(w).copied().collect();
+            assert_eq!(column.split(|&c| c < 128).filter(|s| !s.is_empty()).count(), 3, "{size} px, fitted {fit_stems}: {column:?}");
+        }
     }
 
     #[test]
@@ -398,14 +490,20 @@ mod tests {
             assert!(hinted.width > 10 && hinted.width.abs_diff(plain.width) <= 2);
         }
 
-        // Hinted, a small weight keeps the snapped heights: it only widens.
+        // Hinted, more weight grows up from the baseline: the feet stay
+        // where the hinter put them. Less weight leaves the heights alone.
         let options = HintingOptions { engine: Engine::Auto(None), target: Target::from(SmoothMode::Light) };
         let hint = HintingInstance::new(&outlines, Size::new(32.0), LocationRef::default(), options).unwrap();
-        let hinted = r.rasterize(&outlines, &job(o, Some(&hint), Synthetic::default(), 0));
-        let wider = r.rasterize(&outlines, &job(o, Some(&hint), Synthetic::default(), 4));
-        let rows = |b: &Bitmap| (0..b.height).filter(|&y| b.coverage[usize::from(y) * usize::from(b.width)..][..usize::from(b.width)].iter().any(|&c| c > 0)).count();
-        assert_eq!((wider.top, rows(&wider)), (hinted.top, rows(&hinted)));
-        assert!(ink(&wider) > ink(&hinted));
+        let mut at = |weight16| {
+            let b = r.rasterize(&outlines, &job(o, Some(&hint), Synthetic::default(), weight16));
+            let inked = |y: &u16| b.coverage[usize::from(*y) * usize::from(b.width)..][..usize::from(b.width)].iter().any(|&c| c > 3);
+            let rows: Vec<i16> = (0..b.height).filter(inked).map(|y| b.top - y.cast_signed()).collect();
+            (rows[0], *rows.last().unwrap(), ink(&b))
+        };
+        let (hinted, heavier, lighter) = (at(0), at(4), at(-4));
+        assert_eq!((heavier.0, heavier.1), (hinted.0 + 1, hinted.1));
+        assert_eq!((lighter.0, lighter.1), (hinted.0, hinted.1));
+        assert!(lighter.2 < hinted.2 && hinted.2 < heavier.2);
 
         let bold = r.rasterize(&outlines, &job(o, None, Synthetic { bold: true, oblique: false }, 0));
         assert!(ink(&bold) > ink(&plain) * 11 / 10, "made-up bold adds ink");

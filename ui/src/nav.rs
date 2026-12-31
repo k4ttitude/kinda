@@ -3372,7 +3372,7 @@ pub(super) mod tests {
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::Darkness, 10));
         assert_eq!(rendered(&mut ui), Some(Refresh::Screen), "grays change: a gray update");
-        assert_eq!(ui.engine().render().darkness, 60, "the engine draws with it at once");
+        assert_eq!(ui.engine().render().darkness, 10, "the engine draws with it at once");
         // Both ends stop, and a step past one redraws nothing.
         for _ in 0..20 {
             ui.act(Action::Step(Stepped::Darkness, 10));
@@ -3411,7 +3411,7 @@ pub(super) mod tests {
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::typography(0)));
         ui.act(Action::Choose(Stepped::Darkness));
-        ui.act(Action::Step(Stepped::Darkness, 20));
+        ui.act(Action::Step(Stepped::Darkness, 70));
         rendered(&mut ui);
         // Off: the engine follows at once, and the screen takes a gray
         // update, since it was drawn with gray edges.
@@ -3452,7 +3452,7 @@ pub(super) mod tests {
             assert_eq!(ui.engine().render(), ui.render);
         }
         // A block this firmware can't read (the one-stepper form this
-        // setting had for a day) is the default: on at 50%.
+        // setting had for a day) is the default.
         let mut ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", br#"{"render":{"antialias":{"On":20}}}"#)]));
         assert_eq!(ui.engine().render(), Render::default());
     }

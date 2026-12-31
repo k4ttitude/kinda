@@ -621,7 +621,9 @@ mod tests {
         assert_eq!(dark.len(), light.len());
         for (d, l) in dark.iter().zip(&light) {
             assert_eq!(d.0, l.0);
-            assert_eq!(u16::from(d.1.luma()) + u16::from(l.1.luma()), 15);
+            // Each within half the widest gap between two grays, 17%.
+            let ink = [d, l].map(|p| crate::gfx::INK_PCT[usize::from(p.1.luma())]).iter().sum::<u8>();
+            assert!((83..=117).contains(&ink), "{d:?} and {l:?}");
         }
     }
 

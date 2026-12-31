@@ -39,7 +39,14 @@ const WHITE: u8 = 0xFF;
 /// ramp put level 3 at 22% of the way from black to paper, 5 at 40%, 7 at 62%
 /// and 10 at 86% (CrossPoint's `kInkLevel`, measured on this panel). So a
 /// luma of 3 (20%) is level 3, 6 (40%) level 5, 11 (73%) level 8.
-pub const LEVEL: [u8; 16] = [0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10, 13, 15];
+///
+/// Luma 13 is the exception: level 11 is lighter than it means, and closes
+/// the widest gap in the grays of text.
+///
+/// That is how dark a gray looks, not how much light it takes away, so it
+/// suits pictures. Text needs the light: `INK_PCT` in the UI's `gfx`
+/// module has that for each luma, and goes with this table.
+pub const LEVEL: [u8; 16] = [0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 11, 13, 15];
 
 /// Four bits per pixel in panel order (gate row, then pixel).
 pub struct Gray {

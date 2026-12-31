@@ -146,16 +146,62 @@ const fn size_index(size: IconSize) -> usize {
     }
 }
 
+/// The ink the panel shows for each luma, in % of solid black: the light a
+/// pixel takes away beside a black stroke, not how dark it looks. Measured
+/// with the rack's camera after a page turn (2026-12-31): 1 px lines of each
+/// level next to 3 px of black, across and down, with the camera's own curve
+/// taken out. `kinda_panel::image::LEVEL` picks the level for a luma.
+///
+/// Glyph and icon edges have to go through this, or half-covered pixels print
+/// far too dark. Before, a pixel half covered showed 81% ink in the reader,
+/// so letters made of diagonals and curves, which are mostly edge pixels,
+/// came out 10 to 15% heavier than upright ones.
+pub(crate) const INK_PCT: [u8; 16] = [100, 98, 95, 87, 81, 81, 76, 64, 64, 63, 56, 56, 44, 27, 12, 0];
+
+/// The luma that shows the ink nearest to `pct` %, the darkest of equals.
+pub(crate) const fn luma_showing(pct: u8) -> u8 {
+    let (mut best, mut least_off) = (0, u8::MAX);
+    let mut luma = 0;
+    while luma < INK_PCT.len() {
+        let off = pct.abs_diff(INK_PCT[luma]);
+        if off < least_off {
+            // Below 16: fits.
+            (best, least_off) = (luma as u8, off);
+        }
+        luma += 1;
+    }
+    best
+}
+
+/// The luma that shows as much paper as `luma` shows ink, for white text on
+/// black. `15 - luma` isn't it: the grays aren't even, and letters inverted
+/// that way lose most of their edges.
+pub(crate) fn inverted(luma: u8) -> u8 {
+    const TABLE: [u8; 16] = {
+        let mut table = [0; 16];
+        let mut from = 0;
+        while from < 16 {
+            table[from] = luma_showing(100 - INK_PCT[from]);
+            from += 1;
+        }
+        table
+    };
+    TABLE[usize::from(luma & 0xF)]
+}
+
 /// The luma of each ink level of text in `ink` drawn on a fill of `paper`:
-/// level `n` blends the two, so a glyph's edge pixels lie between its color
-/// and what is behind it, whatever gray that is.
+/// a pixel covered by `n` 15ths shows that share of the text's ink and the
+/// rest of the fill's (`INK_PCT`), whatever grays they are.
 pub(crate) fn gray_levels(ink: Gray4, paper: Gray4) -> [u8; 16] {
-    let (fg, bg) = (u32::from(ink.luma()), u32::from(paper.luma()));
+    let shown = |color: Gray4| u32::from(INK_PCT[usize::from(color.luma())]);
+    let (fg, bg) = (shown(ink), shown(paper));
     let mut luma = [0u8; 16];
     for (level, out) in (0..16u32).zip(&mut luma) {
-        // At most 15: it blends two levels of 0 to 15.
-        *out = ((bg * (15 - level) + fg * level + 7) / 15) as u8;
+        // A blend of two percentages: at most 100.
+        *out = luma_showing(((bg * (15 - level) + fg * level + 7) / 15) as u8);
     }
+    // Two lumas can show the same ink: full cover keeps the color asked for.
+    luma[15] = ink.luma();
     luma
 }
 
@@ -180,6 +226,23 @@ fn gray_pixels(bits: &[u8], width: usize, height: usize, at: Point, luma: [u8; 1
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn the_ink_table_belongs_to_the_panels_levels() {
+        // `INK_PCT` was measured with these levels. After a change to them,
+        // measure it again (vault note "Kinda typography and render
+        // quality"), then update both.
+        assert_eq!(kinda_panel::image::LEVEL, [0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 11, 13, 15]);
+    }
+
+    #[test]
+    fn inverted_text_shows_as_much_paper_as_it_showed_ink() {
+        assert_eq!((inverted(0), inverted(15)), (15, 0));
+        for luma in 0..16u8 {
+            let ink = |l: u8| i32::from(INK_PCT[usize::from(l)]);
+            assert!((100 - ink(luma) - ink(inverted(luma))).abs() <= 8, "luma {luma} becomes {}", inverted(luma));
+        }
+    }
 
     #[test]
     fn dither_keeps_black_and_white_and_scales_grays() {
@@ -271,7 +334,10 @@ mod tests {
         let white = drawn(Icon::Gear, IconSize::M, PAPER);
         assert_eq!(black.len(), white.len());
         for (b, w) in black.iter().zip(&white) {
-            assert_eq!((b.0, 15 - b.1), *w);
+            assert_eq!(b.0, w.0);
+            // Each within half the widest gap between two grays, 17%.
+            let ink = INK_PCT[usize::from(b.1)] + INK_PCT[usize::from(w.1)];
+            assert!((83..=117).contains(&ink), "luma {} and {}", b.1, w.1);
         }
     }
 

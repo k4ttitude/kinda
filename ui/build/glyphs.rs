@@ -18,6 +18,11 @@ use skrifa::{
 };
 use zeno::{Command, Mask, Vector};
 
+#[path = "../src/fonts/outline.rs"]
+mod outline;
+
+use outline::Verb;
+
 /// How the auto-hinter snaps a glyph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hint {
@@ -57,14 +62,11 @@ pub fn hinter(font: &FontRef<'_>, size: f32, hint: Hint) -> Result<Option<Hintin
         .map_err(|e| format!("auto-hinter ({hint:?}) at {size} px: {e}"))
 }
 
-/// Ink for a coverage of `cov` (0 to 255): `1 - (1 - c)^k` as one of 16
-/// levels. `k` above 1 darkens the gray edges, as the reader's text darkness
-/// does, because e-paper prints light grays lighter than a screen does.
-pub fn ink_level(cov: u8, darkness: f32) -> u8 {
-    let c = f32::from(cov) / 255.0;
-    let ink = 1.0 - (1.0 - c).powf(darkness);
-    // In 0..=15 by construction.
-    (ink * 15.0).round().clamp(0.0, 15.0) as u8
+/// A coverage of `cov` (0 to 255) as one of 16 levels. `gfx::gray_levels`
+/// turns a level into the gray that shows that much ink.
+pub fn ink_level(cov: u8) -> u8 {
+    // At most 15.
+    ((u16::from(cov) * 15 + 127) / 255) as u8
 }
 
 /// Two levels to a byte, the first in the high nibble; rows padded to whole
@@ -77,11 +79,13 @@ pub fn pack_nibbles(levels: &[u8], width: usize) -> Vec<u8> {
 }
 
 /// Rasterizes `glyph` at `size` px with the pen `x_offset` px right of a
-/// whole pixel, hinted by `hint` if given, with the darkness curve applied.
+/// whole pixel, hinted by `hint` if given, its strokes `weight` px heavier.
+/// They grow up from the baseline, so the feet of the letters stay sharp.
+/// A weight that isn't whole pixels leaves a gray row on top, as in the reader.
 /// A glyph with an empty outline (space) gives `Ok(None)`. An error when
 /// the font has no outline entry for `glyph`, or the outline can't be
 /// scaled or hinted.
-pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&HintingInstance>, x_offset: f32, darkness: f32) -> Result<Option<Glyph>, String> {
+pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&HintingInstance>, x_offset: f32, weight: f32) -> Result<Option<Glyph>, String> {
     use skrifa::MetadataProvider;
     let outline = font.outline_glyphs().get(GlyphId::new(u32::from(glyph))).ok_or_else(|| format!("glyph {glyph}: the font has no outline for it"))?;
     let settings = match hint {
@@ -93,13 +97,17 @@ pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&Hintin
     if pen.points.is_empty() {
         return Ok(None);
     }
+    // It refuses to thin a stroke away: then the glyph stays where it is too.
+    let grown = weight != 0.0 && outline::embolden(&mut pen.points, &pen.verbs, &mut Vec::new(), weight, weight);
+    let lift = if grown { weight / 2.0 } else { 0.0 };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for p in &mut pen.points {
-        p.0 += x_offset;
-        x0 = x0.min(p.0);
-        x1 = x1.max(p.0);
-        y0 = y0.min(-p.1);
-        y1 = y1.max(-p.1);
+        p[0] += x_offset;
+        p[1] += lift;
+        x0 = x0.min(p[0]);
+        x1 = x1.max(p[0]);
+        y0 = y0.min(-p[1]);
+        y1 = y1.max(-p[1]);
     }
     if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
         return Err(format!("glyph {glyph} at {size} px: its outline has a point that isn't a finite number"));
@@ -113,7 +121,7 @@ pub fn rasterize(font: &FontRef<'_>, glyph: u16, size: f32, hint: Option<&Hintin
         .size(width as u32, height as u32)
         .offset(Vector::new(-left as f32, -top as f32))
         .render_into(&mut coverage, None);
-    let levels = coverage.iter().map(|&c| ink_level(c, darkness)).collect();
+    let levels = coverage.iter().map(|&c| ink_level(c)).collect();
     Ok(Some(trim(&Glyph { left, top: -top, width, height, levels })))
 }
 
@@ -177,50 +185,51 @@ pub fn kern_pairs(data: &[u8], size: f32) -> Result<Vec<(u16, i8)>, String> {
 /// An outline pen that keeps points (y up, px) and verbs.
 #[derive(Default)]
 struct Pen {
-    points: Vec<(f32, f32)>,
-    verbs: Vec<(u8, usize)>,
+    points: Vec<[f32; 2]>,
+    verbs: Vec<Verb>,
 }
 
 impl Pen {
     /// zeno commands, y down, from the points as they are now.
     fn commands(&self) -> Vec<Command> {
-        let v = |i: usize| Vector::new(self.points[i].0, -self.points[i].1);
+        let mut points = self.points.iter().map(|p| Vector::new(p[0], -p[1]));
+        let mut next = || points.next().expect("`push` stores each verb's points");
         self.verbs
             .iter()
-            .map(|&(verb, at)| match verb {
-                0 => Command::MoveTo(v(at)),
-                1 => Command::LineTo(v(at)),
-                2 => Command::QuadTo(v(at), v(at + 1)),
-                3 => Command::CurveTo(v(at), v(at + 1), v(at + 2)),
-                _ => Command::Close,
+            .map(|verb| match verb {
+                Verb::Move => Command::MoveTo(next()),
+                Verb::Line => Command::LineTo(next()),
+                Verb::Quad => Command::QuadTo(next(), next()),
+                Verb::Curve => Command::CurveTo(next(), next(), next()),
+                Verb::Close => Command::Close,
             })
             .collect()
     }
 
-    fn push(&mut self, verb: u8, pts: &[(f32, f32)]) {
-        self.verbs.push((verb, self.points.len()));
-        self.points.extend_from_slice(pts);
+    fn push(&mut self, verb: Verb, points: &[[f32; 2]]) {
+        self.verbs.push(verb);
+        self.points.extend_from_slice(points);
     }
 }
 
 impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.push(0, &[(x, y)]);
+        self.push(Verb::Move, &[[x, y]]);
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.push(1, &[(x, y)]);
+        self.push(Verb::Line, &[[x, y]]);
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.push(2, &[(cx0, cy0), (x, y)]);
+        self.push(Verb::Quad, &[[cx0, cy0], [x, y]]);
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.push(3, &[(cx0, cy0), (cx1, cy1), (x, y)]);
+        self.push(Verb::Curve, &[[cx0, cy0], [cx1, cy1], [x, y]]);
     }
 
     fn close(&mut self) {
-        self.push(4, &[]);
+        self.push(Verb::Close, &[]);
     }
 }

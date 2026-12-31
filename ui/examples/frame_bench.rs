@@ -3,7 +3,7 @@
 //! `Epd::scan_rewriting` rebuilds for each phase of the trimmed GC16.
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example frame_bench -- BOOK.epub [--toc I] [--size PX] [--line-height PCT] [--margins T B L R] [--pages N] [--aa on|off] [--dump DIR]
+//! cargo run -p kinda-ui --release --example frame_bench -- BOOK.epub [--toc I] [--size PX] [--line-height PCT] [--margins T B L R] [--pages N] [--aa on|off] [--hinting off|light|full] [--weight 16THS] [--darkness PCT] [--font FILE] [--dump DIR]
 //! ```
 //!
 //! On the device `schedule::phase_period` sets a phase's length from the
@@ -30,10 +30,10 @@ use kinda_panel::{
     schedule, waveform,
 };
 use kinda_ui::{
-    fonts::Family,
+    fonts::{Family, Source},
     reader::{
         Reader,
-        engine::{FontEngine, Render},
+        engine::{FontEngine, Hinting, Render},
         layout::{Margins, Settings},
     },
     storage::{Storage, StorageError},
@@ -75,10 +75,29 @@ impl Storage for Mem {
 /// Repeats of each turn's build, for a steady time.
 const REPEATS: u32 = 20;
 
+/// `--hinting`'s value.
+fn hinting(name: &str) -> Result<Hinting, String> {
+    match name {
+        "off" => Ok(Hinting::Off),
+        "light" => Ok(Hinting::Light),
+        "full" => Ok(Hinting::Full),
+        other => Err(format!("--hinting takes off, light or full, not {other:?}")),
+    }
+}
+
+/// The font in `file` as a family of one face, or the built-in one.
+fn family(file: Option<&str>, storage: &mut Mem) -> Result<Family, Box<dyn Error>> {
+    let Some(file) = file else { return Ok(Family::builtin()) };
+    storage.0.insert(String::from("/font"), std::fs::read(file)?);
+    Ok(Family { name: String::from("bench"), faces: [Some(Source::Card(String::from("/font"))), None, None, None] })
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let book = args.next().ok_or("give an EPUB or TXT path")?;
-    let (mut toc, mut size, mut pages, mut antialias, mut dump) = (None, 32, 14, true, None);
+    let (mut toc, mut size, mut pages, mut dump) = (None, 32, 14, None);
+    let mut render = Render::default();
+    let mut font: Option<String> = None;
     let mut settings = Settings::default();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -92,12 +111,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--pages" => pages = value()?.parse()?,
             "--aa" => {
-                antialias = match value()?.as_str() {
+                render.antialias = match value()?.as_str() {
                     "on" => true,
                     "off" => false,
                     other => return Err(format!("--aa takes on or off, not {other:?}").into()),
                 }
             }
+            "--hinting" => render.hinting = hinting(&value()?)?,
+            "--darkness" => render.darkness = value()?.parse()?,
+            "--font" => font = Some(value()?),
+            "--weight" => render.weight16 = value()?.parse()?,
             "--dump" => dump = Some(value()?),
             other => return Err(format!("unknown argument {other:?}").into()),
         }
@@ -107,8 +130,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut storage = Mem([(path.clone(), std::fs::read(&book)?)].into_iter().collect());
     // The device's defaults: built-in font, `Settings` and `Render` as shipped.
     let settings = Settings { size, ..settings };
-    let engine = FontEngine::load(&mut storage, &Family::builtin()).map_err(|e| format!("{e:?}"))?;
-    engine.set_render(Render { antialias, ..Render::default() });
+    let family = family(font.as_deref(), &mut storage)?;
+    let engine = FontEngine::load(&mut storage, &family).map_err(|e| format!("{e:?}"))?;
+    engine.set_render(render);
     let mut reader = Reader::open(&mut storage, &path, settings, Rc::new(engine)).map_err(|e| format!("{e:?}"))?;
     if let Some(i) = toc {
         reader.go_to_toc(&mut storage, i).map_err(|e| format!("{e:?}"))?;

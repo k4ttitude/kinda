@@ -6,8 +6,10 @@
 //! - A loaded font keeps the whole file in memory (PSRAM on the device):
 //!   shaping reads GSUB, GPOS and outlines all over the file. Literata stays
 //!   in flash and costs no RAM.
+//! - `outline`: a glyph's points, and heavier or lighter strokes.
 //! - `raster`: outlines to anti-aliased bitmaps.
 
+mod outline;
 pub mod raster;
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
@@ -288,13 +290,12 @@ impl Font {
         &self.cell.borrow_dependent().outlines
     }
 
-    /// A hinter for this font at `size` px, `light` (vertical only) or full
-    /// (both axes). Always FreeType's auto-hinter, as CrossPoint and dpReader
-    /// force it: a font's own TrueType hints target Windows screens.
-    pub fn hinter(&self, size: u16, light: bool) -> Option<HintingInstance> {
+    /// A hinter for this font at `size` px, vertical only. Always FreeType's
+    /// auto-hinter, as CrossPoint and dpReader force it: a font's own
+    /// TrueType hints target Windows screens.
+    pub fn hinter(&self, size: u16) -> Option<HintingInstance> {
         let styles = self.styles.get_or_init(|| GlyphStyles::new(self.outlines())).clone();
-        let mode = if light { SmoothMode::Light } else { SmoothMode::Normal };
-        let options = HintingOptions { engine: Engine::Auto(Some(styles)), target: Target::from(mode) };
+        let options = HintingOptions { engine: Engine::Auto(Some(styles)), target: Target::from(SmoothMode::Light) };
         HintingInstance::new(self.outlines(), Size::new(f32::from(size)), LocationRef::default(), options).ok()
     }
 
@@ -395,6 +396,34 @@ mod tests {
         assert_eq!(fallback([true, false, true, false], Face::BoldItalic), (Face::Bold, syn(true, false)));
         assert_eq!(fallback([true, true, false, false], Face::BoldItalic), (Face::Italic, syn(false, true)));
         assert_eq!(fallback([true; 4], Face::BoldItalic), (Face::BoldItalic, syn(false, false)));
+    }
+
+    #[test]
+    fn a_damaged_font_hints_and_draws_within_bounds() {
+        // Damaged outlines, not tables: those fail to parse already.
+        let whole = Font::new(FontData::Static(LITERATA[0])).unwrap();
+        let glyf = whole.face().raw_face().table_records.into_iter().find(|t| t.tag.to_bytes() == *b"glyf").unwrap();
+        let (from, to) = (glyf.offset as usize, (glyf.offset + glyf.length) as usize);
+        let mut changed = 0;
+        for (stride, mask) in [(5, 0xFF), (13, 0x80), (37, 0x41), (101, 0xFF)] {
+            let mut bytes = LITERATA[0].to_vec();
+            for b in bytes[from..to].iter_mut().step_by(stride) {
+                *b ^= mask;
+            }
+            let font = Font::new(FontData::Owned(bytes.into())).unwrap();
+            let mut raster = raster::Rasterizer::default();
+            for size in [24, 35, 64] {
+                let Some(hint) = font.hinter(size) else { continue };
+                for (c, weight16) in "hnmiloeW".chars().flat_map(|c| [(c, 0), (c, -16)]) {
+                    let glyph = font.face().glyph_index(c).unwrap().0;
+                    let job = raster::Job { glyph, size, hint: Some(&hint), fit_stems: true, synthetic: Synthetic::default(), weight16 };
+                    let b = raster.rasterize(font.outlines(), &job);
+                    assert!(b.width <= 4 * size && b.height <= 4 * size, "{c} at {size} px: {} by {}", b.width, b.height);
+                    changed += usize::from(b != raster.rasterize(whole.outlines(), &job));
+                }
+            }
+        }
+        assert!(changed > 50, "the damage doesn't show: the test proves nothing");
     }
 
     #[test]

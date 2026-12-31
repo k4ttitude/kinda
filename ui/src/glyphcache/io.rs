@@ -23,7 +23,8 @@ pub struct GlyphKey {
 pub struct Bitmap {
     pub width: u16,
     pub height: u16,
-    /// Left edge of the bitmap, from the pen, in px.
+    /// Left edge of the bitmap, from the pen, in 1/16 px: full hinting moves
+    /// ink by parts of a pixel, and the pen makes up for it.
     pub left: i16,
     /// Rows from the baseline up to the bitmap's top row.
     pub top: i16,

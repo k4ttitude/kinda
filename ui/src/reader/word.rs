@@ -14,7 +14,7 @@ use embedded_graphics::{
 };
 
 use super::{Reader, layout, nfc};
-use crate::{SCREEN_SIZE, gfx::PAPER};
+use crate::{SCREEN_SIZE, gfx::{PAPER, inverted}};
 
 /// How far past a line's text a finger still means its last word, in px.
 const REACH_PX: i32 = 12;
@@ -291,7 +291,7 @@ impl DrawTarget for Inverted<'_> {
                 continue;
             }
             if let Some(slot) = run.get_mut(n) {
-                *slot = Pixel(p, Gray4::new(15 - color.luma()));
+                *slot = Pixel(p, Gray4::new(inverted(color.luma())));
                 n += 1;
             }
             if n == RUN {
@@ -308,7 +308,7 @@ impl DrawTarget for Inverted<'_> {
         for y in area.rows() {
             let cut = cut(&self.area, y);
             let row = Rectangle::new(Point::new(self.area.top_left.x + cut, y), Size::new(self.area.size.width.saturating_sub(2 * cut.unsigned_abs()), 1));
-            self.to.fill(&row.intersection(&area), Gray4::new(15 - color.luma()));
+            self.to.fill(&row.intersection(&area), Gray4::new(inverted(color.luma())));
         }
         Ok(())
     }
@@ -465,7 +465,7 @@ mod tests {
         for (i, (&was, &is)) in page.0.iter().zip(&marked.0).enumerate() {
             let p = Point::new((i % 684) as i32, (i / 684) as i32);
             let inside = area.contains(p) && area.columns().start + cut(&area, p.y) <= p.x && p.x < area.columns().end - cut(&area, p.y);
-            assert_eq!(is, if inside { 15 - was } else { was }, "{p:?}");
+            assert_eq!(is, if inside { inverted(was) } else { was }, "{p:?}");
         }
         assert!(marked.0.contains(&INK.luma()));
     }

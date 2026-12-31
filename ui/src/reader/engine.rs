@@ -30,6 +30,7 @@ use crate::{
         self, Family, Font, FontError,
         raster::{self, Coverage, Job, Rasterizer, Synthetic},
     },
+    gfx,
     glyphcache::{self, FontId, GlyphCache, GlyphKey},
     storage::Storage,
 };
@@ -140,26 +141,26 @@ const IGNORABLE: [char; 7] = ['\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{
 /// How glyph outlines are hinted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hinting {
-    /// The default until the glyph cache (exercise 4) exists: without it,
-    /// every draw hints every glyph again, about 1.7 ms each on the device,
-    /// which makes a page draw 1.3 s against 0.37 s unhinted.
-    #[default]
+    /// The font's own shapes: edges fall anywhere in a pixel.
     Off,
-    /// Vertical only: heights and horizontal stems snap (dpReader). Costs
-    /// less than `Full`, and `Full` moves stems sideways without the pen
-    /// following, so letter gaps vary by up to a pixel.
+    /// Vertical only: heights and horizontal stems snap (dpReader). Vertical
+    /// stems keep their fractions, so the two strokes of an "n" get different
+    /// gray edges and look uneven.
     Light,
-    /// Both axes: vertical stems snap too (CrossPoint's runtime fonts).
+    /// Light, and each letter is moved by up to half a pixel and stretched by
+    /// up to 7%, as one piece, so that its upright stems start on whole pixels: sharp
+    /// stems, with curves, joins and weights as designed.
+    #[default]
     Full,
 }
 
 /// How text turns into ink: the typography panel's anti-aliasing, text
-/// darkness, weight and hinting. Edges use all 16 grays (dpReader's way,
+/// darkness, weight and hinting. Edges use many grays (dpReader's way,
 /// which I preferred on the panel to CrossPoint's 4 tones on 2026-12-08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Render {
-    /// Smooth letter edges with the 16 grays (true), or draw text in black
+    /// Smooth letter edges with grays (true), or draw text in black
     /// and white only, cut at `THRESHOLD`. A `bool` like the other
     /// typography toggles (`Settings::hyphenate`, `book_fonts`): it is an
     /// on/off switch with nothing else to say, and both values are valid
@@ -168,7 +169,9 @@ pub struct Render {
     /// Text darkness, `DARKNESS` (0 to 100 %). Coverage `c` becomes ink
     /// `1 - (1 - c)^k`, with `k = 1 + darkness / 50`, so from 1 (0%,
     /// coverage as is) to 3 (100%): edges darken, solid stems and paper
-    /// stay. 50% is `k = 2`, dpReader's "text contrast" curve. It only
+    /// stay. 50% is `k = 2`, dpReader's "text contrast" curve. The default
+    /// is 0%: more makes diagonal and round letters heavier than upright
+    /// ones, and the weight doesn't. It only
     /// shows while `antialias` is on, and is kept while it's off, so
     /// turning anti-aliasing back on brings the same look back.
     pub darkness: u8,
@@ -179,7 +182,7 @@ pub struct Render {
 
 impl Default for Render {
     fn default() -> Self {
-        Self { antialias: true, darkness: 50, weight16: 0, hinting: Hinting::Off }
+        Self { antialias: true, darkness: 0, weight16: 0, hinting: Hinting::Full }
     }
 }
 
@@ -210,7 +213,7 @@ impl Render {
     }
 }
 
-/// Luma for each coverage value (255 is ink, 0 paper): one of the 16 grays
+/// Luma for each coverage value (255 is ink, 0 paper): one of the grays
 /// after the darkness curve, or with no `darkness` (anti-aliasing off)
 /// thresholded to black and white. Darkness only changes grays, so
 /// black-and-white text keeps its weight.
@@ -221,10 +224,9 @@ fn luma_table(darkness: Option<u8>) -> [u8; 256] {
     };
     let k = 1.0 + f32::from(darkness.clamp(*DARKNESS.start(), *DARKNESS.end())) / 50.0;
     core::array::from_fn(|c| {
-        let ink = 1.0 - libm::powf(1.0 - c as f32 / 255.0, k);
-        // The panel maps this luma (paper share) to its measured level.
-        // `ink` is within 0 to 1, so the cast gets 0 to 15.
-        libm::roundf(15.0 * (1.0 - ink)) as u8
+        let ink = 100.0 * (1.0 - libm::powf(1.0 - c as f32 / 255.0, k));
+        // Within 0 to 100, so the cast fits.
+        gfx::luma_showing(libm::roundf(ink) as u8)
     })
 }
 
@@ -276,15 +278,16 @@ impl Band {
         self.baseline = Some(baseline);
     }
 
-    /// Adds `b`, its pen at `x` on the line's baseline shifted down by `dy`.
+    /// Adds `b`, its pen at `x16` (1/16 px) on the line's baseline shifted
+    /// down by `dy`, at the nearest whole pixel.
     /// Pixels outside the band are dropped.
-    fn add(&mut self, b: Coverage<'_>, x: i32, dy: i32) {
+    fn add(&mut self, b: Coverage<'_>, x16: i32, dy: i32) {
         let Some(baseline) = self.baseline else { return };
         let w = usize::from(b.width);
         if w == 0 {
             return;
         }
-        let left = x + i32::from(b.left);
+        let left = (x16 + i32::from(b.left) + 8).div_euclid(16);
         let top = baseline + dy - i32::from(b.top) - self.top;
         let x0 = left.clamp(0, self.width as i32) as usize;
         let x1 = (left + w as i32).clamp(0, self.width as i32) as usize;
@@ -601,16 +604,14 @@ impl FontEngine {
     /// Makes sure `hinters` has one for `font` at `px`, if hinting is on.
     /// Returns its index, or `None` to draw unhinted.
     fn hinter(&self, font: usize, px: u16) -> Option<usize> {
-        let light = match self.render.get().hinting {
-            Hinting::Off => return None,
-            Hinting::Light => true,
-            Hinting::Full => false,
-        };
+        if self.render.get().hinting == Hinting::Off {
+            return None;
+        }
         let mut hinters = self.hinters.borrow_mut();
         if let Some(i) = hinters.iter().position(|(f, p, _)| (*f, *p) == (font, px)) {
             return hinters[i].2.is_some().then_some(i);
         }
-        let hinter = self.with_font(font, |f| f.hinter(px, light));
+        let hinter = self.with_font(font, |f| f.hinter(px));
         // Body and heading sizes of a few faces; more means old sizes.
         if hinters.len() >= 16 {
             hinters.clear();
@@ -900,18 +901,20 @@ impl TextEngine for FontEngine {
         if band.baseline.is_none() {
             band.open(y, px, target.bounding_box().size.width as usize);
         }
-        let x = (x16 + i32::from(glyph.x_offset16) + 8).div_euclid(16);
+        // The bitmap's left edge joins in before the rounding: under full
+        // hinting it isn't on a whole pixel.
+        let x16 = x16 + i32::from(glyph.x_offset16);
         let dy = -(i32::from(glyph.y_offset16) + 8).div_euclid(16);
         let (_, slot) = self.slot(glyph.family, style.face);
         let key = GlyphKey { font: slot.id(), glyph: glyph.id, size: px as u16 };
         match self.cache.borrow_mut().as_mut() {
             Some(cache) => {
                 let bitmap = cache.get(key, |k| self.rasterize(slot, k, |c| c.to_bitmap()));
-                band.add(Coverage::from(&*bitmap), x, dy);
+                band.add(Coverage::from(&*bitmap), x16, dy);
             }
             // No cache: straight from the rasterizer's buffer, so a glyph
             // allocates nothing (see `Rasterizer`).
-            None => self.rasterize(slot, key, |c| band.add(c, x, dy)),
+            None => self.rasterize(slot, key, |c| band.add(c, x16, dy)),
         }
         Ok(())
     }
@@ -933,7 +936,7 @@ impl FontEngine {
             glyph: key.glyph,
             size: key.size,
             hint: at.and_then(|i| hinters[i].2.as_ref()),
-            snap_x: render.hinting == Hinting::Full,
+            fit_stems: render.hinting == Hinting::Full,
             synthetic: slot.synthetic,
             weight16: render.weight16,
         };
@@ -1117,9 +1120,9 @@ mod tests {
     fn darkness_darkens_edges_but_keeps_ends() {
         let table = |darkness| luma_table(Some(darkness));
         let (light, mid, dark) = (table(0), table(50), table(100));
-        assert_eq!(light[128], 7, "linear at 0%");
+        assert_eq!(gfx::INK_PCT[usize::from(light[128])], 56, "0%: the gray nearest to half ink");
         // 50% is dpReader's curve, k = 2: half coverage is 3/4 ink.
-        assert_eq!(mid[128], 4);
+        assert_eq!(gfx::INK_PCT[usize::from(mid[128])], 76);
         for t in [&light, &mid, &dark] {
             assert_eq!((t[0], t[255]), (15, 0));
             assert!(t.windows(2).all(|w| w[0] >= w[1]), "more coverage is never lighter");
@@ -1134,10 +1137,10 @@ mod tests {
         assert!(off.iter().all(|&l| l == 0 || l == 15));
         assert_eq!((off[0], off[255]), (15, 0));
         assert!(off.windows(2).all(|w| w[0] >= w[1]));
-        // All 16 lumas show up in a 16-gray table.
+        // Every luma but the three that show as much ink as a darker one.
         let mut used = light.to_vec();
         used.dedup();
-        assert_eq!(used.len(), 16);
+        assert_eq!(used.len(), 13);
     }
 
     #[test]
@@ -1163,6 +1166,18 @@ mod tests {
         for bad in [r#"{"darkness":300}"#, r#"{"darkness":-1}"#, r#"{"darkness":"dark"}"#, r#"{"antialias":"yes"}"#, r#"{"antialias":3}"#, r#"{"antialias":{"On":50}}"#] {
             assert!(serde_json::from_str::<Render>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_pixel_shows_as_much_ink_as_it_is_covered() {
+        let table = luma_table(Some(0));
+        for (c, &luma) in table.iter().enumerate() {
+            let (covered, shows) = (c as f32 / 2.55, f32::from(gfx::INK_PCT[usize::from(luma)]));
+            // Half the widest gap between two of the panel's grays.
+            assert!((covered - shows).abs() <= 8.6, "{covered}% covered shows {shows}%");
+        }
+        assert_eq!((table[0], table[255]), (15, 0));
+        assert!(gfx::INK_PCT.is_sorted_by(|a, b| a >= b));
     }
 
     #[test]
@@ -1304,7 +1319,7 @@ mod tests {
         let e = FontEngine::builtin();
         e.set_book(vec![book_sans(1)]);
         let s = style(Face::Italic, 32);
-        for hinting in [Hinting::Off, Hinting::Light] {
+        for hinting in [Hinting::Off, Hinting::Light, Hinting::Full] {
             e.set_render(Render { hinting, ..e.render() });
             let held = e.book.borrow_mut();
             let canvas = draw(&e, s, "Hello, Tiếng Việt", 10);

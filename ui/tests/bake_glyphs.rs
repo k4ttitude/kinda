@@ -1,5 +1,7 @@
 //! Host tests for the bake-time glyph code `build.rs` uses (`build/glyphs.rs`).
 
+extern crate alloc;
+
 #[path = "../build/glyphs.rs"]
 mod glyphs;
 
@@ -13,15 +15,24 @@ fn glyph_id(font: &FontRef<'_>, c: char) -> u16 {
 }
 
 #[test]
-fn ink_level_spans_paper_to_ink_and_darkens_edges() {
-    assert_eq!((ink_level(0, 2.0), ink_level(255, 2.0)), (0, 15));
-    // A darker curve gives the same coverage more ink, never less.
-    for cov in 0..=255u8 {
-        assert!(ink_level(cov, 2.0) >= ink_level(cov, 1.0), "coverage {cov}");
-        assert!(cov == 255 || ink_level(cov, 2.0) <= ink_level(cov + 1, 2.0), "monotonic at {cov}");
-    }
-    assert_eq!(ink_level(128, 1.0), 8);
-    assert!(ink_level(128, 2.0) > 8);
+fn ink_level_is_the_coverage_in_16_steps() {
+    assert_eq!([0, 8, 9, 128, 246, 247, 255].map(ink_level), [0, 0, 1, 8, 14, 15, 15]);
+    assert!((0..255u8).all(|cov| ink_level(cov) <= ink_level(cov + 1)));
+}
+
+#[test]
+fn weight_grows_strokes_up_from_the_baseline() {
+    let font = FontRef::new(INTER).expect("Inter");
+    let l = glyph_id(&font, 'l');
+    let hint = glyphs::hinter(&font, 30.0, Hint::Light).expect("Inter hints");
+    let draw = |weight| rasterize(&font, l, 30.0, hint.as_ref(), 0.0, weight).expect("an l draws").expect("an l has an outline");
+    let (plain, heavy) = (draw(0.0), draw(1.0));
+    // A pixel wider and a pixel higher, on the same baseline.
+    assert_eq!(heavy.top, plain.top + 1);
+    assert_eq!(heavy.top - i32::try_from(heavy.height).expect("fits"), plain.top - i32::try_from(plain.height).expect("fits"));
+    let ink = |g: &glyphs::Glyph| g.levels.iter().map(|&v| f32::from(v)).sum::<f32>() / 15.0;
+    let row = ink(&heavy) / heavy.height as f32 - ink(&plain) / plain.height as f32;
+    assert!((row - 1.0).abs() < 0.1, "each row got {row} px more ink");
 }
 
 #[test]
@@ -47,7 +58,7 @@ fn rasterized_glyphs_have_ink_and_a_blank_space() {
     for hint in [Hint::Off, Hint::Light, Hint::Full] {
         let instance = glyphs::hinter(&font, 30.0, hint).expect("Inter hints");
         assert_eq!(instance.is_none(), hint == Hint::Off);
-        let g = rasterize(&font, l, 30.0, instance.as_ref(), 0.0, 2.0).expect("an l draws").expect("an l has an outline");
+        let g = rasterize(&font, l, 30.0, instance.as_ref(), 0.0, 0.5).expect("an l draws").expect("an l has an outline");
         assert_eq!(g.levels.len(), g.width * g.height);
         // A letter l is a tall thin stem: taller than wide, with full-ink pixels.
         assert!(g.height > 3 * g.width, "{hint:?}: {}x{}", g.width, g.height);
@@ -55,14 +66,14 @@ fn rasterized_glyphs_have_ink_and_a_blank_space() {
         // Trimmed: every edge row and column holds ink.
         assert!(g.levels[..g.width].iter().any(|&v| v != 0) && g.levels[g.levels.len() - g.width..].iter().any(|&v| v != 0));
     }
-    assert_eq!(rasterize(&font, glyph_id(&font, ' '), 30.0, None, 0.0, 2.0), Ok(None));
+    assert_eq!(rasterize(&font, glyph_id(&font, ' '), 30.0, None, 0.0, 0.5), Ok(None));
 }
 
 #[test]
 fn a_failed_step_is_an_error_that_names_it() {
     let font = FontRef::new(INTER).expect("Inter");
     // A glyph id past the font's last: no outline, not a blank glyph.
-    let error = rasterize(&font, u16::MAX, 30.0, None, 0.0, 2.0).expect_err("no such glyph");
+    let error = rasterize(&font, u16::MAX, 30.0, None, 0.0, 0.5).expect_err("no such glyph");
     assert!(error.contains("65535") && error.contains("no outline"), "{error}");
     // Bytes that aren't a font: no silent empty kerning table.
     for garbage in [&b""[..], &b"not a font"[..], &INTER[..64]] {
@@ -76,7 +87,7 @@ fn a_sub_pixel_shift_moves_the_ink_right() {
     let font = FontRef::new(INTER).expect("Inter");
     let l = glyph_id(&font, 'l');
     let centre = |x_offset: f32| {
-        let g = rasterize(&font, l, 30.0, None, x_offset, 1.0).expect("an l draws").expect("an l has an outline");
+        let g = rasterize(&font, l, 30.0, None, x_offset, 0.0).expect("an l draws").expect("an l has an outline");
         let (mut sum, mut ink) = (0.0f32, 0.0f32);
         for (i, &v) in g.levels.iter().enumerate() {
             sum += (g.left as f32 + (i % g.width) as f32) * f32::from(v);

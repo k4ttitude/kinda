@@ -128,8 +128,8 @@ impl DrawTarget for Count {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let book = args.next().ok_or("give an EPUB or TXT path")?;
-    // Hinting off by default, as the device ships.
-    let (mut font, mut size, mut pages, mut hinting, mut at) = (None, 42, 20, Hinting::Off, 0.0);
+    // The device's default hinting.
+    let (mut font, mut size, mut pages, mut hinting, mut at) = (None, 42, 20, Hinting::default(), 0.0);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {

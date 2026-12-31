@@ -17,6 +17,8 @@
 
 #![expect(clippy::unwrap_used, reason = "build script: a panic stops the build with its message")]
 
+extern crate alloc;
+
 #[path = "build/glyphs.rs"]
 #[expect(dead_code, reason = "the build bakes with light hinting; tests/bake_glyphs.rs uses every variant")]
 mod glyphs;
@@ -56,14 +58,19 @@ const FONTS: &[(&str, &str, u32, Chars)] = &[
 /// Icon sizes from `design/kinda.css`: `i-s`, `i`, `i-l`, `i-xl`.
 const ICON_SIZES: [(&str, u32); 4] = [("S", 30), ("M", 40), ("L", 48), ("Xl", 96)];
 
+/// How much heavier an icon's strokes are than the design's, in px. As with
+/// `TEXT_STYLE`'s weight, it makes up for the ink that edges lost when their
+/// grays became true, so icons don't look thin beside the text.
+const ICON_WEIGHT_PX: f32 = 0.3;
+
 /// How the UI's text is drawn, decided at build time.
 #[derive(Clone, Copy)]
 struct TextStyle {
     hint: glyphs::Hint,
     /// Sub-pixel pen positions baked per glyph (the pen rounds to 1/phases px).
     phases: u8,
-    /// Exponent of the darkness curve (see `glyphs::ink_level`).
-    darkness: f32,
+    /// How much heavier the strokes are than Inter's, in px.
+    weight: f32,
     /// Apply the font's kerning pairs.
     kern: bool,
 }
@@ -71,8 +78,10 @@ struct TextStyle {
 /// The chosen look, from side-by-side shots in the simulator (vault note
 /// `Kinda UI font rendering`): light hinting with four pen positions
 /// matches Inter in a browser best; full hinting with one position spaced
-/// letters unevenly. Darkness 2 is the reader's default text darkness.
-const TEXT_STYLE: TextStyle = TextStyle { hint: glyphs::Hint::Light, phases: 4, darkness: 2.0, kern: true };
+/// letters unevenly. Half a pixel heavier gives as much ink as the darkness
+/// curve did that text had until 2026-12-31, and gives it to all strokes
+/// alike: the curve only darkened edges, so diagonals and curves got more.
+const TEXT_STYLE: TextStyle = TextStyle { hint: glyphs::Hint::Light, phases: 4, weight: 0.5, kern: true };
 
 fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -81,6 +90,7 @@ fn main() {
     let icons_dir = manifest.join("../design/icons");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build/glyphs.rs");
+    println!("cargo::rerun-if-changed=src/fonts/outline.rs");
     println!("cargo::rerun-if-changed={}", fonts_dir.display());
     println!("cargo::rerun-if-changed={}", icons_dir.display());
     let art = manifest.join("../design/logo/kinda-art.svg");
@@ -226,7 +236,7 @@ fn bake_fonts(dir: &Path, out: &Path, code: &mut String, fonts: &[(&str, &str, u
             assert!(c.is_ascii() == (index < 95), "ASCII comes first: {c:?}");
             for phase in 0..if c.is_ascii() { style.phases } else { 1 } {
                 let x_offset = f32::from(phase) / f32::from(style.phases);
-                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, style.darkness).unwrap_or_else(|e| panic!("{file}, {c:?}: {e}"));
+                let g = glyphs::rasterize(&skrifa_font, id, px, hinter.as_ref(), x_offset, style.weight).unwrap_or_else(|e| panic!("{file}, {c:?}: {e}"));
                 // A blank glyph (a space) is an empty bitmap.
                 let g = g.unwrap_or(glyphs::Glyph { left: 0, top: 0, width: 0, height: 0, levels: Vec::new() });
                 let offset = bits.len();
@@ -335,11 +345,14 @@ fn bake_icons(dir: &Path, fonts: &Path, out: &Path, code: &mut String) {
                 c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
             })
             .collect();
-        let tree = resvg::usvg::Tree::from_data(&fs::read(path).unwrap(), &options)
-            .unwrap_or_else(|e| panic!("{stem}.svg: {e}"));
+        let svg = fs::read_to_string(path).unwrap_or_else(|e| panic!("{stem}.svg: {e}"));
         writeln!(variants, "    {variant},").unwrap();
         let mut offsets = Vec::new();
         for (_, size) in ICON_SIZES {
+            // In the icons' own units, 24 to a side.
+            let stroke = format!("stroke-width=\"{}\"", 2.0 + ICON_WEIGHT_PX * 24.0 / size as f32);
+            let tree = resvg::usvg::Tree::from_str(&svg.replace("stroke-width=\"2\"", &stroke), &options)
+                .unwrap_or_else(|e| panic!("{stem}.svg: {e}"));
             offsets.push(bits.len());
             bits.extend(raster_icon(&tree, size));
         }
