@@ -110,14 +110,14 @@ fn saved<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, i: u
         return;
     };
     frame.header(&access.ssid.name(), true);
-    frame.facts(&[(s::WIFI_SECURITY, if access.password.is_some() { s::WIFI_WITH_PASSWORD } else { s::WIFI_OPEN }), (s::WIFI_PASSWORD, stored(net, access.password.is_some()))]);
+    frame.facts(&[(s::WIFI_SECURITY, if access.password.is_some() { s::WIFI_WITH_PASSWORD } else { s::WIFI_OPEN }), (s::WIFI_PASSWORD, stored(access.password.is_some(), net.is_saved(&access.ssid)))]);
     buttons(frame, &[(s::WIFI_CONNECT, None, true, Action::Net(Do::Connect(i))), (s::WIFI_FORGET, Some(Icon::Trash), false, Action::Net(Do::Forget(i)))]);
     foot_note(frame, s::WIFI_CONNECT_NOTE);
 }
 
 /// Where a saved password is.
-fn stored(net: &Net, has_password: bool) -> &'static str {
-    match (has_password, net.can_seal()) {
+fn stored(has_password: bool, on_card: bool) -> &'static str {
+    match (has_password, on_card) {
         (false, _) => s::WIFI_PASSWORD_NONE,
         (true, true) => s::WIFI_PASSWORD_SEALED,
         (true, false) => s::WIFI_PASSWORD_IN_MEMORY,

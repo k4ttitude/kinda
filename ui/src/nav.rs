@@ -1020,6 +1020,7 @@ impl<S: Storage> Ui<S> {
         self.save_device();
         self.save_status_bar();
         self.save_dictionary();
+        self.save_net();
     }
 
     /// Saves the typography and a picked font if they changed. A failed read

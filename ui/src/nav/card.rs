@@ -105,6 +105,7 @@ impl<S: Storage> Ui<S> {
                 self.device_unsaved = DeviceChanges::NONE;
                 self.status_bar_unsaved = Changes::default();
                 self.dictionary.forget_unsaved();
+                self.net.forget_unsaved();
                 self.start_over(storage);
             }
             Came::Same => {

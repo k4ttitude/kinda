@@ -175,7 +175,9 @@ impl Settings {
         let opened = file.sealed.as_deref().and_then(from_hex).zip(key).and_then(|(sealed, key)| key.open(&sealed)).map(Zeroizing::new);
         let private = opened.and_then(|json| serde_json::from_slice::<Private>(&json).ok());
         let locked = if private.is_some() { None } else { file.sealed };
-        Ok(Self { zone_min: file.zone_min, private: private.unwrap_or_default(), locked })
+        // A hand-edited zone may be anything.
+        let zone_min = file.zone_min.filter(|&zone| zones().any(|z| z == zone));
+        Ok(Self { zone_min, private: private.unwrap_or_default(), locked })
     }
 
     /// Writes the card. Without a `key` the private part isn't written: it
@@ -193,15 +195,52 @@ impl Settings {
         storage.write(PATH, &json)
     }
 
-    /// Puts `access` first, in place of what was known of that network.
-    pub fn remember(&mut self, access: Access) {
-        self.forget(&access.ssid);
-        self.private.networks.insert(0, access);
-        self.private.networks.truncate(MAX_SAVED);
+    /// Makes `change`.
+    pub fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Joined(access) => {
+                self.forget(&access.ssid);
+                self.private.networks.insert(0, access.clone());
+                self.private.networks.truncate(MAX_SAVED);
+            }
+            Change::Forgot(ssid) => self.forget(ssid),
+            Change::Zone(zone_min) => self.zone_min = *zone_min,
+        }
     }
 
-    pub fn forget(&mut self, ssid: &Ssid) {
+    fn forget(&mut self, ssid: &Ssid) {
         self.private.networks.retain(|n| n.ssid != *ssid);
+    }
+}
+
+/// One change of the settings. Those the card doesn't have yet are kept, and
+/// made again on what a later read of it gives: a card that comes back
+/// neither undoes them nor loses the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// This network was joined: it goes first, in place of what was known.
+    Joined(Access),
+    Forgot(Ssid),
+    /// The zone was learned, or `None`: the clock was set by hand since.
+    Zone(Option<i16>),
+}
+
+impl Change {
+    /// Whether making `self` leaves nothing of `older`.
+    pub fn replaces(&self, older: &Change) -> bool {
+        match (self, older) {
+            (Change::Zone(_), Change::Zone(_)) => true,
+            (Change::Zone(_), _) | (_, Change::Zone(_)) => false,
+            _ => self.ssid() == older.ssid(),
+        }
+    }
+
+    fn ssid(&self) -> Option<&Ssid> {
+        match self {
+            Change::Joined(access) => Some(&access.ssid),
+            Change::Forgot(ssid) => Some(ssid),
+            Change::Zone(_) => None,
+        }
     }
 }
 
@@ -221,20 +260,23 @@ fn from_hex(hex: &str) -> Option<Vec<u8>> {
 
 /// From 1970 to 2000, where `Timestamp` starts.
 const UNIX_2000_S: u64 = 946_684_800;
-/// Zones are whole quarters of an hour, from 12 hours behind UTC to 14 ahead.
-const QUARTER_S: i64 = 15 * 60;
-const ZONES_S: core::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
 /// How far a clock set by hand may be off and still tell its zone.
 const SLACK_S: i64 = 5 * 60;
+/// The zones that aren't whole hours, summer times included, in minutes.
+/// Every other quarter of an hour is a clock that's wrong, not a zone.
+const ODD_ZONES_MIN: [i16; 13] = [-570, -210, -150, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825];
+
+/// Every zone there is, in minutes ahead of UTC.
+fn zones() -> impl Iterator<Item = i16> {
+    (-12..=14).map(|hours| hours * 60).chain(ODD_ZONES_MIN)
+}
 
 /// The zone of a clock that shows `local` (`Timestamp` seconds) while it's
 /// `utc` (seconds since 1970), in minutes. `None` if no zone explains it
 /// within `SLACK_S`: then the clock is wrong, and its zone unknown.
 pub fn zone_of(local: u64, utc: u64) -> Option<i16> {
     let ahead = i64::try_from(local.checked_add(UNIX_2000_S)?).ok()? - i64::try_from(utc).ok()?;
-    let zone = (ahead + QUARTER_S / 2).div_euclid(QUARTER_S) * QUARTER_S;
-    let fits = ZONES_S.contains(&zone) && (ahead - zone).abs() <= SLACK_S;
-    fits.then(|| i16::try_from(zone / 60).ok()).flatten()
+    zones().find(|&zone| (ahead - i64::from(zone) * 60).abs() <= SLACK_S)
 }
 
 /// The local time (`Timestamp` seconds) in zone `zone_min` at `utc`.
@@ -259,7 +301,7 @@ mod tests {
     fn settings_come_back_sealed() {
         let mut card = MemStorage::default();
         let mut settings = Settings::load(&mut card, Some(&key(1))).unwrap();
-        settings.remember(access("Nhà Lan", "hoa-sen-2024"));
+        settings.apply(&Change::Joined(access("Nhà Lan", "hoa-sen-2024")));
         settings.zone_min = Some(420);
         settings.save(&mut card, Some(&key(1))).unwrap();
         assert_eq!(Settings::load(&mut card, Some(&key(1))).unwrap(), settings);
@@ -274,7 +316,7 @@ mod tests {
     fn another_devices_settings_stay_until_something_is_saved_over_them() {
         let mut card = MemStorage::default();
         let mut theirs = Settings::default();
-        theirs.remember(access("a", "password1"));
+        theirs.apply(&Change::Joined(access("a", "password1")));
         theirs.save(&mut card, Some(&key(1))).unwrap();
         // Read and saved by another Kinda, then by one without a key.
         for reader in [Some(key(2)), None] {
@@ -286,7 +328,7 @@ mod tests {
         }
         // Without a key, a password never reaches the card.
         let mut ours = Settings::default();
-        ours.remember(access("b", "password2"));
+        ours.apply(&Change::Joined(access("b", "password2")));
         let mut empty = MemStorage::default();
         ours.save(&mut empty, None).unwrap();
         assert_eq!(empty.files[PATH], b"{}");
@@ -297,7 +339,11 @@ mod tests {
         let long = alloc::vec![b' '; 40 << 10];
         for bad in [&b"{"[..], b"[]", b"{\"sealed\":5}", b"{\"sealed\":\"zz\"}", b"{\"sealed\":\"abc\"}", b"{\"zone_min\":99999}", &long] {
             let settings = Settings::load(&mut MemStorage::with(&[(PATH, bad)]), Some(&key(1))).unwrap();
-            assert_eq!(settings.private, Private::default());
+            assert_eq!(settings, Settings { locked: settings.locked.clone(), ..Settings::default() });
+        }
+        for (zone, read) in [("420", Some(420)), ("30000", None), ("435", None), ("-720", Some(-720))] {
+            let file = alloc::format!("{{\"zone_min\":{zone}}}");
+            assert_eq!(Settings::load(&mut MemStorage::with(&[(PATH, file.as_bytes())]), None).unwrap().zone_min, read);
         }
         assert_eq!(Settings::load(&mut MemStorage::no_card(), Some(&key(1))), Err(StorageError::NoCard));
     }
@@ -306,13 +352,13 @@ mod tests {
     fn the_last_network_joined_comes_first_and_old_ones_go() {
         let mut s = Settings::default();
         for i in 0..MAX_SAVED + 2 {
-            s.remember(access(&alloc::format!("net {i}"), "password"));
+            s.apply(&Change::Joined(access(&alloc::format!("net {i}"), "password")));
         }
-        s.remember(access("net 5", "another1"));
+        s.apply(&Change::Joined(access("net 5", "another1")));
         let names: Vec<String> = s.private.networks.iter().map(|n| n.ssid.name()).collect();
         assert_eq!(names, ["net 5", "net 9", "net 8", "net 7", "net 6", "net 4", "net 3", "net 2"]);
         assert_eq!(s.private.networks[0], access("net 5", "another1"));
-        s.forget(&Ssid::new(b"net 9").unwrap());
+        s.apply(&Change::Forgot(Ssid::new(b"net 9").unwrap()));
         assert_eq!(s.private.networks.len(), MAX_SAVED - 1);
     }
 
@@ -332,8 +378,9 @@ mod tests {
             let back = local(UTC, zone).unwrap();
             assert!(back.abs_diff(at(ahead)) <= 299);
         }
-        // Between two quarters, a day off, and years off.
-        for ahead in [7 * 3600 + 450, 24 * 3600, -13 * 3600, 400 * 86_400] {
+        // No such zone (a clock 12 minutes fast in Hanoi, or 15), a day off,
+        // and years off.
+        for ahead in [7 * 3600 + 450, 7 * 3600 + 720, 7 * 3600 + 900, 24 * 3600, -13 * 3600, 400 * 86_400] {
             assert_eq!(zone_of(at(ahead), UTC), None, "{ahead}");
         }
         assert_eq!((zone_of(u64::MAX, UTC), zone_of(0, u64::MAX), local(5, -1)), (None, None, None));

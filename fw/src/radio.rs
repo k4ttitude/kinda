@@ -49,6 +49,11 @@ const NAME_LIMIT: Duration = Duration::from_secs(6);
 /// For one answer from a time server, and how many are asked.
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 const TIME_TRIES: u32 = 3;
+/// For a try to join that took too long to be called off.
+const LEAVE_LIMIT: Duration = Duration::from_secs(2);
+/// For a whole job, whatever it's made of. Each part has a limit of its own,
+/// so this is for the one that was forgotten.
+const JOB_LIMIT: Duration = Duration::from_secs(120);
 /// Sockets at once: the address, names, and two of a job's own.
 const SOCKETS: usize = 4;
 /// 15 dBm in quarters. At full power this board's radio gets thrown out of
@@ -87,13 +92,16 @@ impl Radio {
     }
 
     /// Does `job`, from the radio's start to its end. Every wait in it has a
-    /// limit. Dropping the future stops the job and the radio.
+    /// limit, and so has all of it. Dropping the future stops the job and the
+    /// radio.
     pub async fn run(&mut self, job: &Job) -> Done {
-        let done = match job {
-            Job::Look => self.look().await.map(Done::Found),
-            Job::Join(access) => self.join(access).await.map(Done::Joined),
+        let done = async {
+            match job {
+                Job::Look => self.look().await.map(Done::Found),
+                Job::Join(access) => self.join(access).await.map(Done::Joined),
+            }
         };
-        done.unwrap_or_else(Done::Failed)
+        with_timeout(JOB_LIMIT, done).await.unwrap_or(Err(Failure::TimedOut)).unwrap_or_else(Done::Failed)
     }
 
     /// Turns the radio on. It's off once the controller is dropped. Both
@@ -184,6 +192,10 @@ async fn connect(radio: &mut WifiController<'_>, access: &Access) -> Result<(), 
             }
             Err(_) => {
                 log::warn!("wifi: joining took too long, try {round}");
+                // The driver is still at it, and would refuse the next try.
+                // That one tells whether this worked.
+                let left = with_timeout(LEAVE_LIMIT, radio.disconnect_async()).await;
+                log::info!("wifi: called off: {}", matches!(left, Ok(Ok(_))));
                 Failure::TimedOut
             }
         };
@@ -207,10 +219,12 @@ async fn network_time(stack: Stack<'_>) -> Option<u64> {
     let rng = Rng::new();
     for server in servers.iter().cycle().take(TIME_TRIES as usize) {
         let cookie = u64::from(rng.random()) << 32 | u64::from(rng.random());
-        if socket.send_to(&sntp::request(cookie), (*server, sntp::PORT)).await.is_err() {
-            continue;
-        }
+        // The sending too: a packet nobody takes (no way to the internet)
+        // stays in the socket, and the next one waits for its place.
         let answer = async {
+            if let Err(e) = socket.send_to(&sntp::request(cookie), (*server, sntp::PORT)).await {
+                log::warn!("wifi: asking for the time failed: {e:?}");
+            }
             let mut packet = [0; sntp::PACKET];
             loop {
                 // Anything else that arrives is skipped, until the time's up.

@@ -73,6 +73,7 @@ impl<S: Storage> Ui<S> {
         }
         new.dictionary.keep_unsaved(core::mem::take(&mut self.dictionary));
         new.save_dictionary();
+        new.save_net();
         // It's shown once per level: not seen yet, it has to stay.
         new.overlay = self.overlay.filter(|o| matches!(o, Overlay::LowBattery(_)));
         *self = *new;

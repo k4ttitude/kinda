@@ -8,9 +8,9 @@ use alloc::{string::String, vec::Vec};
 use super::{Action, Event, Refresh, Screen, Ui};
 use crate::{
     Key as Button,
-    net::{self, Access, DeviceKey, Done, Failure, Job, Lock, Network, Online, Secret, Settings, Ssid},
+    net::{self, Access, Change, DeviceKey, Done, Failure, Job, Lock, Network, Online, Secret, Settings, Ssid},
     stats::Timestamp,
-    storage::{Storage, StorageError},
+    storage::Storage,
     strings as s,
 };
 
@@ -101,6 +101,10 @@ pub enum ClockNote {
     Failed,
 }
 
+/// The most unsaved changes kept: one for each network joined or forgotten
+/// while there's no card. The oldest go first.
+const MAX_UNSAVED: usize = 2 * net::MAX_SAVED;
+
 /// Rows of networks a page.
 pub const WIFI_ROWS: usize = 6;
 
@@ -125,6 +129,8 @@ pub struct Net {
     /// `settings` came from the card (or it has none): saving can't put
     /// empty ones over what a failed read missed.
     loaded: bool,
+    /// Changes the card doesn't have yet, oldest first.
+    unsaved: Vec<Change>,
     /// The networks found by the last look around.
     found: Option<Vec<Network>>,
     /// The network being joined, with the password once it's typed.
@@ -169,6 +175,11 @@ impl Net {
         self.key.is_some()
     }
 
+    /// Whether the card has `ssid`'s password. Else it's only in memory.
+    pub fn is_saved(&self, ssid: &Ssid) -> bool {
+        self.can_seal() && !self.unsaved.iter().any(|c| matches!(c, Change::Joined(access) if access.ssid == *ssid))
+    }
+
     pub fn joining_name(&self) -> String {
         self.joining.as_ref().map(|a| a.ssid.name()).unwrap_or_default()
     }
@@ -207,10 +218,25 @@ impl Net {
         !matches!(self.work, Work::None)
     }
 
-    /// Takes the device's key over from the `Ui` before a card change, and
-    /// nothing else: the rest belongs to the card.
+    /// For the `Ui` after a card change: the device's key, and what was
+    /// changed and has no card yet. The rest belongs to the old card.
     pub(super) fn for_new_card(&mut self) -> Self {
-        Self { key: self.key.take(), ..Self::default() }
+        Self { key: self.key.take(), unsaved: core::mem::take(&mut self.unsaved), ..Self::default() }
+    }
+
+    /// The card coming in isn't the one these changes were for.
+    pub(super) fn forget_unsaved(&mut self) {
+        self.unsaved.clear();
+    }
+
+    /// Makes `change`, for now in memory only.
+    fn change(&mut self, change: Change) {
+        self.settings.apply(&change);
+        self.unsaved.retain(|older| !change.replaces(older));
+        if self.unsaved.len() == MAX_UNSAVED {
+            self.unsaved.remove(0);
+        }
+        self.unsaved.push(change);
     }
 
     /// Typed text goes as soon as it isn't needed.
@@ -325,13 +351,11 @@ impl<S: Storage> Ui<S> {
         if self.net.loaded || self.card_lent {
             return;
         }
-        if let Ok(settings) = Settings::load(&mut self.storage, self.net.key.as_ref()) {
-            // What was joined before the card could be read stays.
-            let mut ours = core::mem::replace(&mut self.net.settings, settings);
-            for access in ours.private.networks.drain(..).rev() {
-                self.net.settings.remember(access);
+        if let Ok(mut settings) = Settings::load(&mut self.storage, self.net.key.as_ref()) {
+            for change in &self.net.unsaved {
+                settings.apply(change);
             }
-            self.net.settings.zone_min = ours.zone_min.or(self.net.settings.zone_min);
+            self.net.settings = settings;
             self.net.loaded = true;
         }
     }
@@ -342,16 +366,22 @@ impl<S: Storage> Ui<S> {
         self.net.loaded = false;
     }
 
-    fn save_net(&mut self) {
+    /// Makes `change`, in memory and on the card.
+    fn change_net(&mut self, change: Change) {
         self.load_net();
-        if !self.net.loaded || self.card_lent {
+        self.net.change(change);
+        self.save_net();
+    }
+
+    /// Writes what the card doesn't have yet. What can't be written waits for
+    /// the next change, or for `flush`.
+    pub(super) fn save_net(&mut self) {
+        if self.net.unsaved.is_empty() {
             return;
         }
-        let saved = self.net.settings.save(&mut self.storage, self.net.key.as_ref());
-        if let Err(why) = saved {
-            // It works until Kinda goes off; saying so now would cover what
-            // the user is doing.
-            self.net.loaded = why != StorageError::NoCard;
+        self.load_net();
+        if self.net.loaded && !self.card_lent && self.net.settings.save(&mut self.storage, self.net.key.as_ref()).is_ok() {
+            self.net.unsaved.clear();
         }
     }
 
@@ -368,10 +398,13 @@ impl<S: Storage> Ui<S> {
             }
             Do::Forget(i) => {
                 if let Some(ssid) = self.net.networks().get(usize::from(i)).map(|a| a.ssid.clone()) {
-                    self.net.settings.forget(&ssid);
-                    self.save_net();
+                    self.change_net(Change::Forgot(ssid));
                 }
                 self.act(Action::Back);
+                // It may have been the last one on its page.
+                if let Screen::Net(Page::Wifi { page }) = self.screen() {
+                    self.replace_net(Page::Wifi { page: page.min(self.net.wifi_pages() - 1) });
+                }
             }
             Do::Key(key) => self.type_key(key),
             Do::Eye => {
@@ -450,13 +483,18 @@ impl<S: Storage> Ui<S> {
     fn joined(&mut self, online: Online) {
         // Only now it's known to be right, and only now it's saved.
         if let Some(access) = self.net.joining.clone() {
-            self.net.settings.remember(access);
+            self.change_net(Change::Joined(access));
+            // It's the first one now, also for its page under this one.
+            for screen in &mut self.stack {
+                if matches!(screen, Screen::Net(Page::Saved(_))) {
+                    *screen = Screen::Net(Page::Saved(0));
+                }
+            }
         }
         self.net.clear_typed();
         self.net.last = None;
         self.net.online = Some(online);
         self.net.clock_note = online.utc.map_or(ClockNote::NoAnswer, |utc| self.take_network_time(utc));
-        self.save_net();
         // Back from there leads to the list, not to the password.
         if self.screen() == Screen::Net(Page::Password) {
             self.stack.pop();
@@ -503,7 +541,9 @@ impl<S: Storage> Ui<S> {
             },
         };
         let Some(local) = net::local(utc, zone) else { return ClockNote::Odd };
-        self.net.settings.zone_min = Some(zone);
+        if self.net.settings.zone_min != Some(zone) {
+            self.change_net(Change::Zone(Some(zone)));
+        }
         self.net.sets_clock = true;
         self.clock_request = super::set_clock::Request::Wanted(Timestamp(local));
         ClockNote::Set
@@ -524,10 +564,7 @@ impl<S: Storage> Ui<S> {
 
     /// The user set the clock by hand: it may now show another time zone.
     pub(super) fn forget_zone(&mut self) {
-        self.load_net();
-        if self.net.settings.zone_min.take().is_some() {
-            self.save_net();
-        }
+        self.change_net(Change::Zone(None));
     }
 }
 
@@ -882,11 +919,127 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_new_card_has_settings_of_its_own() {
+    fn another_card_has_settings_of_its_own() {
         let mut ui = joined("home", "password1");
-        ui.start_over(MemStorage::default());
+        ui.storage_mut().out = true;
+        ui.change_net(Change::Forgot(Ssid::new(b"theirs").unwrap()));
+        let mut theirs = Ui::new(MemStorage::default());
+        theirs.set_device_key(Some(key()));
+        theirs.change_net(Change::Joined(Access { ssid: Ssid::new(b"theirs").unwrap(), password: None }));
+        assert!(ui.card_came(core::mem::take(ui_storage(&mut theirs)), super::super::Came::Other));
         assert!(ui.net.can_seal(), "the device is the same");
         ui.open(Screen::Net(Page::Wifi { page: 0 }));
-        assert!(ui.net.networks().is_empty() && ui.net.joining.is_none());
+        assert_eq!(names(&ui), ["theirs"]);
+    }
+
+    fn ui_storage(ui: &mut Ui) -> &mut MemStorage {
+        ui.storage_mut()
+    }
+
+    fn names(ui: &Ui) -> Vec<String> {
+        ui.net.networks().iter().map(|n| n.ssid.name()).collect()
+    }
+
+    /// What a start from `ui`'s card knows.
+    fn restarted(ui: &mut Ui) -> Ui {
+        ui.flush();
+        opened(core::mem::take(ui.storage_mut()))
+    }
+
+    #[test]
+    fn what_was_joined_without_a_card_goes_on_the_first_one() {
+        let mut ui = Ui::new(MemStorage::no_card());
+        ui.set_device_key(Some(key()));
+        ui.change_net(Change::Joined(Access { ssid: Ssid::new(b"home").unwrap(), password: Some(Secret::from("password1")) }));
+        assert!(!ui.net.is_saved(&Ssid::new(b"home").unwrap()));
+        assert!(ui.card_came(MemStorage::default(), super::super::Came::First));
+        ui.save_net();
+        assert!(ui.net.is_saved(&Ssid::new(b"home").unwrap()));
+        assert_eq!(names(&restarted(&mut ui)), ["home"]);
+    }
+
+    /// Forgotten means gone, whatever the card does meanwhile.
+    #[test]
+    fn a_forgotten_network_never_comes_back() {
+        let start = || {
+            let mut ui = joined("home", "password1");
+            press(&mut ui, Action::Back);
+            press(&mut ui, Action::Net(Do::OpenSaved(0)));
+            ui
+        };
+        // The card was out and is back.
+        let mut ui = start();
+        ui.reread_net();
+        press(&mut ui, Action::Net(Do::Forget(0)));
+        assert!(names(&ui).is_empty() && names(&restarted(&mut ui)).is_empty());
+        // It's out now, and comes back later.
+        let mut ui = start();
+        ui.storage_mut().out = true;
+        press(&mut ui, Action::Net(Do::Forget(0)));
+        ui.storage_mut().out = false;
+        ui.reread_net();
+        ui.open(Screen::Net(Page::Wifi { page: 0 }));
+        assert!(names(&ui).is_empty() && names(&restarted(&mut ui)).is_empty());
+        // The write fails, and works before Kinda goes off.
+        let mut ui = start();
+        ui.storage_mut().fail_writes = true;
+        press(&mut ui, Action::Net(Do::Forget(0)));
+        ui.storage_mut().fail_writes = false;
+        assert!(names(&restarted(&mut ui)).is_empty());
+    }
+
+    #[test]
+    fn a_password_that_isnt_on_the_card_says_so() {
+        let mut ui = opened(MemStorage { fail_writes: true, ..MemStorage::default() });
+        let home = Ssid::new(b"home").unwrap();
+        ui.change_net(Change::Joined(Access { ssid: home.clone(), password: Some(Secret::from("password1")) }));
+        assert!(!ui.net.is_saved(&home));
+        ui.storage_mut().fail_writes = false;
+        ui.flush();
+        assert!(ui.net.is_saved(&home));
+    }
+
+    /// The clock was moved by hand while the card with the old zone was out.
+    #[test]
+    fn a_zone_forgotten_without_the_card_stays_forgotten() {
+        let mut ui = joined("home", "password1");
+        assert!(ui.take_clock_request().is_some());
+        ui.clock_written(true);
+        ui.storage_mut().out = true;
+        let summer = Timestamp(hanoi().0 + 3600);
+        ui.set_time(Some(summer));
+        ui.forget_zone();
+        ui.storage_mut().out = false;
+        ui.reread_net();
+        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert_eq!(ui.take_clock_request(), Some(summer));
+    }
+
+    #[test]
+    fn back_from_a_join_leads_to_the_network_that_was_joined() {
+        let mut ui = opened(MemStorage::default());
+        for name in ["one", "two"] {
+            ui.change_net(Change::Joined(Access { ssid: Ssid::new(name.as_bytes()).unwrap(), password: None }));
+        }
+        press(&mut ui, Action::Net(Do::OpenSaved(1)));
+        press(&mut ui, Action::Net(Do::Connect(1)));
+        taken(&mut ui);
+        ui.net_done(online());
+        press(&mut ui, Action::Back);
+        let Screen::Net(Page::Saved(i)) = ui.screen() else { panic!("{:?}", ui.screen()) };
+        assert_eq!(names(&ui)[usize::from(i)], "one");
+    }
+
+    #[test]
+    fn forgetting_the_last_network_of_a_page_shows_the_page_before() {
+        let mut ui = opened(MemStorage::default());
+        for i in 0..=WIFI_ROWS {
+            ui.change_net(Change::Joined(Access { ssid: Ssid::new(&[b'a' + i as u8]).unwrap(), password: None }));
+        }
+        ui.handle(Event::Key(Button::Next));
+        assert_eq!(ui.screen(), Screen::Net(Page::Wifi { page: 1 }));
+        press(&mut ui, Action::Net(Do::OpenSaved(WIFI_ROWS as u8)));
+        press(&mut ui, Action::Net(Do::Forget(WIFI_ROWS as u8)));
+        assert_eq!(ui.screen(), Screen::Net(Page::Wifi { page: 0 }));
     }
 }

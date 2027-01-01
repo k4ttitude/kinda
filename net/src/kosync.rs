@@ -3,10 +3,13 @@
 //! https://github.com/pid1/kosync-conformance (SPEC.md).
 
 use alloc::{format, string::String, vec::Vec};
-use core::future::Future;
+use core::{fmt, future::Future};
 
 use embedded_io_async::{Read, Write};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -106,7 +109,8 @@ impl From<HttpError> for SyncError {
     }
 }
 
-/// Opens connections to servers, with TLS where the address says so.
+/// Opens connections to servers, with TLS where the address says so. Requests
+/// wait as long as the connection does, so the caller sets a limit.
 pub trait Connect {
     type Connection: Read + Write;
 
@@ -139,10 +143,7 @@ pub async fn register(net: &mut impl Connect, account: &Account) -> Result<(), S
 pub async fn sign_in(net: &mut impl Connect, account: &Account) -> Result<(), SyncError> {
     let answer = ask(net, account, "GET", "/users/auth", None).await?;
     // A page that isn't a sync server's may answer 200 to anything.
-    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&answer).is_err() {
-        return Err(SyncError::Garbled);
-    }
-    Ok(())
+    if is_object(&answer) { Ok(()) } else { Err(SyncError::Garbled) }
 }
 
 /// The place the server holds for `document`, if any device sent one.
@@ -220,29 +221,95 @@ struct Stored {
     timestamp: Option<f64>,
 }
 
+/// Whether `body` is a whole JSON object. Reading into `serde_json::Value`
+/// would tell too, but by recursion: a few KB of nested brackets from a
+/// server would take more stack than the device has.
+fn is_object(body: &[u8]) -> bool {
+    body.trim_ascii_start().starts_with(b"{") && serde_json::from_slice::<IgnoredAny>(body).is_ok()
+}
+
+/// A number or a text, whatever a server sends for it. All else is skipped
+/// without recursion, and reads as `None`.
+enum Loose {
+    Number(f64),
+    Text(String),
+    None,
+}
+
+impl<'de> Deserialize<'de> for Loose {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Loose;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("anything")
+            }
+
+            fn visit_f64<E>(self, n: f64) -> Result<Loose, E> {
+                Ok(Loose::Number(n))
+            }
+
+            #[expect(clippy::cast_precision_loss, reason = "times and percentages are far below 2^53")]
+            fn visit_u64<E>(self, n: u64) -> Result<Loose, E> {
+                Ok(Loose::Number(n as f64))
+            }
+
+            #[expect(clippy::cast_precision_loss, reason = "as above")]
+            fn visit_i64<E>(self, n: i64) -> Result<Loose, E> {
+                Ok(Loose::Number(n as f64))
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Loose, E> {
+                Ok(Loose::Text(String::from(s)))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Loose, E> {
+                Ok(Loose::None)
+            }
+
+            fn visit_unit<E>(self) -> Result<Loose, E> {
+                Ok(Loose::None)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Loose, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Loose::None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Loose, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Loose::None)
+            }
+        }
+        d.deserialize_any(Any)
+    }
+}
+
 fn loose_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    use serde_json::Value;
-    Ok(match Value::deserialize(d)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
+    Ok(match Loose::deserialize(d)? {
+        Loose::Number(n) => Some(n),
+        Loose::Text(s) => s.trim().parse().ok(),
+        Loose::None => None,
     }
     .filter(|n: &f64| n.is_finite()))
 }
 
 fn loose_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    use serde_json::Value;
-    Ok(match Value::deserialize(d)? {
-        Value::String(s) => Some(s),
-        Value::Number(n) => Some(format!("{n}")),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
+    Ok(match Loose::deserialize(d)? {
+        Loose::Text(s) => Some(s),
+        // A page number: "56".
+        Loose::Number(n) => Some(format!("{n}")),
+        Loose::None => None,
     })
 }
 
 fn remote(body: &[u8]) -> Result<Option<Remote>, SyncError> {
-    // An object first: serde would read `[]` as one with every field missing.
-    let object: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).map_err(|_| SyncError::Garbled)?;
-    let stored: Stored = serde_json::from_value(object.into()).map_err(|_| SyncError::Garbled)?;
+    // serde would read `[]` as an object with every field missing.
+    if !is_object(body) {
+        return Err(SyncError::Garbled);
+    }
+    let stored: Stored = serde_json::from_slice(body).map_err(|_| SyncError::Garbled)?;
     // KOReader itself tells an unknown book by this field missing.
     let Some(percentage) = stored.percentage else { return Ok(None) };
     let progress = stored.progress.unwrap_or_default();
@@ -429,8 +496,18 @@ mod tests {
         }
         let long = format!(r#"{{"percentage":0.5,"progress":"{}"}}"#, "x".repeat(MAX_PROGRESS + 1));
         assert_eq!(pulled(&long), Err(SyncError::Garbled));
-        let deep = "[".repeat(8000);
-        assert_eq!(pulled(&deep), Err(SyncError::Garbled));
+        // Nested as deep as an answer can be, in a field that's read, in
+        // one that isn't, and never closed. On a stack like the device's.
+        let deep = |open: &str, close: &str| format!("{}{}", open.repeat(1000), close.repeat(1000));
+        let answers = [
+            (format!(r#"{{"percentage":{}}}"#, deep("[", "]")), Ok(None)),
+            (format!(r#"{{"device":{},"percentage":null}}"#, deep(r#"{"a":"#, "}").replace(":}", ":1}")), Ok(None)),
+            (format!(r#"{{"other":{}}}"#, deep("[", "]")), Ok(None)),
+            ("[".repeat(8000), Err(SyncError::Garbled)),
+            (format!(r#"{{"percentage":{}"#, "[".repeat(8000)), Err(SyncError::Garbled)),
+        ];
+        let small = std::thread::Builder::new().stack_size(64 << 10);
+        small.spawn(move || answers.into_iter().for_each(|(body, expected)| assert_eq!(pulled(&body), expected))).unwrap().join().unwrap();
         // A device name is shown: no line breaks, and not pages of it.
         let name = format!(r#"{{"percentage":0.5,"device":"a\n{}"}}"#, "ế".repeat(500));
         assert_eq!(pulled(&name).unwrap().unwrap().device.chars().count(), MAX_DEVICE);

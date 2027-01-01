@@ -661,7 +661,10 @@ impl Updating {
     }
 }
 
-/// Whether the user types a password. A `Cell` in a lock, as `Updating` is.
+/// Whether the user types a password. The log then says nothing of touches
+/// (their places are the password), of what part of the screen changed (the
+/// caret moves by the width of each letter), or of how many there were. A
+/// `Cell` in a lock, as `Updating` is.
 struct Private(blocking_mutex::Mutex<NoopRawMutex, Cell<bool>>);
 
 impl Private {
@@ -669,20 +672,16 @@ impl Private {
         Self(blocking_mutex::Mutex::new(Cell::new(false)))
     }
 
-    /// `event` for the log: without its place while the keyboard is up for a
-    /// password, since the places of the taps are the password.
-    fn hide(&self, event: Event) -> impl core::fmt::Debug {
-        struct Hidden(Event, bool);
-        impl core::fmt::Debug for Hidden {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                let Self(event, private) = self;
-                match event {
-                    Event::Tap(_) | Event::LongPress(_) if *private => f.write_str("a touch, not logged"),
-                    Event::Tap(_) | Event::LongPress(_) | Event::LongPressEnd | Event::Key(_) | Event::KeyHold(_) | Event::Swipe(_) | Event::PullDown | Event::PullUp => event.fmt(f),
-                }
-            }
+    fn on(&self) -> bool {
+        self.0.lock(Cell::get)
+    }
+
+    /// Logs `event` and what `became` of it, if that's nobody's secret.
+    /// Every line with an event goes through here.
+    fn log(&self, level: log::Level, event: Event, became: core::fmt::Arguments<'_>) {
+        if !self.on() {
+            log::log!(level, "{event:?}{became}");
         }
-        Hidden(event, self.0.lock(Cell::get))
     }
 
     /// Call it with each change of screen, before drawing it.
@@ -815,11 +814,11 @@ impl Screen {
         &mut self,
         panel: &mut Epd<'_>,
         board: &Shared<Board>,
-        updating: &Updating,
+        links: &Links,
         update: Update,
     ) -> Outcome {
         // Named, not `_`: a `_` pattern drops the guard at once.
-        let _running = updating.start();
+        let _running = links.updating.start();
         let started = Instant::now();
         let phases = update.phases(&self.shown, &self.next);
         let (drive, rows, chunks) = update.into_parts();
@@ -902,6 +901,9 @@ impl Screen {
             Some(Cores::One) => 1,
             Some(Cores::Two) => 2,
         };
+        if links.private.on() {
+            return outcome;
+        }
         log::info!(
             "{drive:?} update of gate rows {rows:?}, chunks {chunks:?} in {} ms ({} phases from {from_phase}, of {} us); \
              frames: {driven} driven and {white} white chunks, first frame {} us (table {} us), \
@@ -1177,13 +1179,12 @@ async fn input_loop(
             gestures.set_holds(holds);
         }
         let emit = |event| {
-            let shown = links.private.hide(event);
-            log::info!("{shown:?}");
+            links.private.log(log::Level::Info, event, format_args!(""));
             // Losing a `LongPressEnd` here would let a held - or + step on to
             // the end of its range, or to the next input. It takes 16 events
             // queued during one panel update, so it isn't handled further.
             if events.try_send(event).is_err() {
-                log::warn!("event queue full, dropped {shown:?}");
+                links.private.log(log::Level::Warn, event, format_args!(" dropped: the event queue is full"));
             }
         };
         let now_ms = Instant::now().as_millis();
@@ -1304,7 +1305,9 @@ impl View<'_, '_> {
         let drew = if links.power.signaled() { None } else { draw(ui, screen) };
         let drew_change = drew.map(|(refresh, how)| {
             let (ms, how) = (drawn.elapsed().as_millis(), how.label());
-            log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
+            if !links.private.on() {
+                log::info!("{:?}: {refresh:?}, drawn in {ms} ms{how}", ui.screen());
+            }
             match refresh {
                 Refresh::Partial => Change::Partial,
                 Refresh::LookupClosed => Change::LookupClosed(lookup_close()),
@@ -1321,7 +1324,7 @@ impl View<'_, '_> {
             let shown = match update {
                 Some(update) => {
                     let drive = update.drive();
-                    let outcome = screen.update(panel, board, &links.updating, update).await;
+                    let outcome = screen.update(panel, board, links, update).await;
                     drives.ended(change, drive, outcome);
                     outcome == Outcome::Shown
                 }
@@ -1345,6 +1348,11 @@ impl View<'_, '_> {
         caught_up
     }
 
+    /// Whether the panel shows the last screen drawn, and its rails are off.
+    fn settled(&self) -> bool {
+        !self.missed.is_behind() && self.screen.rails_off_at.is_none()
+    }
+
     /// When to call `redraw` again for an update that failed, or for rails
     /// that didn't go off.
     fn retry_at(&self) -> Option<Instant> {
@@ -1359,7 +1367,7 @@ impl View<'_, '_> {
             if event.counts_unseen() {
                 ui.handle(event);
             } else {
-                log::info!("dropped {event:?}: the panel showed an older screen");
+                self.links.private.log(log::Level::Info, event, format_args!(" dropped: the panel showed an older screen"));
             }
         }
     }
@@ -1369,7 +1377,7 @@ impl View<'_, '_> {
     /// an input only has the missed update tried again.
     fn handle<S: Storage>(&mut self, ui: &mut Ui<S>, event: Event) {
         if self.missed.is_behind() && !event.counts_unseen() {
-            log::info!("dropped {:?}: the panel shows an older screen", self.links.private.hide(event));
+            self.links.private.log(log::Level::Info, event, format_args!(" dropped: the panel shows an older screen"));
             self.missed.input();
             return;
         }
@@ -1391,7 +1399,7 @@ impl View<'_, '_> {
             && let Ok(event) = self.links.events.try_receive()
         {
             if let Some(why) = shown.drops(&ui.seen(), event) {
-                log::info!("dropped {:?}: {why}", self.links.private.hide(event));
+                self.links.private.log(log::Level::Info, event, format_args!(" dropped: {why}"));
                 continue;
             }
             self.handle(ui, event);
@@ -1446,10 +1454,13 @@ async fn ui_loop(
             // Only without a card, which the screen has to say, or to sleep.
             continue;
         }
+        // Only once the panel shows what runs, with its rails off: neither is
+        // tried again while the job runs.
         if !power.signaled()
+            && view.settled()
             && let Some(job) = ui.take_net_job()
         {
-            net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await;
+            before = Some(net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await);
             continue;
         }
         // The panel took 0.3 s to show a change the user didn't ask for (the
@@ -1513,7 +1524,7 @@ async fn ui_loop(
                 let ms = started.elapsed().as_millis();
                 // Listing the fonts shows here; opening a book is a job.
                 if ms >= 20 {
-                    log::info!("{:?} took {ms} ms", links.private.hide(event));
+                    links.private.log(log::Level::Info, event, format_args!(" took {ms} ms"));
                 }
             }
             Either4::First(()) => power_off(&mut ui, view.screen, view.panel, board, links, critical, view.light).await,
@@ -1524,8 +1535,9 @@ async fn ui_loop(
 
 /// Does a job with the radio, which is off again when this returns. Nothing
 /// is drawn meanwhile (see `radio.rs`), so the screen that says what runs is
-/// up already. Inputs are read, for Cancel and POWER.
-async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) {
+/// up already. Inputs are read, for Cancel and POWER. Returns what was shown
+/// while it ran: touches aimed at that until the panel shows the result.
+async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
     let links = view.links;
     let started = Instant::now();
     let done = {
@@ -1547,7 +1559,10 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
                     ui.tick(Instant::now().as_millis());
                     view.handle(ui, event);
                 }
-                Either4::Third(reading) => take_reading(ui, links, reading, critical),
+                Either4::Third(reading) => {
+                    ui.tick(Instant::now().as_millis());
+                    take_reading(ui, links, reading, critical);
+                }
                 Either4::Fourth(done) => break done,
             }
             if ui.net_stopping() || links.power.signaled() {
@@ -1569,9 +1584,9 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
     let shown = ui.seen();
     ui.tick(Instant::now().as_millis());
     ui.net_done(done);
-    // What's pressed or queued aimed at the job's screen.
+    // No input was read while the radio stopped.
     links.drop_presses.signal(Dropped::AllButPowerHold);
-    view.handle_queued(ui, shown);
+    shown
 }
 
 /// Notices a card that was taken out or put in, and tells the UI. Only when
@@ -1870,7 +1885,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, view: &mut View<'_, '_>, shown: S
     while let Ok(event) = links.events.try_receive() {
         let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
         if is_tap || loading.is_some() && event != Event::KeyHold(Key::Power) {
-            log::info!("dropped {:?}: the popup came or went", links.private.hide(event));
+            links.private.log(log::Level::Info, event, format_args!(" dropped: the popup came or went"));
         } else {
             view.handle(ui, event);
         }
@@ -1934,7 +1949,7 @@ async fn power_off(
     critical: bool,
     light: Light,
 ) -> ! {
-    let Links { light: wanted_light, updating, .. } = links;
+    let Links { light: wanted_light, .. } = links;
     // Save the place first: the lock screen may decode a cover.
     // Then the lock screen, with a one-flash clear before the full GC16
     // (69 scans, about 0.9 s): faster updates left a ghost of the page (see
@@ -1952,7 +1967,7 @@ async fn power_off(
         log::info!("lock screen drawn in {} ms", drawn.elapsed().as_millis());
         let mut missed = Missed::new(LOCK_WAITS_MS);
         let last_try = Instant::now() + Duration::from_millis(LOCK_LIMIT_MS);
-        while screen.update(panel, board, updating, Update::lock_screen()).await != Outcome::Shown {
+        while screen.update(panel, board, links, Update::lock_screen()).await != Outcome::Shown {
             missed.failed(Change::Screen, Instant::now().as_millis());
             let Some(at) = missed.try_at_ms().map(Instant::from_millis).filter(|&at| at <= last_try) else {
                 log::error!("the lock screen didn't show");

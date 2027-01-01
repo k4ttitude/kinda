@@ -12,6 +12,8 @@ use crate::server::Server;
 
 /// The longest status line and headers read.
 const MAX_HEAD: usize = 8 << 10;
+/// The most "100 Continue" and the like before the real answer.
+const MAX_INTERIM: u32 = 4;
 /// What's read from the connection at a time.
 const PIECE: usize = 1024;
 /// The longest line of a chunked body that isn't data: a size with its
@@ -67,6 +69,8 @@ pub async fn exchange<S: Read + Write>(stream: &mut S, server: &Server, request:
 /// Sends `request` and hands the answer's body to `take` piece by piece, with
 /// the status and the body's size if the server told it, so a large file
 /// needn't fit in memory. `take` returns false to stop. Returns the status.
+///
+/// It waits for the server as long as `stream` does: the caller sets a limit.
 pub async fn fetch<S: Read + Write>(
     stream: &mut S,
     server: &Server,
@@ -84,12 +88,17 @@ pub async fn fetch<S: Read + Write>(
     let mut read: Vec<u8> = Vec::with_capacity(PIECE);
     let mut piece = [0u8; PIECE];
     // The head, past any "100 Continue" before the real one.
+    let mut interim = 0;
     let (head, mut rest) = loop {
         if let Some(end) = head_end(&read) {
             let (head, rest) = read.split_at(end);
             let head = Head::parse(head, request.method)?;
             let rest = rest.to_vec();
             if (100..200).contains(&head.status) {
+                interim += 1;
+                if interim > MAX_INTERIM {
+                    return Err(HttpError::Garbled);
+                }
                 read = rest;
                 continue;
             }
@@ -444,6 +453,8 @@ mod tests {
         }
         let endless = [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;".to_vec(), vec![b'x'; 5000]].concat();
         assert_eq!(answer(&endless, 999), Err(HttpError::Garbled));
+        let waiting = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(50);
+        assert_eq!(answer(&waiting, 999), Err(HttpError::Garbled));
         let trailers = [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec(), b"a: b\r\n".repeat(99)].concat();
         assert_eq!(answer(&trailers, 999), Err(HttpError::Garbled));
     }
