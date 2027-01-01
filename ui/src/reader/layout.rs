@@ -19,7 +19,7 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use super::{
     doc::{Block, BlockKind, Doc, Face, TextAlign},
     engine::{Glyph, Style, TextEngine},
-    hyphen,
+    hyphen, spacing,
 };
 use crate::gfx::INK;
 
@@ -30,6 +30,8 @@ pub struct Settings {
     pub size: u32,
     /// Line height in percent of the size.
     pub line_height: u32,
+    /// Extra space after each letter, in px (`LETTER_SPACINGS`).
+    pub letter_spacing: u8,
     pub justify: bool,
     /// First-line indent of paragraphs that follow a paragraph, 1/16 em.
     pub indent: i16,
@@ -49,6 +51,8 @@ pub struct Settings {
 /// Line heights the typography panel offers, in percent of the size: below
 /// 1.2, stacked Vietnamese marks reach the line above.
 pub const LINE_HEIGHTS: core::ops::RangeInclusive<u32> = 120..=200;
+
+pub use super::spacing::LETTER_SPACINGS;
 
 /// Paragraph spacing the typography panel offers, in 1/16 line: up to
 /// 1.5 lines.
@@ -130,6 +134,7 @@ impl Default for Settings {
         Self {
             size: 32,
             line_height: 150,
+            letter_spacing: 0,
             justify: true,
             indent: 22,
             paragraph_space: 0,
@@ -244,6 +249,18 @@ fn body_style(settings: &Settings, face: Face, family: u8, kind: BlockKind) -> S
     Style { face, size: settings.size, step, family: if settings.book_fonts { family } else { 0 } }
 }
 
+/// Appends the glyphs of `range` of the text, with the letter spacing in
+/// their advances. Breaking, drawing and hit tests all shape through this.
+fn shape<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, style: Style, range: Range<u32>, out: &mut Vec<Glyph>) {
+    let Some(text) = doc.text.get(range.start as usize..range.end as usize) else { return };
+    if settings.letter_spacing == 0 {
+        return engine.shape(style, text, range.start, out);
+    }
+    let from = out.len();
+    engine.shape_apart(style, text, range.start, out);
+    spacing::add(&doc.text, out.get_mut(from..).unwrap_or_default(), range.end, settings.letter_spacing);
+}
+
 /// The style of `block`'s first font, the height of its lines, and their
 /// baseline from the line's top.
 fn line_place<E: TextEngine>(doc: &Doc, block: &Block, engine: &E, settings: &Settings) -> (Style, i32, i32) {
@@ -275,7 +292,8 @@ pub(super) fn mark_rows<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, setti
 
 /// Calls `glyph` with each glyph of `line`, its style, and where its pen is
 /// from the text area's left edge (1/16 px), as `draw_page` places them. The
-/// hyphen a break adds comes last, with the line's end as its cluster.
+/// hyphen a break adds comes last, with the line's end as its cluster. A
+/// glyph's advance is its own here, without the letter spacing after it.
 pub(super) fn line_glyphs<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, settings: &Settings, mut glyph: impl FnMut(&Glyph, i32)) {
     let Some(block) = doc.blocks.get(line.block as usize).filter(|b| b.kind != BlockKind::Rule) else { return };
     let mut pen16 = (i32::from(line.left) + i32::from(line.x)) * 16;
@@ -283,12 +301,15 @@ pub(super) fn line_glyphs<E: TextEngine>(doc: &Doc, line: &Line, engine: &E, set
     let mut glyphs = Vec::new();
     for (range, face, family) in doc.block_runs(block) {
         let (start, end) = (range.start.max(line.text.start), range.end.min(line.text.end));
-        let Some(text) = doc.text.get(start as usize..end as usize).filter(|t| !t.is_empty()) else { continue };
+        if start >= end {
+            continue;
+        }
         last_style = body_style(settings, face, family, block.kind);
         glyphs.clear();
-        engine.shape(last_style, text, start, &mut glyphs);
-        for g in &glyphs {
-            glyph(g, pen16);
+        shape(doc, engine, settings, last_style, start..end, &mut glyphs);
+        for (i, g) in glyphs.iter().enumerate() {
+            let extra16 = spacing::after16(&doc.text, &glyphs, i, end, settings.letter_spacing);
+            glyph(&Glyph { advance16: g.advance16 - extra16, ..*g }, pen16);
             pen16 += g.advance16;
             if doc.text.as_bytes().get(g.cluster as usize) == Some(&b' ') {
                 pen16 += i32::from(line.gap16);
@@ -306,7 +327,6 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
     out.pages.push(0);
     let page_h = area.height as i32;
     let lh = settings.line_px();
-    let text = doc.text.as_bytes();
     let mut glyphs: Vec<Glyph> = Vec::new();
     let mut y = 0;
     // Space owed below the last block (after a heading); dropped at a page top.
@@ -360,15 +380,14 @@ pub fn layout<E: TextEngine>(doc: &Doc, engine: &E, settings: &Settings, area: S
             // the face its last run has, so this one never runs past the edge.
             let mut hyphen16 = 0;
             for (range, face, family) in doc.block_runs(block) {
-                let s = &doc.text[range.start as usize..range.end as usize];
                 let run = body_style(settings, face, family, block.kind);
-                engine.shape(run, s, range.start, &mut glyphs);
+                shape(doc, engine, settings, run, range, &mut glyphs);
                 hyphen16 = hyphen16.max(engine.hyphen(run).advance16);
             }
             // A heading's words move whole to the next line: cutting a title
             // reads worse than a ragged one.
             let hyphen = (if heading && hyphens == Hyphens::English { Hyphens::Soft } else { hyphens }, hyphen16);
-            break_lines(&glyphs, text, block.text.end, hyphen, width, indent, align, |range, natural16, gap16, hyphen, first| {
+            break_lines(&glyphs, (&doc.text, settings.letter_spacing), block.text.end, hyphen, width, indent, align, |range, natural16, gap16, hyphen, first| {
                 let x = if first { indent } else { 0 };
                 let room = width - x;
                 let natural = natural16 / 16;
@@ -472,13 +491,15 @@ impl Hyphens {
 }
 
 /// Greedy line breaking of one block's glyphs. `hyphen`: where words may
-/// break, and the hyphen's width (1/16 px). Calls `line` with each line's
+/// break, and the hyphen's width (1/16 px). `letter_spacing` is in the glyphs'
+/// advances already; a line doesn't count the space after its last letter,
+/// so its text ends at the edge. Calls `line` with each line's
 /// byte range, natural width (1/16 px), justification gap, whether it ends in
 /// an added hyphen, and whether it's the block's first line.
 #[expect(clippy::too_many_arguments, reason = "one pass over the glyphs; the inputs are its line-breaking state")]
 fn break_lines(
     glyphs: &[Glyph],
-    text: &[u8],
+    (chapter, letter_spacing): (&str, u8),
     end: u32,
     (hyphens, hyphen16): (Hyphens, i32),
     width: i32,
@@ -486,8 +507,11 @@ fn break_lines(
     align: TextAlign,
     mut line: impl FnMut(Range<u32>, i32, i32, bool, bool),
 ) {
+    let text = chapter.as_bytes();
     let n = glyphs.len();
     let cluster_end = |i: usize| if i < n { glyphs[i].cluster } else { end };
+    // The letter spacing at the end of a line of glyphs `from..to`.
+    let trailing16 = |from: usize, to: usize| spacing::trailing16(chapter, &glyphs[from..to], cluster_end(to), letter_spacing);
     let mut start = 0;
     let mut first = true;
     while start < n {
@@ -515,7 +539,7 @@ fn break_lines(
                 }
                 Class::BreakAfter | Class::SoftHyphen | Class::ZeroWidthBreak | Class::Other => {}
             }
-            if w16 + g.advance16 > avail16 && j > start {
+            if w16 + g.advance16 > avail16 && j > start && w16 + g.advance16 - trailing16(start, j + 1) > avail16 {
                 // The word that overflows starts after the last break. Only
                 // it is hyphenated, and not when the book's own soft hyphen
                 // broke it.
@@ -546,6 +570,10 @@ fn break_lines(
         while stop_trim > start && class(text, glyphs[stop_trim - 1].cluster) == Class::Space {
             stop_trim -= 1;
             natural16 -= glyphs[stop_trim].advance16;
+        }
+        // An added hyphen is the line's last letter, and has no space after it.
+        if !hyphen {
+            natural16 -= trailing16(start, stop_trim);
         }
         let mut next = next;
         while next < n && class(text, glyphs[next].cluster) == Class::Space {
@@ -648,7 +676,7 @@ pub fn draw_page<E: TextEngine, D: DrawTarget<Color = Gray4>>(
             let style = body_style(settings, face, family, block.kind);
             last_style = style;
             glyphs.clear();
-            engine.shape(style, &doc.text[start as usize..end as usize], start, &mut glyphs);
+            shape(doc, engine, settings, style, start..end, &mut glyphs);
             for g in &glyphs {
                 engine.draw(style, g, pen16, y, target)?;
                 pen16 += g.advance16;
@@ -915,6 +943,149 @@ mod tests {
         }
         let heading = l.lines.iter().find(|li| doc.blocks[li.block as usize].kind == BlockKind::Heading(2)).unwrap();
         assert!(heading.x > 100, "centered: {}", heading.x);
+    }
+
+    /// Where the last letter of `line` ends, from the text area's left edge,
+    /// in 1/16 px, and the hyphen's if it has one.
+    fn text_end16(doc: &Doc, line: &Line, settings: &Settings) -> i32 {
+        let mut end16 = 0;
+        line_glyphs(doc, line, &FontEngine::builtin(), settings, |g, pen16| {
+            if g.advance16 != 0 {
+                end16 = pen16 + g.advance16;
+            }
+        });
+        end16
+    }
+
+    /// Hyphens of both kinds, Vietnamese, and faces that change inside words.
+    fn spaced_doc() -> Doc {
+        let mut b = DocBuilder::new();
+        b.start_block(Block::default());
+        b.push_text(&LONG.repeat(2));
+        b.push_text("Uông Diểu nhìn ra cửa sổ, thấy những con số đếm ngược hiện lên trong võng mạc của mình. y\u{303}\u{323} ");
+        b.push_text(&"extra\u{AD}ordi\u{AD}narily well-known offices—and ".repeat(6));
+        for _ in 0..12 {
+            b.set_face(Face::Bold);
+            b.push_text("insti");
+            b.set_face(Face::Italic);
+            b.push_text("tutionalization ");
+            b.set_face(Face::Regular);
+            b.push_text("of it, ");
+        }
+        b.push_text(&"x".repeat(90));
+        let mut doc = b.finish();
+        doc.english = true;
+        doc
+    }
+
+    #[test]
+    fn spaced_lines_end_at_the_edge_whatever_their_last_letter() {
+        let doc = spaced_doc();
+        let engine = FontEngine::builtin();
+        for size in [24, 32, 48] {
+            let mut lines = Vec::new();
+            for letter_spacing in LETTER_SPACINGS {
+                for justify in [true, false] {
+                    let s = Settings { size, letter_spacing, justify, ..Settings::default() };
+                    let l = layout(&doc, &engine, &s, AREA);
+                    assert!(l.lines.iter().any(|li| li.hyphen));
+                    for (i, line) in l.lines.iter().enumerate() {
+                        let what = format!("line {i} at {size} px, {letter_spacing} px apart");
+                        let (end16, edge16) = (text_end16(&doc, line, &s), i32::from(line.width) * 16);
+                        // A break inside a word drops the kerning over it,
+                        // with no letter spacing too: 1.3 px at 48 px.
+                        assert!(end16 <= edge16 + size as i32 / 2, "{what} overflows: {end16} of {edge16}");
+                        let words = &doc.text[line.text.start as usize..line.text.end as usize];
+                        if justify && i + 1 < l.lines.len() && words.contains(' ') {
+                            // The rest that the spaces can't share evenly.
+                            let rest16 = words.matches(' ').count() as i32 + 16;
+                            assert!(end16 > edge16 - rest16, "{what} ends short: {end16} of {edge16}");
+                        }
+                    }
+                    assert_eq!(l.lines.last().map(|li| li.text.end), Some(doc.text.len() as u32));
+                    if justify {
+                        lines.push(l.lines.len());
+                    }
+                }
+            }
+            assert!(lines.is_sorted() && lines[0] < lines[6], "more space, more lines: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_has_room_for_its_last_letter_without_the_space_behind_it() {
+        // As wide as the word: it fits, though the space behind its last
+        // letter doesn't. A soft hyphen, a break and a space after it
+        // change nothing.
+        let s = Settings { letter_spacing: 6, indent: 0, ..Settings::default() };
+        let engine = FontEngine::builtin();
+        let style = Style { face: Face::Regular, size: 32, step: 0, family: 0 };
+        let mut glyphs = Vec::new();
+        engine.shape_apart(style, "minimum", 0, &mut glyphs);
+        let width16 = glyphs.iter().map(|g| g.advance16).sum::<i32>() + 6 * 6 * 16;
+        let width = Size::new(width16.unsigned_abs().div_ceil(16), 1108);
+        for text in ["minimum", "minimum\u{AD}", "minimum\u{200B}", "minimum minimum", "minimum\u{AD} minimum"] {
+            let doc = para_doc(&[text]);
+            let l = layout(&doc, &engine, &s, width);
+            assert_eq!(l.lines.len(), text.matches('u').count(), "{text:?}: {:?}", l.lines);
+        }
+        let narrow = Size::new(width.width - 1, 1108);
+        assert_eq!(layout(&para_doc(&["minimum"]), &engine, &s, narrow).lines.len(), 2);
+    }
+
+    #[test]
+    fn spaced_headings_are_centered_on_their_letters() {
+        let mut b = DocBuilder::new();
+        for align in [None, Some(TextAlign::Right)] {
+            b.start_block(Block { kind: BlockKind::Heading(1), align, ..Block::default() });
+            b.push_text("Chương một: The Office");
+        }
+        let doc = b.finish();
+        for letter_spacing in LETTER_SPACINGS {
+            let s = Settings { letter_spacing, ..Settings::default() };
+            let l = layout(&doc, &FontEngine::builtin(), &s, AREA);
+            let [center, right] = &l.lines[..] else { panic!("one line each") };
+            let after = |line: &Line| i32::from(line.width) - text_end16(&doc, line, &s) / 16;
+            assert!((after(center) - i32::from(center.x)).abs() <= 1, "{letter_spacing}: {} before, {} after", center.x, after(center));
+            assert!((0..=1).contains(&after(right)), "{letter_spacing}: {} after", after(right));
+        }
+    }
+
+    #[test]
+    fn a_new_letter_spacing_keeps_the_glyphs_drawn_before() {
+        /// Takes the ink and keeps none.
+        struct Nowhere;
+        impl OriginDimensions for Nowhere {
+            fn size(&self) -> Size {
+                Size::new(684, 1216)
+            }
+        }
+        impl DrawTarget for Nowhere {
+            type Color = Gray4;
+            type Error = core::convert::Infallible;
+            fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+                pixels.into_iter().for_each(drop);
+                Ok(())
+            }
+        }
+        // No ligatures in it, so every spacing draws the same glyphs.
+        let doc = para_doc(&["It is a truth universally acknowledged, Tiếng Việt."]);
+        let engine = FontEngine::builtin();
+        let draw = |letter_spacing| {
+            let s = Settings { letter_spacing, ..Settings::default() };
+            let l = layout(&doc, &engine, &s, AREA);
+            let Ok(()) = draw_page(&doc, &l, 0, &engine, &s, Rectangle::new(Point::new(40, 52), AREA), &mut Nowhere);
+        };
+        draw(0);
+        let drawn = engine.rasterized();
+        draw(2);
+        let shaped = engine.shaped();
+        draw(5);
+        draw(0);
+        assert_eq!(engine.shaped(), shaped, "another spacing shapes nothing again");
+        if crate::glyphcache::IMPLEMENTED {
+            assert_eq!(engine.rasterized(), drawn);
+        }
     }
 
     #[test]

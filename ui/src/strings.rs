@@ -88,6 +88,7 @@ pub const TYPOGRAPHY_TABS: [&str; 3] = ["Style", "Layout", "Features"];
 pub const FONT: &str = "Font";
 pub const SIZE: &str = "Size";
 pub const LINE_SPACING: &str = "Line spacing";
+pub const LETTER_SPACING: &str = "Letter spacing";
 pub const ALIGNMENT: &str = "Alignment";
 pub const ALIGNMENTS: [&str; 2] = ["Left", "Justified"];
 pub const ANTI_ALIASING: &str = "Anti-aliasing";

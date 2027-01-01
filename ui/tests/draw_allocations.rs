@@ -16,8 +16,9 @@ use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 use kinda_ui::{
     SCREEN_SIZE,
     reader::{
-        doc::Face,
+        doc::{Block, DocBuilder, Face},
         engine::{FontEngine, Hinting, Render, Style, TextEngine},
+        layout::{self, Settings},
     },
 };
 
@@ -95,4 +96,30 @@ fn check(engine: &FontEngine) {
     let allocations = COUNT.with(|c| c.replace(None)).unwrap_or(0);
     assert!(ink.0 > 1000, "the line drew ink");
     assert_eq!(allocations, 0, "{} glyphs drawn", glyphs.len());
+}
+
+/// Letter spacing adds no allocation to a page, and no shaping: its words are
+/// all cached from the layout.
+#[test]
+fn a_spaced_page_allocates_no_more_than_a_plain_one() {
+    let engine = FontEngine::builtin();
+    let draw = |letter_spacing| {
+        let settings = Settings { letter_spacing, ..Settings::default() };
+        let area = settings.area(SCREEN_SIZE);
+        let mut b = DocBuilder::new();
+        b.start_block(Block::default());
+        // No ligatures, and one line: the same glyphs on it at any spacing.
+        b.push_text("It is a truth, Tiếng Việt");
+        let doc = b.finish();
+        let laid = layout::layout(&doc, &engine, &settings, area.size);
+        assert_eq!(laid.lines.len(), 1);
+        let Ok(()) = layout::draw_page(&doc, &laid, 0, &engine, &settings, area, &mut Ink(0));
+        let shaped = engine.shaped();
+        COUNT.with(|c| c.set(Some(0)));
+        let Ok(()) = layout::draw_page(&doc, &laid, 0, &engine, &settings, area, &mut Ink(0));
+        let allocations = COUNT.with(|c| c.replace(None));
+        assert_eq!(engine.shaped(), shaped);
+        allocations
+    };
+    assert_eq!(draw(0), draw(6));
 }

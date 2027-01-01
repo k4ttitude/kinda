@@ -20,7 +20,7 @@ use alloc::{
 use core::cell::{Cell, RefCell};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*};
-use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
+use rustybuzz::{Direction, Feature, Script, ShapePlan, UnicodeBuffer, ttf_parser::Tag};
 use serde::{Deserialize, Serialize};
 use skrifa::outline::HintingInstance;
 
@@ -87,6 +87,11 @@ pub trait TextEngine {
     /// (U+0020) takes the font's plain space advance: kerning with spaces is
     /// ignored, so words shape alike wherever they stand.
     fn shape(&self, style: Style, text: &str, base: u32, out: &mut Vec<Glyph>);
+
+    /// `shape` for letters that get space between them (`spacing::add`):
+    /// without the optional ligatures, so the "fi" in a spaced word doesn't
+    /// stay joined. Kerning stays.
+    fn shape_apart(&self, style: Style, text: &str, base: u32, out: &mut Vec<Glyph>);
 
     /// The glyph for a hyphen added at a line break.
     fn hyphen(&self, style: Style) -> Glyph;
@@ -331,12 +336,23 @@ impl Band {
     }
 }
 
-/// What a word was shaped in: its font family, face and pixel size.
+/// Whether shaping joins letters into the ligatures a font offers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ligatures {
+    Joined,
+    /// `liga` and `clig` off, which CSS turns off for spaced letters too. The
+    /// ones a script can't do without (`rlig`, `ccmp`) stay.
+    Apart,
+}
+
+/// What a word was shaped in: its font family, face and pixel size, and
+/// whether with ligatures. Not the letter spacing: that comes after.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Look {
     family: u8,
     face: Face,
     px: u16,
+    ligatures: Ligatures,
 }
 
 /// One shaped word, its clusters relative to the word's start.
@@ -346,7 +362,7 @@ struct Word {
     glyphs: Box<[Glyph]>,
 }
 
-/// Shaped words by a hash of (family, face, size, text). Shaping costs about 30 µs a
+/// Shaped words by a hash of (family, face, ligatures, size, text). Shaping costs about 30 µs a
 /// character on the device and a chapter repeats most of its words, so
 /// layout shapes each distinct word once. Drawing a page shapes its lines
 /// again, which then costs only lookups.
@@ -361,7 +377,9 @@ impl Words {
         // FNV-1a.
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;
         let [lo, hi] = look.px.to_le_bytes();
-        for b in [look.family, look.face as u8, lo, hi].into_iter().chain(text.bytes()) {
+        // Four faces: the top bit is free.
+        let face = look.face as u8 | u8::from(look.ligatures == Ligatures::Apart) << 7;
+        for b in [look.family, face, lo, hi].into_iter().chain(text.bytes()) {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01B3);
         }
@@ -464,9 +482,9 @@ pub struct FontEngine {
     cache: RefCell<Option<GlyphCache>>,
     /// Reused between `shape` calls.
     buffer: Cell<Option<UnicodeBuffer>>,
-    /// Shape plans by (font, script): building one costs about a sixth of
-    /// shaping a line.
-    plans: RefCell<Vec<(usize, Script, ShapePlan)>>,
+    /// Shape plans by (font, script, ligatures): building one costs about a
+    /// sixth of shaping a line.
+    plans: RefCell<Vec<(usize, Script, Ligatures, ShapePlan)>>,
     words: RefCell<Words>,
     band: RefCell<Band>,
     /// Inside `in_black_and_white`: draw black and white whatever `render`
@@ -713,7 +731,7 @@ impl FontEngine {
             let mut words = self.words.borrow_mut();
             words.map.retain(|_, w| w.look.family == 0);
             words.bytes = words.map.values().map(Words::cost).sum();
-            self.plans.borrow_mut().retain(|(f, _, _)| *f < user);
+            self.plans.borrow_mut().retain(|(f, ..)| *f < user);
             self.hinters.borrow_mut().retain(|(f, _, _)| *f < user);
             self.reset_cache();
         }
@@ -801,87 +819,11 @@ impl TextEngine for FontEngine {
     }
 
     fn shape(&self, style: Style, text: &str, base: u32, out: &mut Vec<Glyph>) {
-        // A family the engine hasn't loaded shapes, and caches, as the
-        // reader's font.
-        let style = Style { family: self.slot(style.family, style.face).0, ..style };
-        let (family, face, px) = (style.family, style.face, Self::px(style) as u16);
-        let look = Look { family, face, px };
-        let mut words = self.words.borrow_mut();
-        if words.bytes > WORDS_BUDGET {
-            *words = Words::default();
-        }
-        let space = self.glyph_for(family, face, ' ', u32::from(px));
-        out.reserve(text.len());
-        // Words between spaces shape on their own (nothing joins across a
-        // space, see the trait), so each distinct word is shaped once. Most
-        // calls find every word cached.
-        let first = out.len();
-        if words.emit(look, text, base, space, out) {
-            return;
-        }
-        out.truncate(first);
-        // Each rustybuzz call costs about 1.3 ms on the device whatever its
-        // length, so the missing Latin words are shaped together in one run,
-        // with the script fixed so the result doesn't depend on the batch,
-        // and split at their spaces.
-        let mut batch = String::new();
-        let mut spans: Vec<(&str, usize)> = Vec::new();
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for piece in text.split(' ') {
-            if piece.is_empty()
-                || piece.len() > MAX_CACHED_WORD
-                || !seen.insert(piece)
-                || words.get(look, piece).is_some()
-            {
-                continue;
-            }
-            if batchable(piece) {
-                if !batch.is_empty() {
-                    batch.push(' ');
-                }
-                spans.push((piece, batch.len()));
-                batch.push_str(piece);
-            } else {
-                let mut glyphs = Vec::new();
-                self.shape_word(style, piece, 0, None, &mut glyphs);
-                words.insert(Word { look, text: piece.into(), glyphs: glyphs.into_boxed_slice() });
-            }
-        }
-        if !batch.is_empty() {
-            let mut shaped = Vec::with_capacity(batch.len());
-            self.shape_run(style, &batch, 0, Some(rustybuzz::script::LATIN), &mut shaped);
-            let mut rest = &shaped[..];
-            for &(piece, a) in &spans {
-                // Skip the joining space, then take the word's glyphs.
-                rest = &rest[rest.iter().take_while(|g| (g.cluster as usize) < a).count()..];
-                let n = rest.iter().take_while(|g| (g.cluster as usize) < a + piece.len()).count();
-                let glyphs: Box<[Glyph]> = if rest[..n].iter().any(|g| g.id == NOTDEF) {
-                    // A letter the book's font lacks: the word in the reader's.
-                    let mut glyphs = Vec::new();
-                    self.shape_run(Style { family: 0, ..style }, piece, 0, None, &mut glyphs);
-                    glyphs.into_boxed_slice()
-                } else {
-                    rest[..n].iter().map(|g| Glyph { cluster: g.cluster - a as u32, ..*g }).collect()
-                };
-                rest = &rest[n..];
-                words.insert(Word { look, text: piece.into(), glyphs });
-            }
-        }
-        let mut start = 0;
-        for (i, piece) in text.split(' ').enumerate() {
-            if i > 0 {
-                out.push(Glyph { cluster: base + start as u32 - 1, ..space });
-            }
-            if !piece.is_empty() {
-                let at = base + start as u32;
-                match words.get(look, piece) {
-                    Some(glyphs) => out.extend(glyphs.iter().map(|g| Glyph { cluster: g.cluster + at, ..*g })),
-                    // Too long to cache: shaped each time.
-                    None => self.shape_word(style, piece, at, None, out),
-                }
-            }
-            start += piece.len() + 1;
-        }
+        self.shape_words(style, Ligatures::Joined, text, base, out);
+    }
+
+    fn shape_apart(&self, style: Style, text: &str, base: u32, out: &mut Vec<Glyph>) {
+        self.shape_words(style, Ligatures::Apart, text, base, out);
     }
 
     fn hyphen(&self, style: Style) -> Glyph {
@@ -943,14 +885,99 @@ impl FontEngine {
         self.with_font(slot.font, |font| f(self.raster.borrow_mut().render(font.outlines(), &job)))
     }
 
-    /// `shape_run`, but in the reader's font if the book's font lacks a
+    /// `TextEngine::shape`, with or without ligatures, through the word cache.
+    fn shape_words(&self, style: Style, ligatures: Ligatures, text: &str, base: u32, out: &mut Vec<Glyph>) {
+        // A family the engine hasn't loaded shapes, and caches, as the
+        // reader's font.
+        let style = Style { family: self.slot(style.family, style.face).0, ..style };
+        let (family, face, px) = (style.family, style.face, Self::px(style) as u16);
+        let look = Look { family, face, px, ligatures };
+        let mut words = self.words.borrow_mut();
+        if words.bytes > WORDS_BUDGET {
+            *words = Words::default();
+        }
+        let space = self.glyph_for(family, face, ' ', u32::from(px));
+        out.reserve(text.len());
+        // Words between spaces shape on their own (nothing joins across a
+        // space, see the trait), so each distinct word is shaped once. Most
+        // calls find every word cached.
+        let first = out.len();
+        if words.emit(look, text, base, space, out) {
+            return;
+        }
+        out.truncate(first);
+        // Each rustybuzz call costs about 1.3 ms on the device whatever its
+        // length, so the missing Latin words are shaped together in one run,
+        // with the script fixed so the result doesn't depend on the batch,
+        // and split at their spaces.
+        let mut batch = String::new();
+        let mut spans: Vec<(&str, usize)> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for piece in text.split(' ') {
+            if piece.is_empty()
+                || piece.len() > MAX_CACHED_WORD
+                || !seen.insert(piece)
+                || words.get(look, piece).is_some()
+            {
+                continue;
+            }
+            if batchable(piece) {
+                if !batch.is_empty() {
+                    batch.push(' ');
+                }
+                spans.push((piece, batch.len()));
+                batch.push_str(piece);
+            } else {
+                let mut glyphs = Vec::new();
+                self.shape_word((style, ligatures), piece, 0, None, &mut glyphs);
+                words.insert(Word { look, text: piece.into(), glyphs: glyphs.into_boxed_slice() });
+            }
+        }
+        if !batch.is_empty() {
+            let mut shaped = Vec::with_capacity(batch.len());
+            self.shape_run_in((style, ligatures), &batch, 0, Some(rustybuzz::script::LATIN), &mut shaped);
+            let mut rest = &shaped[..];
+            for &(piece, a) in &spans {
+                // Skip the joining space, then take the word's glyphs.
+                rest = &rest[rest.iter().take_while(|g| (g.cluster as usize) < a).count()..];
+                let n = rest.iter().take_while(|g| (g.cluster as usize) < a + piece.len()).count();
+                let glyphs: Box<[Glyph]> = if rest[..n].iter().any(|g| g.id == NOTDEF) {
+                    // A letter the book's font lacks: the word in the reader's.
+                    let mut glyphs = Vec::new();
+                    self.shape_run_in((Style { family: 0, ..style }, ligatures), piece, 0, None, &mut glyphs);
+                    glyphs.into_boxed_slice()
+                } else {
+                    rest[..n].iter().map(|g| Glyph { cluster: g.cluster - a as u32, ..*g }).collect()
+                };
+                rest = &rest[n..];
+                words.insert(Word { look, text: piece.into(), glyphs });
+            }
+        }
+        let mut start = 0;
+        for (i, piece) in text.split(' ').enumerate() {
+            if i > 0 {
+                out.push(Glyph { cluster: base + start as u32 - 1, ..space });
+            }
+            if !piece.is_empty() {
+                let at = base + start as u32;
+                match words.get(look, piece) {
+                    Some(glyphs) => out.extend(glyphs.iter().map(|g| Glyph { cluster: g.cluster + at, ..*g })),
+                    // Too long to cache: shaped each time.
+                    None => self.shape_word((style, ligatures), piece, at, None, out),
+                }
+            }
+            start += piece.len() + 1;
+        }
+    }
+
+    /// `shape_run_in`, but in the reader's font if the book's font lacks a
     /// letter of `text`, so the word draws whole in one font.
-    fn shape_word(&self, style: Style, text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
+    fn shape_word(&self, (style, ligatures): (Style, Ligatures), text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
         let from = out.len();
-        self.shape_run(style, text, base, script, out);
+        self.shape_run_in((style, ligatures), text, base, script, out);
         if out.iter().skip(from).any(|g| g.id == NOTDEF) {
             out.truncate(from);
-            self.shape_run(Style { family: 0, ..style }, text, base, script, out);
+            self.shape_run_in((Style { family: 0, ..style }, ligatures), text, base, script, out);
         }
     }
 
@@ -958,7 +985,7 @@ impl FontEngine {
     /// one its first letters suggest. `style.family` must be loaded (`shape`
     /// resolves it). A character the reader's font lacks becomes '?'; one
     /// a book's font lacks keeps id `NOTDEF` for `shape_word` to redo.
-    fn shape_run(&self, style: Style, text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
+    fn shape_run_in(&self, (style, ligatures): (Style, Ligatures), text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
         let (family, slot) = self.slot(style.family, style.face);
         self.with_font(slot.font, |font| {
             let face = font.face();
@@ -979,14 +1006,19 @@ impl FontEngine {
             let script = buffer.script();
             let shaped = {
                 let mut plans = self.plans.borrow_mut();
-                let at = match plans.iter().position(|(f, s, _)| *f == slot.font && *s == script) {
+                let at = match plans.iter().position(|(f, s, l, _)| (*f, *s, *l) == (slot.font, script, ligatures)) {
                     Some(at) => at,
                     None => {
-                        plans.push((slot.font, script, ShapePlan::new(face, Direction::LeftToRight, Some(script), None, &[])));
+                        let off = [b"liga", b"clig"].map(|tag| Feature::new(Tag::from_bytes(tag), 0, ..));
+                        let features: &[Feature] = match ligatures {
+                            Ligatures::Joined => &[],
+                            Ligatures::Apart => &off,
+                        };
+                        plans.push((slot.font, script, ligatures, ShapePlan::new(face, Direction::LeftToRight, Some(script), None, features)));
                         plans.len() - 1
                     }
                 };
-                rustybuzz::shape_with_plan(face, &plans[at].2, buffer)
+                rustybuzz::shape_with_plan(face, &plans[at].3, buffer)
             };
             let fallback = self.glyph_for(family, style.face, '?', px);
             out.reserve(shaped.len());
@@ -1016,6 +1048,12 @@ impl FontEngine {
             }
             self.buffer.set(Some(shaped.clear()));
         });
+    }
+
+    /// `shape_run_in` with ligatures, for tests to compare cached words with.
+    #[cfg(test)]
+    fn shape_run(&self, style: Style, text: &str, base: u32, script: Option<Script>, out: &mut Vec<Glyph>) {
+        self.shape_run_in((style, Ligatures::Joined), text, base, script, out);
     }
 }
 

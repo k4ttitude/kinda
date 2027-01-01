@@ -79,7 +79,8 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
             frame.row(&Row::link(s::RULED_LINES, open(Screen::RuledLines)), true);
             let hintings = [Hinting::Off, Hinting::Light, Hinting::Full];
             let on = hintings.iter().position(|&h| h == render.hinting).unwrap_or(0);
-            frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), false);
+            frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), true);
+            number(frame, Stepped::LetterSpacing, false);
         }
     }
 }
@@ -159,6 +160,7 @@ const fn spec(which: Stepped) -> Spec {
     let (title, unit, by) = match which {
         Stepped::Size => (s::SIZE, s::PX, 1),
         Stepped::LineSpacing => (s::LINE_SPACING, "", 10),
+        Stepped::LetterSpacing => (s::LETTER_SPACING, s::PX, 1),
         Stepped::Margin(Side::Top) => (s::TOP_MARGIN, s::PX, 4),
         Stepped::Margin(Side::Bottom) => (s::BOTTOM_MARGIN, s::PX, 4),
         Stepped::Margin(Side::Left) => (s::LEFT_MARGIN, s::PX, 4),
@@ -180,6 +182,7 @@ fn number(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
     match which {
         Stepped::Size => drop(write!(b, "{}", settings.size)),
         Stepped::LineSpacing => decimal(&mut b, (settings.line_height + 5) / 10),
+        Stepped::LetterSpacing => drop(write!(b, "{}", settings.letter_spacing)),
         Stepped::Margin(side) => drop(write!(b, "{}", settings.margins.get(side))),
         Stepped::ParagraphSpacing => sixteenths(&mut b, i32::from(settings.paragraph_space), false),
         Stepped::Indent => decimal(&mut b, layout::tenths(settings.indent).max(0) as u32),
@@ -340,6 +343,15 @@ mod tests {
         for text in &texts {
             let width = text::REGULAR_26.width(text.as_str());
             assert!(width <= room, "{:?} is {width} px wide", text.as_str());
+        }
+    }
+
+    #[test]
+    fn letter_spacing_shows_its_pixels() {
+        for px in layout::LETTER_SPACINGS {
+            let value = row_value(Stepped::LetterSpacing, &Settings { letter_spacing: px, ..Settings::default() }, Render::default());
+            assert_eq!(value.as_str(), alloc::format!("{px} px"));
+            assert!(text::REGULAR_26.width(value.as_str()) <= view::STEP_VALUE as i32);
         }
     }
 

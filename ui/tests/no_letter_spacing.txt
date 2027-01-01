@@ -1,0 +1,84 @@
+24 px, justify true: 30 lines 60ab38923e32e2d9
+  Off, anti-aliasing true: 0d0ef00f34dc60bc
+  Off, anti-aliasing false: 313e1911f7af2e54
+  Light, anti-aliasing true: 537cb1eac1f88894
+  Light, anti-aliasing false: 1eab98493a31b8a2
+  Full, anti-aliasing true: 4b9e9c2410f7498d
+  Full, anti-aliasing false: be80d395f317ad45
+24 px, justify false: 30 lines 221039f5a7e9ec81
+  Off, anti-aliasing true: f38a71e7db859972
+  Off, anti-aliasing false: 25c80f4083012cff
+  Light, anti-aliasing true: 589811ae04736b72
+  Light, anti-aliasing false: f6a8355b09eecb4c
+  Full, anti-aliasing true: d986edf9934da6fd
+  Full, anti-aliasing false: 5d6beeeaa1eb1848
+27 px, justify true: 33 lines a55a334440e6220a
+  Off, anti-aliasing true: ec83ccde51b3c096
+  Off, anti-aliasing false: 82113e839c632499
+  Light, anti-aliasing true: 3dc083532395c66a
+  Light, anti-aliasing false: 19d08336bc969008
+  Full, anti-aliasing true: b29ebc2bd868457b
+  Full, anti-aliasing false: aae213e421c49b79
+27 px, justify false: 33 lines 2c7b6f3f6e42d23b
+  Off, anti-aliasing true: 73c459ed7eda9c88
+  Off, anti-aliasing false: 72c1c0ca1ca5355e
+  Light, anti-aliasing true: 1d7af626a66dd06c
+  Light, anti-aliasing false: ced8ff16678ad323
+  Full, anti-aliasing true: b89ecc3a503fd449
+  Full, anti-aliasing false: 1acfa273f05fa6af
+32 px, justify true: 37 lines c03081c05674b1aa
+  Off, anti-aliasing true: 87bad6a001a538ed
+  Off, anti-aliasing false: f1febe00d8b4291c
+  Light, anti-aliasing true: 4f02ec7d27d41235
+  Light, anti-aliasing false: 50f78a49818a4d5b
+  Full, anti-aliasing true: 00e633b0dc19f394
+  Full, anti-aliasing false: f8d51149a557922f
+32 px, justify false: 37 lines 1b939c07e6518923
+  Off, anti-aliasing true: 965678d6f4f861f6
+  Off, anti-aliasing false: c07b8ad1a1676120
+  Light, anti-aliasing true: e11ad94ec83d161a
+  Light, anti-aliasing false: dbfb3b27b1686b60
+  Full, anti-aliasing true: 27a44636cdffd490
+  Full, anti-aliasing false: 3c3656e69aa3acfe
+42 px, justify true: 48 lines 7277c5bfcd20f741
+  Off, anti-aliasing true: 3e467118d3d94dee
+  Off, anti-aliasing false: 097876b749339873
+  Light, anti-aliasing true: 157d4e555cb8e547
+  Light, anti-aliasing false: b309d00389f6528b
+  Full, anti-aliasing true: 6c942eb118967df5
+  Full, anti-aliasing false: 2f5a55054d5fffa3
+42 px, justify false: 48 lines 22eea19dce95f93e
+  Off, anti-aliasing true: 9bf2b3c2e93b52d4
+  Off, anti-aliasing false: 6d078e032263f4b7
+  Light, anti-aliasing true: 4802af232adf9009
+  Light, anti-aliasing false: f53212f61e313ff3
+  Full, anti-aliasing true: cd7eb285ac900e53
+  Full, anti-aliasing false: 77d9618897c4258d
+48 px, justify true: 56 lines 852d2e5b540c19c9
+  Off, anti-aliasing true: da624e58efe95252
+  Off, anti-aliasing false: 5fa759590896f3b6
+  Light, anti-aliasing true: 0abdf4597e419edf
+  Light, anti-aliasing false: daaf16e9472fc8ef
+  Full, anti-aliasing true: 0faad033e4f2829b
+  Full, anti-aliasing false: 8a1c502f9104c2fd
+48 px, justify false: 56 lines e80d10547e3cdbc9
+  Off, anti-aliasing true: 7db36a99b7212dd0
+  Off, anti-aliasing false: 8c57899e289dfb88
+  Light, anti-aliasing true: 0660668b6a1ee545
+  Light, anti-aliasing false: f0218ecfe1081f05
+  Full, anti-aliasing true: d7a619d10dd10281
+  Full, anti-aliasing false: 8994b98597cb0c55
+64 px, justify true: 75 lines 985f5d7c012455d8
+  Off, anti-aliasing true: cd027c28e28a2203
+  Off, anti-aliasing false: bdc425e2c75b11d9
+  Light, anti-aliasing true: 18369a1a98d6c262
+  Light, anti-aliasing false: 2ac346929c907314
+  Full, anti-aliasing true: a001ccb291fd371a
+  Full, anti-aliasing false: d214137699c68854
+64 px, justify false: 75 lines 53feb2f415ae69f1
+  Off, anti-aliasing true: 4f55b92953482d13
+  Off, anti-aliasing false: b2a575e271e82369
+  Light, anti-aliasing true: 6434ac01047fcfb2
+  Light, anti-aliasing false: 56ba930d447bf936
+  Full, anti-aliasing true: dbdfa17837cd58b6
+  Full, anti-aliasing false: 7dcd291a063793f0
