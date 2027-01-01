@@ -105,6 +105,14 @@ pub trait Storage {
     }
 }
 
+/// Whether the FAT driver takes the last name in `path`: 255 bytes at most,
+/// and no character past U+FFFF. It finds out only once a file it renames has
+/// lost its old name, and then the file's space is lost too.
+pub fn fits_fat(path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    name.len() <= 255 && name.chars().all(|c| c <= '\u{FFFF}')
+}
+
 /// Whether `path` names a book Kinda can open, by its extension. The files
 /// that come with a dictionary aren't books.
 pub fn is_book(path: &str) -> bool {
@@ -272,7 +280,7 @@ impl Storage for MemStorage {
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
         self.card()?;
-        if self.files.contains_key(to) {
+        if self.files.contains_key(to) || !fits_fat(to) {
             return Err(StorageError::Io);
         }
         let data = self.files.remove(from).ok_or(StorageError::NotFound)?;

@@ -18,17 +18,31 @@
 //!   letter written as a letter and two marks is three characters.
 //! - Text of spaces only doesn't exist at a block's start and next to another
 //!   block. It does between two inline elements.
+//! - A long run of text is several texts: see `cuts`.
+//! - In `<pre>`, a tab is the spaces up to the next eighth column.
 //! - A point past the end of its text is no point at all, so what's sent
 //!   must never be one.
 
 use alloc::{format, string::String, vec::Vec};
+use core::fmt::Write as _;
 
-use super::{doc::DocBuilder, nfc};
+use super::{doc::DocBuilder, epub::push_text, nfc, xml};
 
 /// The longest XPointer read.
 const MAX_LENGTH: usize = 2048;
 /// The deepest path read. Books nest a dozen elements at most.
 const MAX_STEPS: usize = 64;
+/// The most names an element's children may have: HTML has about 110 in all.
+/// Each child looks its name up among them.
+const MAX_NAMES: usize = 64;
+/// Left of `MAX_LENGTH` for what goes around a path's elements: the fragment,
+/// the text and the point.
+const MAX_PATH: usize = MAX_LENGTH - 80;
+/// KOReader's parser hands on a text after this many characters of the file
+/// (`TEXT_SPLIT_SIZE` in `lvxml.cpp`).
+const TEXT_SPLIT: usize = 8192;
+/// A tab in `<pre>` goes to the next multiple of this.
+const TAB: u32 = 8;
 
 /// One step of a path, below a fragment's `<body>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,8 +129,6 @@ enum Goal {
 /// An open element.
 struct Node {
     name: String,
-    /// Which of its parent's children of that name it is.
-    index: u32,
     block: bool,
     /// How many children of each name came so far.
     names: Vec<(String, u32)>,
@@ -130,11 +142,13 @@ struct Node {
     blank: bool,
     /// The goal's path leads through this element.
     on_path: bool,
+    /// How long `Walk::path` was without it.
+    path_len: usize,
 }
 
 impl Node {
-    fn new(name: String, index: u32, block: bool, on_path: bool) -> Self {
-        Self { name, index, block, names: Vec::new(), texts: 0, children: 0, edge: block, blank: false, on_path }
+    fn new(name: String, block: bool, on_path: bool, path_len: usize) -> Self {
+        Self { name, block, path_len, names: Vec::new(), texts: 0, children: 0, edge: block, blank: false, on_path }
     }
 }
 
@@ -144,8 +158,12 @@ struct Piece {
     index: u32,
     /// Characters so far, as KOReader counts them.
     chars: u32,
+    /// The same since the last line end, for tabs.
+    column: u32,
     /// The last one was a space.
     space: bool,
+    /// Where its last word ended, in `chars`.
+    last_word: Option<u32>,
     /// The goal is in here.
     goal: bool,
     /// Where its last token ended, in memory: text right after that is the
@@ -158,12 +176,20 @@ pub struct Walk {
     goal: Goal,
     /// The open elements from `<body>` on. Empty outside it.
     open: Vec<Node>,
+    /// The steps to the last of them, as in a pointer.
+    path: String,
     piece: Option<Piece>,
     /// The goal was passed: the next word is its place.
     next_word: bool,
     found: Option<Found>,
-    /// The end of the last word, for a goal after all of them.
-    last: Option<Found>,
+    /// The end of the last text with a word in it, for a goal after all of
+    /// them: its path, its number and the point.
+    last_text: Option<(String, u32, u32)>,
+    /// The same, as an offset.
+    last_offset: u32,
+    /// The markup is nested too deep, or of too many kinds: no book is, and
+    /// KOReader's pointers into it couldn't be read back.
+    lost: bool,
 }
 
 /// What a walk found.
@@ -171,6 +197,27 @@ pub struct Walk {
 enum Found {
     Pointer(String),
     Offset(u32),
+}
+
+/// Where KOReader cuts the text being read, in bytes of it.
+struct Cuts<'t> {
+    text: &'t str,
+    /// In a `<pre>`.
+    pre: bool,
+    at: Vec<usize>,
+    /// Which of them comes next.
+    next: usize,
+}
+
+impl<'t> Cuts<'t> {
+    fn next(&self) -> Option<usize> {
+        self.at.get(self.next).copied()
+    }
+
+    /// The text from `from` to the next cut.
+    fn piece(&self, from: usize) -> &'t str {
+        self.text.get(from..self.next().unwrap_or(self.text.len())).unwrap_or_default()
+    }
 }
 
 impl Walk {
@@ -185,17 +232,25 @@ impl Walk {
     }
 
     fn new(goal: Goal) -> Self {
-        Self { goal, open: Vec::new(), piece: None, next_word: false, found: None, last: None }
+        Self { goal, open: Vec::new(), path: String::new(), piece: None, next_word: false, found: None, last_text: None, last_offset: 0, lost: false }
+    }
+
+    /// Nothing more to look for.
+    fn is_over(&self) -> bool {
+        self.lost || self.found.is_some()
     }
 
     /// The XPointer, once the chapter is parsed. A chapter without text has
-    /// only its start.
+    /// only its start. `None` if the markup is beyond what `Walk` follows.
     pub fn pointer(self) -> Option<String> {
         let Goal::PointerOf { fragment, .. } = self.goal else { return None };
-        match self.found.or(self.last) {
-            Some(Found::Pointer(pointer)) => Some(pointer),
-            Some(Found::Offset(_)) | None => Some(format!("/body/DocFragment[{fragment}]/body.0")),
+        if let Some(Found::Pointer(pointer)) = self.found {
+            return Some(pointer);
         }
+        (!self.lost).then(|| match self.last_text {
+            Some((path, text, point)) => format!("/body/DocFragment[{fragment}]/body{path}/text()[{text}].{point}"),
+            None => format!("/body/DocFragment[{fragment}]/body.0"),
+        })
     }
 
     /// The offset, once the chapter is parsed, `None` if the chapter has no
@@ -205,26 +260,29 @@ impl Walk {
             Some(Found::Offset(offset)) => Some(offset),
             Some(Found::Pointer(_)) => None,
             // Past the last word.
-            None if self.next_word => match self.last {
-                Some(Found::Offset(end)) => Some(end),
-                Some(Found::Pointer(_)) | None => Some(0),
-            },
-            None => None,
+            None => (self.next_word && !self.lost).then_some(self.last_offset),
         }
     }
 
     /// A start tag. `block`: what Kinda lays out as a block. `empty`: it has
     /// no end tag (`<br/>`, and `<br>`).
     pub fn start(&mut self, name: &str, block: bool, empty: bool) {
+        if self.is_over() {
+            return;
+        }
         self.end_piece();
         let name = name.rsplit_once(':').map_or(name, |(_, local)| local).to_ascii_lowercase();
         if self.open.is_empty() {
             if name == "body" && !empty {
                 let on_path = matches!(self.goal, Goal::OffsetOf(_));
-                self.open.push(Node::new(name, 1, true, on_path));
+                self.open.push(Node::new(name, true, on_path, 0));
                 self.check_element();
             }
             return;
+        }
+        // The text in the deepest element is a step too.
+        if self.open.len() == MAX_STEPS || self.path.len() + name.len() > MAX_PATH {
+            return self.lose();
         }
         if !block {
             self.count_blank();
@@ -232,15 +290,14 @@ impl Walk {
         let depth = self.open.len() - 1;
         let Some(parent) = self.open.last_mut() else { return };
         (parent.edge, parent.blank) = (block, false);
-        let index = match parent.names.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, count)) => {
-                *count += 1;
-                *count
-            }
-            None => {
-                parent.names.push((name.clone(), 1));
-                1
-            }
+        let index = if let Some((_, count)) = parent.names.iter_mut().find(|(n, _)| *n == name) {
+            *count += 1;
+            *count
+        } else if parent.names.len() < MAX_NAMES {
+            parent.names.push((name.clone(), 1));
+            1
+        } else {
+            return self.lose();
         };
         let child = parent.children;
         parent.children += 1;
@@ -251,11 +308,20 @@ impl Walk {
             // A point of the element itself: before its child of that number.
             self.next_word |= pointer.steps.len() == depth && pointer.point == child;
         }
-        self.open.push(Node::new(name.clone(), index, block, matches));
+        self.open.push(Node::new(name.clone(), block, matches, self.path.len()));
+        // Always with the index, as KOReader writes them since August 2026.
+        // Older ones read them as well.
+        write!(self.path, "/{name}[{index}]").expect("a String takes everything");
         self.check_element();
         if empty || is_void(&name) {
             self.end(&name);
         }
+    }
+
+    /// Gives up: there's no pointer, and no place for one.
+    fn lose(&mut self) {
+        self.lost = true;
+        self.piece = None;
     }
 
     /// The element just opened may be the goal itself.
@@ -271,11 +337,15 @@ impl Walk {
 
     /// An end tag: closes up to the element it names. A stray one is ignored.
     pub fn end(&mut self, name: &str) {
+        if self.is_over() {
+            return;
+        }
         self.end_piece();
         let name = name.rsplit_once(':').map_or(name, |(_, local)| local);
         let Some(at) = self.open.iter().rposition(|n| n.name.eq_ignore_ascii_case(name)) else { return };
         for depth in (at..self.open.len()).rev() {
             let Some(node) = self.open.pop() else { return };
+            self.path.truncate(node.path_len);
             // The point after an element's last child.
             if node.on_path
                 && let Goal::OffsetOf(pointer) = &self.goal
@@ -293,59 +363,145 @@ impl Walk {
     /// Text, decoded, to go into `b` as `epub::push_text` puts it there.
     /// `raw` is the same text in the chapter's file.
     pub fn text(&mut self, b: &mut DocBuilder, text: &str, pre: bool, raw: &str) {
+        if self.is_over() {
+            return push_text(b, text, pre);
+        }
         let at = raw.as_ptr().addr();
         if self.piece.as_ref().is_some_and(|p| p.end != at) {
             // A comment in between: two texts.
             self.end_piece();
         }
-        let mut text = text;
+        let mut cuts = Cuts { text, pre, at: cuts(text, raw), next: 0 };
+        // HTML ignores a line end right after `<pre>`.
+        let skip = match &self.open.last() {
+            Some(n) if pre && self.piece.is_none() && n.name == "pre" && n.children == 0 => {
+                if text.starts_with("\r\n") { 2 } else { usize::from(text.starts_with('\n')) }
+            }
+            _ => 0,
+        };
         if self.piece.is_none() {
-            if pre && self.open.last().is_some_and(|n| n.name == "pre" && n.children == 0) {
-                // HTML ignores a line end right after `<pre>`, and Kinda shows
-                // none either, since no block is open yet.
-                text = text.strip_prefix("\r\n").or_else(|| text.strip_prefix('\n')).unwrap_or(text);
-            }
-            if !pre && text.chars().all(is_space) {
-                if let Some(parent) = self.open.last_mut().filter(|n| !n.edge) {
-                    parent.blank = true;
-                }
-                b.push_text(text);
-                return;
-            }
-            self.count_blank();
-            self.start_piece();
+            self.begin(cuts.piece(skip), pre);
         }
         if pre {
-            for (i, line) in text.split('\n').enumerate() {
-                if i > 0 {
-                    b.line_break();
-                    self.count(1, false);
-                }
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                if !line.is_empty() {
-                    b.push_raw(line);
-                    self.word(b, line);
-                }
-            }
+            self.lines(b, &mut cuts, skip);
         } else {
-            let mut rest = text;
-            while let Some(first) = rest.chars().next() {
-                let spaces = is_space(first);
-                let end = rest.find(|c| is_space(c) != spaces).unwrap_or(rest.len());
-                let (run, after) = rest.split_at(end);
-                rest = after;
-                b.push_text(run);
-                if spaces {
-                    let more = self.piece.as_ref().is_some_and(|p| p.space);
-                    self.count(u32::from(!more), true);
-                } else {
-                    self.word(b, run);
-                }
-            }
+            self.runs(b, &mut cuts);
         }
         if let Some(piece) = &mut self.piece {
             piece.end = at + raw.len();
         }
+    }
+
+    /// Text as a browser shows it: runs of spaces are one.
+    fn runs(&mut self, b: &mut DocBuilder, cuts: &mut Cuts<'_>) {
+        let mut at = 0;
+        let mut rest = cuts.text;
+        while let Some(first) = rest.chars().next() {
+            let spaces = is_space(first);
+            let end = rest.find(|c| is_space(c) != spaces).unwrap_or(rest.len());
+            let (run, after) = rest.split_at(end);
+            b.push_text(run);
+            if spaces {
+                self.spaces(cuts, at, run.len());
+            } else {
+                self.word(cuts, at, run, b.text_len());
+            }
+            at += end;
+            rest = after;
+        }
+    }
+
+    /// The text of a `<pre>`, line by line. Its first `skip` bytes are in the
+    /// chapter's text but not in KOReader's.
+    fn lines(&mut self, b: &mut DocBuilder, cuts: &mut Cuts<'_>, skip: usize) {
+        let mut at = 0;
+        let mut lines = cuts.text.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            if at > 0 {
+                b.line_break();
+                self.reach(cuts, at - 1);
+                if at > skip {
+                    self.count(1, false);
+                }
+                if let Some(piece) = &mut self.piece {
+                    piece.column = 0;
+                }
+            }
+            if !line.is_empty() {
+                b.push_raw(line);
+                let mut end = b.text_len().saturating_sub(composed_len(line));
+                // KOReader has no `\r` before a line end.
+                let counted = if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
+                let mut from = at;
+                for part in counted.split_inclusive('\t') {
+                    let word = part.strip_suffix('\t').unwrap_or(part);
+                    if !word.is_empty() {
+                        end += composed_len(word);
+                        self.word(cuts, from, word, end);
+                    }
+                    from += part.len();
+                    if word.len() < part.len() {
+                        end += 1;
+                        self.reach(cuts, from - 1);
+                        let column = self.piece.as_ref().map_or(0, |p| p.column);
+                        self.count(TAB - column % TAB, false);
+                    }
+                }
+            }
+            at += line.len() + 1;
+        }
+    }
+
+    /// A text starts with `text`. Of spaces only, it may not count.
+    fn begin(&mut self, text: &str, pre: bool) {
+        if !pre && text.chars().all(is_space) {
+            if let Some(parent) = self.open.last_mut().filter(|n| !n.edge) {
+                parent.blank = true;
+            }
+            return;
+        }
+        self.count_blank();
+        self.start_piece();
+    }
+
+    /// The text goes on at byte `at`: in the next piece, if KOReader cut it
+    /// before that.
+    fn reach(&mut self, cuts: &mut Cuts<'_>, at: usize) {
+        while let Some(cut) = cuts.next().filter(|&cut| cut <= at) {
+            cuts.next += 1;
+            self.end_piece();
+            self.begin(cuts.piece(cut), cuts.pre);
+        }
+    }
+
+    /// A run of `len` bytes of spaces at `at`: one character in each piece.
+    fn spaces(&mut self, cuts: &mut Cuts<'_>, at: usize, len: usize) {
+        let mut from = at;
+        loop {
+            self.reach(cuts, from);
+            let more = self.piece.as_ref().is_some_and(|p| p.space);
+            self.count(u32::from(!more), true);
+            match cuts.next().filter(|&cut| cut < at + len) {
+                Some(cut) => from = cut,
+                None => return,
+            }
+        }
+    }
+
+    /// `word`, at byte `at` of the text, was added to the chapter's text, and
+    /// ends at `end` there. KOReader may cut it.
+    fn word(&mut self, cuts: &mut Cuts<'_>, at: usize, word: &str, end: u32) {
+        self.reach(cuts, at);
+        let (mut at, mut rest) = (at, word);
+        let mut left = None;
+        while let Some(cut) = cuts.next().filter(|&cut| cut < at + rest.len()) {
+            let Some((part, after)) = rest.split_at_checked(cut - at) else { break };
+            let to = left.unwrap_or_else(|| end.saturating_sub(composed_len(word))) + composed_len(part);
+            self.place(part, to);
+            (at, rest, left) = (cut, after, Some(to));
+            self.reach(cuts, at);
+        }
+        self.place(rest, end);
     }
 
     /// The text of spaces before something inline counts after all.
@@ -370,7 +526,7 @@ impl Walk {
             goal = pointer.steps.len() == depth && pointer.steps.last() == Some(&Step::Text { index: parent.texts });
             self.next_word |= pointer.steps.len() == depth - 1 && pointer.point == child;
         }
-        self.piece = Some(Piece { index: parent.texts, chars: 0, space: false, goal, end: 0 });
+        self.piece = Some(Piece { index: parent.texts, chars: 0, column: 0, space: false, last_word: None, goal, end: 0 });
     }
 
     /// The open text is over.
@@ -384,17 +540,26 @@ impl Walk {
             // At its very end, or in the spaces there.
             self.next_word = true;
         }
+        if let Some(point) = piece.last_word
+            && matches!(self.goal, Goal::PointerOf { .. })
+            && self.found.is_none()
+        {
+            let (path, text, last) = self.last_text.get_or_insert_default();
+            path.clone_from(&self.path);
+            (*text, *last) = (piece.index, point);
+        }
     }
 
     fn count(&mut self, chars: u32, space: bool) {
         if let Some(piece) = &mut self.piece {
             piece.chars = piece.chars.saturating_add(chars);
+            piece.column = piece.column.saturating_add(chars);
             piece.space = space;
         }
     }
 
-    /// `word` of the open text was just added to `b`.
-    fn word(&mut self, b: &DocBuilder, word: &str) {
+    /// `word` of the open text ends at `end` in the chapter's text.
+    fn place(&mut self, word: &str, end: u32) {
         // Fits: a chapter is a few MB at most, and its text shorter.
         let chars = word.chars().count() as u32;
         let first = self.piece.as_ref().map_or(0, |p| p.chars);
@@ -402,28 +567,25 @@ impl Walk {
         if self.found.is_some() {
             return;
         }
-        // How it ended up in the chapter's text, composed.
-        let mut composed = String::new();
-        nfc::push_composed(&mut composed, word);
-        let end = b.text_len();
-        let start = end.saturating_sub(composed.len() as u32);
+        // How it ended up there, composed. Only worked out where it's needed.
+        let start = || end.saturating_sub(composed_len(word));
         match &self.goal {
             &Goal::PointerOf { offset, .. } => {
                 if end > offset {
-                    let into = chars_within(word, offset.saturating_sub(start));
+                    let into = chars_within(word, offset.saturating_sub(start()));
                     self.found = self.pointer_here(first + into).map(Found::Pointer);
-                } else {
-                    self.last = self.pointer_here(first + chars).map(Found::Pointer);
+                } else if let Some(piece) = &mut self.piece {
+                    piece.last_word = Some(first + chars);
                 }
             }
             Goal::OffsetOf(pointer) => {
                 let here = self.piece.as_ref().is_some_and(|p| p.goal);
                 if self.next_word || here && pointer.point < first {
-                    self.found = Some(Found::Offset(start));
+                    self.found = Some(Found::Offset(start()));
                 } else if here && pointer.point < first + chars {
-                    self.found = Some(Found::Offset(start + bytes_before(word, pointer.point - first)));
+                    self.found = Some(Found::Offset(start() + bytes_before(word, pointer.point - first)));
                 } else {
-                    self.last = Some(Found::Offset(end));
+                    self.last_offset = end;
                 }
             }
         }
@@ -433,15 +595,86 @@ impl Walk {
     fn pointer_here(&self, point: u32) -> Option<String> {
         let Goal::PointerOf { fragment, .. } = self.goal else { return None };
         let piece = self.piece.as_ref()?;
-        let mut out = format!("/body/DocFragment[{fragment}]/body");
-        // Always with the index, as KOReader writes them since August 2026.
-        // Older ones read them as well.
-        for node in self.open.get(1..)? {
-            out.push_str(&format!("/{}[{}]", node.name, node.index));
-        }
-        out.push_str(&format!("/text()[{}].{point}", piece.index));
-        Some(out)
+        Some(format!("/body/DocFragment[{fragment}]/body{}/text()[{}].{point}", self.path, piece.index))
     }
+}
+
+/// Where KOReader cuts a run of text, as bytes of `text`, which is `raw`
+/// decoded. Its parser collects `TEXT_SPLIT` characters of the file, hands on
+/// those up to the last space or line end as one text, and goes on collecting
+/// behind that (`LVXMLParser::ReadText`).
+///
+/// Without a space it cuts anywhere, also inside an entity or a letter with
+/// marks of its own. Here the cut is then behind those: the texts after it
+/// come out a few characters shorter than KOReader's, so a place in them is
+/// one KOReader has too.
+fn cuts(text: &str, raw: &str) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    let as_is = core::ptr::eq(text, raw);
+    let mut part = String::new();
+    // The same places in `raw`, as KOReader cuts and as done here.
+    let (mut from, mut done, mut decoded) = (0, 0, 0);
+    while let Some(rest) = raw.get(from..)
+        && let Some(len) = first_cut(rest)
+        && from + len < raw.len()
+    {
+        let cut = behind_letter(raw, from, from + len).max(done);
+        if as_is {
+            decoded = cut;
+        } else {
+            part.clear();
+            xml::decode(raw.get(done..cut).unwrap_or_default(), &mut part);
+            decoded += part.len();
+        }
+        if decoded < text.len() {
+            cuts.push(decoded);
+        }
+        (from, done) = (from + len, cut);
+    }
+    cuts
+}
+
+/// How many bytes of `rest` are KOReader's next text, `None` if all are.
+fn first_cut(rest: &str) -> Option<usize> {
+    if rest.len() < TEXT_SPLIT {
+        return None;
+    }
+    let (last, c) = rest.char_indices().nth(TEXT_SPLIT - 1)?;
+    let end = last + c.len_utf8();
+    let collected = rest.as_bytes().get(..end)?;
+    let space = collected.iter().enumerate().rev().find(|&(i, &b)| match b {
+        b' ' => true,
+        // Not inside a `\r\n`.
+        b'\r' => collected.get(i + 1) != Some(&b'\n'),
+        b'\n' => collected.get(i + 1) != Some(&b'\r'),
+        _ => false,
+    });
+    Some(space.map_or(end, |(i, _)| i + 1))
+}
+
+/// `cut`, or the end of the entity or the letter it's inside of.
+fn behind_letter(raw: &str, from: usize, cut: usize) -> usize {
+    let mut cut = cut;
+    if let Some(amp) = raw.get(from..cut).and_then(|s| s.rfind('&')).map(|i| from + i)
+        && let Some(entity) = raw.get(amp + 1..)
+        && let Some(end) = entity.find(|c: char| matches!(c, ';' | '&' | '<') || c.is_whitespace())
+        && entity.as_bytes().get(end) == Some(&b';')
+    {
+        cut = cut.max(amp + end + 2);
+    }
+    let marks: usize = raw.get(cut..).unwrap_or_default().chars().take_while(|&c| nfc::is_mark(c)).map(char::len_utf8).sum();
+    cut + marks
+}
+
+/// How long `word` is in the chapter's text, where it's composed.
+fn composed_len(word: &str) -> u32 {
+    // Fits: see `place`.
+    if !word.chars().any(nfc::is_mark) {
+        return word.len() as u32;
+    }
+    let mut composed = String::new();
+    nfc::push_composed(&mut composed, word);
+    composed.len() as u32
 }
 
 /// What KOReader takes for a space, and makes one of a run of.
@@ -518,7 +751,7 @@ mod tests {
         <ol>\n<li>One</li>\n<li><p>Two</p></li>\n</ol>\n\
         loose text <em>in</em> the div\n\
         <pre>\nfirst line\n  second &lt;line&gt;\n</pre>\n\
-        </div>\n<p>a < b, the last one</p>\n</body></html>";
+        </div>\n<p>and b, the last one</p>\n</body></html>";
 
     fn pointer_of(html: &str, offset: u32) -> String {
         let mut walk = Walk::to_pointer(offset, 3);
@@ -576,11 +809,99 @@ mod tests {
     /// would be another chapter's.
     #[test]
     fn a_walk_leaves_the_chapter_as_it_is() {
-        for html in [CHAPTER, "<p>no body</p> text", "<body><p>open<p>never closed", ""] {
+        let deep = format!("<body>{}", "<p>deep ".repeat(MAX_STEPS + 9));
+        // Cut by KOReader: between words, in a word, and in an entity and a
+        // letter of a word.
+        let long = format!("<body><p>{}</p><pre>{}</pre>", "one two &amp; ".repeat(2000), "a\tb\r\n".repeat(5000));
+        let solid = format!("<body><p>{}</p>", "&#233;e\u{302}\u{301}".repeat(4001));
+        for html in [CHAPTER, WINDOWS, "<p>no body</p> text", "<body><p>open<p>never closed", "<body><p>a < b and <3</p>", "", &deep, &long, &solid] {
             let plain = xhtml_doc(html, &Sheet::default(), &[]);
-            let mut walk = Walk::to_pointer(5, 1);
-            assert_eq!(xhtml_doc_with(html, &Sheet::default(), &[], Some(&mut walk)), plain);
+            for offset in [5, u32::MAX] {
+                let mut walk = Walk::to_pointer(offset, 1);
+                assert_eq!(xhtml_doc_with(html, &Sheet::default(), &[], Some(&mut walk)), plain);
+            }
         }
+    }
+
+    /// Line ends of Windows, and tabs, in a listing.
+    const WINDOWS: &str = "<body><pre>\r\none\r\n\ttwo\r\n if\tthree</pre><p>after</p></body>";
+
+    #[test]
+    fn listings_count_as_koreader_counts_them() {
+        for (word, path) in [
+            // No `\r` there, and none of the line end after `<pre>`.
+            ("one", "/pre[1]/text()[1].0"),
+            // The tab is eight spaces at a line's start, and five behind " if".
+            ("two", "/pre[1]/text()[1].12"),
+            ("if", "/pre[1]/text()[1].17"),
+            ("three", "/pre[1]/text()[1].24"),
+            ("after", "/p[1]/text()[1].0"),
+        ] {
+            let pointer = format!("/body/DocFragment[3]/body{path}");
+            assert_eq!(pointer_of(WINDOWS, at(WINDOWS, word)), pointer, "{word}");
+            assert_eq!(offset_of(WINDOWS, &pointer), Some(at(WINDOWS, word)), "{pointer}");
+        }
+    }
+
+    /// KOReader cuts a text after 8,192 characters of the file, at the space
+    /// before that. Worked out by hand for words of one length.
+    #[test]
+    fn long_texts_are_cut_where_koreader_cuts_them() {
+        // (tag, a word with its space, how it reads, how many fit, its
+        // characters there). The tab is six spaces, and the line end one.
+        for (tag, word, text, fit, chars) in
+            [("p", "abcdefg ", "abcdefg", 1024, 8), ("p", "abcdefgh ", "abcdefgh", 910, 9), ("p", "a&amp;b ", "a&b", 1024, 4), ("pre", "ab\tcd\r\n", "ab\tcd", 1170, 11)]
+        {
+            let html = format!("<body><{tag}>{}</{tag}><p>next</p>", word.repeat(3000));
+            let doc = xhtml_doc(&html, &Sheet::default(), &[]);
+            let words: Vec<u32> = doc.text.match_indices(text).map(|(i, _)| i as u32).collect();
+            assert_eq!(words.len(), 3000);
+            for nth in [0, 1, fit - 1, fit, fit + 1, 2 * fit - 1, 2 * fit, 2999] {
+                let offset = words[nth];
+                let pointer = format!("/body/DocFragment[3]/body/{tag}[1]/text()[{}].{}", nth / fit + 1, nth % fit * chars);
+                assert_eq!(pointer_of(&html, offset), pointer, "{word:?} {nth}");
+                assert_eq!(offset_of(&html, &pointer), Some(offset), "{pointer}");
+            }
+            // Behind it all, counting is in step again.
+            let next = if tag == "pre" { "/body/DocFragment[3]/body/p[1]/text()[1].0" } else { "/body/DocFragment[3]/body/p[2]/text()[1].0" };
+            assert_eq!(pointer_of(&html, at(&html, "next")), next);
+            assert_eq!(offset_of(&html, next), Some(at(&html, "next")));
+        }
+        // No space to cut at, as in Chinese: after just as many.
+        let html = format!("<body><p>{}</p>", "字".repeat(20_000));
+        for (nth, place) in [(0, "1].0"), (8191, "1].8191"), (8192, "2].0"), (16_384, "3].0"), (19_999, "3].3615")] {
+            let pointer = format!("/body/DocFragment[3]/body/p[1]/text()[{place}");
+            assert_eq!(pointer_of(&html, nth * 3), pointer);
+            assert_eq!(offset_of(&html, &pointer), Some(nth * 3));
+        }
+        // Spaces only behind the cut, at the paragraph's end: no text.
+        let html = format!("<body><p>{} \n \n</p><p>next</p>", "x".repeat(TEXT_SPLIT - 1));
+        assert_eq!(pointer_of(&html, TEXT_SPLIT as u32 - 1), "/body/DocFragment[3]/body/p[2]/text()[1].0");
+        // As long as one text just can be.
+        let html = format!("<body><p>{}</p>", "x".repeat(TEXT_SPLIT));
+        assert_eq!(pointer_of(&html, u32::MAX), format!("/body/DocFragment[3]/body/p[1]/text()[1].{TEXT_SPLIT}"));
+    }
+
+    /// Nobody's book, but a file may hold anything. These took time that grew
+    /// with the square of their length, and made pointers of megabytes.
+    #[test]
+    fn markup_no_book_has_is_given_up() {
+        let unclosed = format!("<body>{}", "<p>word ".repeat(100_000));
+        let many: String = (0..200_000).map(|i| format!("<a{i}/>")).collect();
+        let many = format!("<body>{many}<p>end</p>");
+        let long = format!("<body><{0}><{0}>word", "x".repeat(MAX_LENGTH / 2));
+        for html in [&unclosed, &many, &long] {
+            let mut walk = Walk::to_pointer(u32::MAX, 3);
+            xhtml_doc_with(html, &Sheet::default(), &[], Some(&mut walk));
+            assert_eq!(walk.pointer(), None);
+            assert_eq!(offset_of(html, "/body/DocFragment[3]/body/zz[1]/text()[1].0"), None);
+        }
+        // What comes before is a place like any other.
+        assert_eq!(pointer_of(&unclosed, 0), "/body/DocFragment[3]/body/p[1]/text()[1].0");
+        // The deepest there is, which reads back.
+        let deep = format!("<body>{}word", "<div>".repeat(MAX_STEPS - 1));
+        let pointer = pointer_of(&deep, 2);
+        assert_eq!(offset_of(&deep, &pointer), Some(2));
     }
 
     /// Every letter of the chapter's own text goes there and back.
@@ -610,7 +931,7 @@ mod tests {
         for (pointer, word) in [
             ("/body/DocFragment[3]/body/div/h1/text().0", "Chương"),
             ("/body/DocFragment[3]/body/div/p[1]/i/text().1", "õi"),
-            ("/body/DocFragment[3]/body/p/text().2", "< b"),
+            ("/body/DocFragment[3]/body/p/text().4", "b, the"),
             ("/body/DocFragment[3]/body/div/p[2]", "Việt"),
             ("/body/DocFragment[3]/body/div/p[2].0", "Việt"),
             ("/body/DocFragment[3]/body/div/p[4]/img.0", "After"),

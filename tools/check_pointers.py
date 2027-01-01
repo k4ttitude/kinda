@@ -13,6 +13,7 @@ Kinda adds to a page and the book's text doesn't have (2027-01-01: 26 of
 """
 
 import collections
+import html
 import posixpath
 import re
 import sys
@@ -28,28 +29,54 @@ BLOCKS = set(
 )
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 SPACES = " \t\r\n"
+# TEXT_SPLIT_SIZE in KOReader's lvxml.cpp.
+SPLIT = 8192
 
 
 class Tree(HTMLParser):
     """Nodes are [name, children]; texts are strings."""
 
     def __init__(self, text):
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         self.root = ["", []]
         self.open = [self.root]
+        # The text being read, as it is in the file.
+        self.raw = ""
         self.feed(text)
         self.close()
+        self.end_text()
+
+    def end_text(self):
+        """KOReader cuts a long text after the last space or line end in each 8,192 characters of the file."""
+        raw, self.raw = self.raw, ""
+        pre = self.open[-1][0] == "pre"
+        if pre and not self.open[-1][1]:
+            raw = re.sub("^\r?\n", "", raw)
+        while raw:
+            head = raw[:SPLIT]
+            if len(head) == SPLIT:
+                ends = [m.end() for m in re.finditer(r" |\r(?!\n)|\n(?!\r)", head)]
+                head = raw[: ends[-1]] if ends else head
+            raw = raw[len(head) :]
+            text = html.unescape(head)
+            self.open[-1][1].append("".join(listing(text)) if pre else text)
 
     def handle_starttag(self, tag, attrs):
+        self.end_text()
         node = [tag.split(":")[-1], []]
         self.open[-1][1].append(node)
         if tag not in VOID:
             self.open.append(node)
 
     def handle_startendtag(self, tag, attrs):
+        self.end_text()
         self.open[-1][1].append([tag.split(":")[-1], []])
 
+    def handle_comment(self, data):
+        self.end_text()
+
     def handle_endtag(self, tag):
+        self.end_text()
         name = tag.split(":")[-1]
         for i in range(len(self.open) - 1, 0, -1):
             if self.open[i][0] == name:
@@ -57,7 +84,22 @@ class Tree(HTMLParser):
                 return
 
     def handle_data(self, data):
-        self.open[-1][1].append(data)
+        self.raw += data
+
+    def handle_entityref(self, name):
+        self.raw += f"&{name};"
+
+    def handle_charref(self, name):
+        self.raw += f"&#{name};"
+
+
+def listing(text):
+    """A `<pre>`'s characters: one for each line end, and tabs as spaces to the next eighth column."""
+    column = 0
+    for c in re.sub("\r\n?", "\n", text):
+        c = " " * (8 - column % 8) if c == "\t" else c
+        column = 0 if c == "\n" else column + len(c)
+        yield c
 
 
 def texts(node):

@@ -20,9 +20,9 @@ use crate::{
 const BOOK_DIR: &str = "/Books";
 /// The file being received.
 const PART: &str = "/.kinda/upload.part";
-/// The longest name given to a file, without its extension, in characters.
-/// FAT takes 255 in all.
-const MAX_STEM: usize = 120;
+/// The longest name given to a file, without its extension, in bytes. The FAT
+/// driver takes 255 in all, and " (99)" and the extension need some.
+const MAX_STEM: usize = 240;
 /// FAT's largest file.
 const MAX_FILE: u64 = u32::MAX as u64;
 /// The most files of one name: "Dune (99).epub" is the last.
@@ -194,8 +194,10 @@ impl<S: Storage> Ui<S> {
 fn clean_name(name: &str) -> Option<String> {
     let name = name.rsplit(['/', '\\']).next()?;
     let (stem, extension) = name.rsplit_once('.')?;
-    let allowed = |c: char| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c };
-    let stem: String = stem.chars().map(allowed).take(MAX_STEM).collect();
+    // The FAT driver has no characters past U+FFFF, such as emoji.
+    let allowed = |c: char| if c.is_control() || c > '\u{FFFF}' || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c };
+    let mut stem: String = stem.chars().map(allowed).collect();
+    stem.truncate(stem.floor_char_boundary(MAX_STEM));
     // A dot in front hides a file, and FAT drops spaces and dots at the end.
     let stem = stem.trim_matches([' ', '.']);
     let name = format!("{}.{}", if stem.is_empty() { "file" } else { stem }, extension.to_ascii_lowercase());
@@ -332,8 +334,15 @@ mod tests {
             assert_eq!(clean_name(name).as_deref(), clean, "{name:?}");
         }
         let long = clean_name(&format!("{}.epub", "ế".repeat(400))).unwrap();
-        assert_eq!(long.chars().count(), MAX_STEM + 5);
+        assert_eq!(long.len(), MAX_STEM + 5);
+        assert_eq!(clean_name("Dune 🚀.epub").as_deref(), Some("Dune _.epub"));
+        // The card takes them, also with a number.
         let mut ui = running(MemStorage::default());
+        for name in ["字".repeat(200), "ế".repeat(400), "📚 Dune".into()] {
+            for _ in 0..2 {
+                send(&mut ui, &format!("{name}.epub"), b"book").unwrap();
+            }
+        }
         assert_eq!(ui.upload_begin("big.epub", MAX_FILE + 1), Err(Refusal::TooBig));
     }
 

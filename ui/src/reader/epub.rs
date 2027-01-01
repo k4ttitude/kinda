@@ -840,7 +840,7 @@ fn block_style(open: &Open, kind: BlockKind, space_before: u16) -> Block {
 }
 
 /// Text into the builder: collapsed, or line by line inside `<pre>`.
-fn push_text(b: &mut DocBuilder, text: &str, pre: bool) {
+pub(super) fn push_text(b: &mut DocBuilder, text: &str, pre: bool) {
     if !pre {
         b.push_text(text);
         return;

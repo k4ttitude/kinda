@@ -20,7 +20,7 @@ use core::cell::RefCell;
 use fatfs::{Dir, FileSystem, FsOptions, LossyOemCpConverter, NullTimeProvider, Read, Seek, SeekFrom, Write};
 use kinda_ui::{
     fonts::FONT_DIR,
-    storage::{Storage, StorageError, is_book, is_font},
+    storage::{fits_fat, Storage, StorageError, is_book, is_font},
 };
 
 use crate::{
@@ -374,6 +374,10 @@ impl Storage for SdStorage<'_> {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        if !fits_fat(to) {
+            log::error!("sd: a name the card can't take");
+            return Err(StorageError::Io);
+        }
         let fs = self.fs()?;
         let root = fs.root_dir();
         // All of the file first, then its new name.

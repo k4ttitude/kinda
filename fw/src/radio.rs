@@ -135,8 +135,6 @@ impl Radio {
     /// radio.
     /// `desk` is for `Job::Serve`: whoever runs the job has to answer it.
     pub async fn run(&mut self, job: &Job, desk: &Desk) -> Done {
-        // File transfer runs until someone stops it: `serve` sees to that.
-        let limit = if matches!(job, Job::Serve { .. }) { Duration::MAX } else { JOB_LIMIT };
         let done = async {
             match job {
                 Job::Look => self.look().await.map(Done::Found),
@@ -145,7 +143,11 @@ impl Radio {
                 Job::Serve { networks } => self.serve(networks, desk).await,
             }
         };
-        with_timeout(limit, done).await.unwrap_or(Err(Failure::TimedOut)).unwrap_or_else(Done::Failed)
+        // File transfer runs until someone stops it: `serve` sees to that. No
+        // timer for it: one of `Duration::MAX` panics, as it ends past the
+        // last `Instant`.
+        let done = if matches!(job, Job::Serve { .. }) { done.await } else { with_timeout(JOB_LIMIT, done).await.unwrap_or(Err(Failure::TimedOut)) };
+        done.unwrap_or_else(Done::Failed)
     }
 
     /// Turns the radio on. It's off once the controller is dropped. Both
