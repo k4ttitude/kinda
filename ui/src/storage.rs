@@ -63,6 +63,21 @@ pub trait Storage {
     /// content, never a mix, where the filesystem allows.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError>;
 
+    /// Writes `data` at `at`, the end of the file so far; 0 starts the file
+    /// anew. For files too large for memory: write one aside, then `rename`
+    /// it. Storage that doesn't say otherwise can't.
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        let (_, _, _) = (path, at, data);
+        Err(StorageError::Io)
+    }
+
+    /// Moves a file, with everything written to it, to `to`, where none may
+    /// be yet. Makes the folders `to` needs.
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        let (_, _) = (from, to);
+        Err(StorageError::Io)
+    }
+
     /// Before power-off: finish every write and leave the card clean
     /// (unmounted). Later calls may fail with `NoCard`.
     fn close(&mut self) {}
@@ -238,6 +253,30 @@ impl Storage for MemStorage {
             return Err(StorageError::Io);
         }
         self.files.insert(String::from(path), data.to_vec());
+        Ok(())
+    }
+
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        self.card()?;
+        if self.fail_writes {
+            return Err(StorageError::Io);
+        }
+        let file = self.files.entry(String::from(path)).or_default();
+        if at == 0 {
+            file.clear();
+        }
+        assert_eq!(file.len() as u64, at, "{path}");
+        file.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        self.card()?;
+        if self.files.contains_key(to) {
+            return Err(StorageError::Io);
+        }
+        let data = self.files.remove(from).ok_or(StorageError::NotFound)?;
+        self.files.insert(String::from(to), data);
         Ok(())
     }
 }

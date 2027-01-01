@@ -29,6 +29,8 @@ webpki-roots = { version = "1", optional = true }
 tls = ["dep:log", "dep:rustls", "dep:rustls-rustcrypto", "dep:webpki-roots"]
 
 [dev-dependencies]
+# The example that runs file transfer on a computer.
+embedded-io-async = { version = "0.7", features = ["std"] }
 # The tests have a TLS server in them, which needs `std`.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 

@@ -4,17 +4,30 @@
 //!
 //! No panel update runs meanwhile (see `net_job` in `main.rs`). The driver's
 //! own tasks run on core 0 above everything of Kinda's, for longer than the
-//! 130 µs a panel scan has to spare, so a phase would start late.
+//! 130 µs a panel scan has to spare, so a phase would start late. File
+//! transfer is the exception: its address is only known once the radio is on,
+//! so its screen has to be drawn then. Nothing is sent or answered during
+//! those updates, and a late phase still drives a whole period (see
+//! `serve_files`).
 
-use alloc::{boxed::Box, vec, vec::Vec};
-use core::net::Ipv4Addr;
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use core::{cell::Cell, net::Ipv4Addr};
 
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::{
+    join::join3,
+    select::{Either, Either3, select, select3},
+};
 use embassy_net::{
     Config as NetConfig, IpAddress, Stack, StackResources,
     dns::DnsQueryType,
     tcp::TcpSocket,
     udp::{PacketMetadata, UdpSocket},
+};
+use embassy_sync::{
+    blocking_mutex::raw::NoopRawMutex,
+    channel::Channel,
+    mutex::{Mutex, MutexGuard},
+    signal::Signal,
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
@@ -31,6 +44,7 @@ use kinda_net::{
     server::Server,
     sntp,
     tls::{Connection, Tls, Trust},
+    upload::{self, Refusal, Served, Shelf},
 };
 use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid};
 
@@ -72,8 +86,15 @@ const SYNC_LIMIT: Duration = Duration::from_secs(45);
 /// A socket's buffers, in PSRAM.
 const RECEIVE_BYTES: usize = 8 << 10;
 const SEND_BYTES: usize = 4 << 10;
-/// Sockets at once: the address, names, and two of a job's own.
-const SOCKETS: usize = 4;
+/// For the end of an answer to reach the browser.
+const GOODBYE_LIMIT: Duration = Duration::from_secs(3);
+/// File transfer with nothing coming in ends after this: the radio takes far
+/// more of the battery than reading.
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+const WATCH_EVERY: Duration = Duration::from_secs(2);
+const HTTP_PORT: u16 = 80;
+/// Sockets at once: the address, names, and three of a job's own.
+const SOCKETS: usize = 5;
 /// 15 dBm in quarters. At full power this board's radio gets thrown out of
 /// networks (vault note "Metalio E-Ink 4 Plus hardware", from CrossPoint).
 const TX_POWER: i8 = 15 * 4;
@@ -112,15 +133,19 @@ impl Radio {
     /// Does `job`, from the radio's start to its end. Every wait in it has a
     /// limit, and so has all of it. Dropping the future stops the job and the
     /// radio.
-    pub async fn run(&mut self, job: &Job) -> Done {
+    /// `desk` is for `Job::Serve`: whoever runs the job has to answer it.
+    pub async fn run(&mut self, job: &Job, desk: &Desk) -> Done {
+        // File transfer runs until someone stops it: `serve` sees to that.
+        let limit = if matches!(job, Job::Serve { .. }) { Duration::MAX } else { JOB_LIMIT };
         let done = async {
             match job {
                 Job::Look => self.look().await.map(Done::Found),
                 Job::Join(access) => self.join(access).await.map(Done::Joined),
                 Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc).await,
+                Job::Serve { networks } => self.serve(networks, desk).await,
             }
         };
-        with_timeout(JOB_LIMIT, done).await.unwrap_or(Err(Failure::TimedOut)).unwrap_or_else(Done::Failed)
+        with_timeout(limit, done).await.unwrap_or(Err(Failure::TimedOut)).unwrap_or_else(Done::Failed)
     }
 
     /// Turns the radio on. It's off once the controller is dropped. Both
@@ -164,15 +189,7 @@ impl Radio {
     /// is about what time it is, for when no time server answers.
     async fn sync(&mut self, networks: &[Access], account: &Account, task: &SyncTask, utc: Option<u64>) -> Result<Done, Failure> {
         let mut radio = self.on()?;
-        // With one saved, joining it tells as fast whether it's there.
-        let access = match networks {
-            [only] => only,
-            _ => {
-                let found = scan(&mut radio).await?;
-                networks.iter().find(|n| found.iter().any(|f| f.ssid == n.ssid)).ok_or(Failure::OutOfReach)?
-            }
-        };
-        connect(&mut radio, access).await?;
+        connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
             // First of all: a certificate is checked against the time.
             let asked = network_time(stack).await;
@@ -184,6 +201,178 @@ impl Radio {
         })
         .await
     }
+}
+
+impl Radio {
+    /// Joins one of `networks` and takes files from browsers there. Ends with
+    /// an error only, or when it's dropped.
+    async fn serve(&mut self, networks: &[Access], desk: &Desk) -> Result<Done, Failure> {
+        let mut radio = self.on()?;
+        connect_any(&mut radio, networks).await?;
+        online(&radio, async |stack, [a, b, c, d]| {
+            // Four digits, never with a zero in front. True random, as the
+            // radio is on.
+            let code = alloc::format!("{}", 1000 + Rng::new().random() % 9000);
+            desk.say(Said::Ready(alloc::format!("http://{a}.{b}.{c}.{d}/{code}"))).await;
+            let session = Session { desk, code: &code, one_file: Mutex::new(()), last: Cell::new(Instant::now()), wrong: Cell::new(0) };
+            // Browsers open connections they then don't use: one of those
+            // mustn't keep the real one out.
+            let servers = join3(session.listen(stack), session.listen(stack), session.listen(stack));
+            match select(servers, session.watch()).await {
+                Either::First(_) => Err(Failure::Radio),
+                Either::Second(why) => Err(why),
+            }
+        })
+        .await
+    }
+}
+
+/// How the server, which has the radio, and the UI loop, which has the card
+/// and the screen, talk: one says something and waits for the answer.
+pub struct Desk {
+    said: Channel<NoopRawMutex, Said, 1>,
+    answer: Signal<NoopRawMutex, Result<Vec<u8>, Refusal>>,
+}
+
+/// What the server says. `Desk::answer` takes each but `Ready` and `Visited`.
+pub enum Said {
+    /// It runs, at this address.
+    Ready(String),
+    /// A browser opened the page.
+    Visited,
+    Begin { name: String, size: u64 },
+    /// Part of the file. The answer gives the buffer back.
+    Piece(Vec<u8>),
+    End,
+    Abort,
+}
+
+impl Desk {
+    pub const fn new() -> Self {
+        Self { said: Channel::new(), answer: Signal::new() }
+    }
+
+    /// What the server says next.
+    pub async fn listen(&self) -> Said {
+        self.said.receive().await
+    }
+
+    pub fn answer(&self, answer: Result<Vec<u8>, Refusal>) {
+        self.answer.signal(answer);
+    }
+
+    async fn say(&self, said: Said) {
+        self.said.send(said).await;
+    }
+
+    async fn ask(&self, said: Said) -> Result<Vec<u8>, Refusal> {
+        self.answer.reset();
+        self.say(said).await;
+        self.answer.wait().await
+    }
+}
+
+/// What the listening sockets share.
+struct Session<'a> {
+    desk: &'a Desk,
+    code: &'a str,
+    /// Held while a file arrives: the card takes one at a time.
+    one_file: Mutex<NoopRawMutex, ()>,
+    /// When something last came in.
+    last: Cell<Instant>,
+    wrong: Cell<u32>,
+}
+
+impl Session<'_> {
+    /// Answers one browser after the other.
+    async fn listen(&self, stack: Stack<'_>) {
+        let (mut received, mut sent) = (vec![0; RECEIVE_BYTES], vec![0; SEND_BYTES]);
+        loop {
+            let mut socket = TcpSocket::new(stack, &mut received, &mut sent);
+            socket.set_timeout(Some(SILENCE_LIMIT));
+            if let Err(e) = socket.accept(HTTP_PORT).await {
+                log::warn!("upload: a connection failed: {e:?}");
+                Timer::after(JOIN_AGAIN).await;
+                continue;
+            }
+            let mut shelf = ToDesk { session: self, turn: None };
+            let served = upload::serve(&mut socket, self.code, &mut shelf).await;
+            drop(shelf);
+            // What became of it, not what it was: names are private.
+            log::info!("upload: {served:?}");
+            match served {
+                Served::Page => {
+                    self.last.set(Instant::now());
+                    self.desk.say(Said::Visited).await;
+                }
+                Served::File | Served::NoFile => self.last.set(Instant::now()),
+                Served::WrongCode => self.wrong.set(self.wrong.get().saturating_add(1)),
+                Served::Nothing => {}
+            }
+            // The answer has to leave before the socket goes.
+            socket.close();
+            if with_timeout(GOODBYE_LIMIT, socket.flush()).await.is_err() {
+                socket.abort();
+            }
+        }
+    }
+
+    /// Ends when nobody needs the server any more, or someone abuses it.
+    async fn watch(&self) -> Failure {
+        loop {
+            Timer::after(WATCH_EVERY).await;
+            if self.wrong.get() >= upload::MAX_WRONG_CODES {
+                log::warn!("upload: too many wrong codes");
+                return Failure::Guessed;
+            }
+            if self.last.get().elapsed() > IDLE_LIMIT && self.one_file.try_lock().is_ok() {
+                return Failure::Idle;
+            }
+        }
+    }
+}
+
+/// Hands a file to the UI loop. Waits for its turn first.
+struct ToDesk<'s> {
+    session: &'s Session<'s>,
+    turn: Option<MutexGuard<'s, NoopRawMutex, ()>>,
+}
+
+impl Shelf for ToDesk<'_> {
+    async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
+        self.turn = Some(self.session.one_file.lock().await);
+        self.session.desk.ask(Said::Begin { name: String::from(name), size }).await.map(drop)
+    }
+
+    async fn piece(&mut self, piece: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+        self.session.last.set(Instant::now());
+        self.session.desk.ask(Said::Piece(piece)).await
+    }
+
+    async fn end(&mut self) -> Result<(), Refusal> {
+        let ended = self.session.desk.ask(Said::End).await.map(drop);
+        self.turn = None;
+        ended
+    }
+
+    async fn abort(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the file is given up either way")]
+        let _ = self.session.desk.ask(Said::Abort).await;
+        self.turn = None;
+    }
+}
+
+/// Joins the first of `networks` that's in reach.
+async fn connect_any(radio: &mut WifiController<'_>, networks: &[Access]) -> Result<(), Failure> {
+    // With one saved, joining it tells as fast whether it's there.
+    let access = match networks {
+        [only] => only,
+        _ => {
+            let found = scan(radio).await?;
+            networks.iter().find(|n| found.iter().any(|f| f.ssid == n.ssid)).ok_or(Failure::OutOfReach)?
+        }
+    };
+    connect(radio, access).await
 }
 
 /// The networks nearby.

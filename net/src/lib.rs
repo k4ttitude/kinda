@@ -14,6 +14,7 @@ pub mod lockbox;
 pub mod secret;
 pub mod server;
 pub mod sntp;
+pub mod upload;
 #[cfg(feature = "tls")]
 pub mod tls;
 

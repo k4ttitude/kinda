@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -115,6 +115,27 @@ impl Storage for DirStorage {
         let tmp = target.with_extension("tmp");
         fs::write(&tmp, data).map_err(io_error)?;
         fs::rename(&tmp, &target).map_err(io_error)
+    }
+
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        let target = self.host_path(path)?;
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir).map_err(io_error)?;
+        }
+        let mut file = fs::OpenOptions::new().create(true).write(true).truncate(at == 0).open(target).map_err(io_error)?;
+        file.seek(SeekFrom::Start(at)).map_err(io_error)?;
+        file.write_all(data).map_err(io_error)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        let (from, to) = (self.host_path(from)?, self.host_path(to)?);
+        if to.exists() {
+            return Err(StorageError::Io);
+        }
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir).map_err(io_error)?;
+        }
+        fs::rename(from, to).map_err(io_error)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {

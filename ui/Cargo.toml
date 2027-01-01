@@ -27,6 +27,8 @@ libm = "0.2"
 hypher = { version = "0.1", default-features = false, features = ["english"] }
 # Inflates EPUB (zip) entries.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+# The address for file transfer, for a phone's camera.
+qrcodegen-no-heap = "1.8"
 # Shapes text with the runtime fonts (kerning, ligatures, mark placement).
 rustybuzz = { version = "0.20", default-features = false }
 # Keeps a font's bytes and its parsed face together.

@@ -171,8 +171,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.clock_written(written);
         }
         if let Some(job) = ui.take_net_job() {
-            println!("network: {}", if matches!(job, kinda_ui::net::Job::Sync { .. }) { "sync" } else { "look or join" });
-            ui.net_done(net::run(&job, host_seconds().and_then(|s| u64::try_from(s + 946_684_800).ok())));
+            if let kinda_ui::net::Job::Serve { .. } = job {
+                net::serve(&mut ui);
+            } else {
+                ui.net_done(net::run(&job, host_seconds().and_then(|s| u64::try_from(s + 946_684_800).ok())));
+            }
+        }
+        if ui.net_stopping() {
+            ui.net_done(kinda_ui::net::Done::Stopped);
         }
         // POWER, or the sleep time: the lock screen, then "off" until a key.
         if ui.wants_sleep() && !asleep {

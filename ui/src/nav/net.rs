@@ -8,6 +8,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use super::{
     Action, Event, Refresh, Screen, Ui,
     sync::{Field, Sync},
+    transfer::Transfer,
 };
 use crate::{
     Key as Button,
@@ -41,6 +42,9 @@ pub enum Page {
     Choose,
     /// A sync went well.
     Agreed,
+    /// File transfer, running: the address for a browser
+    /// (`17-transfer.html`).
+    Transfer,
 }
 
 /// A running job, for its screen.
@@ -51,6 +55,7 @@ pub enum Task {
     SignIn,
     Register,
     Sync,
+    Serve,
 }
 
 /// What a tap on a network screen does.
@@ -83,6 +88,8 @@ pub enum Do {
     TakeTheirs,
     /// Keep this one's, and send it.
     SendOurs,
+    /// Start file transfer.
+    Transfer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +135,8 @@ pub(super) enum Ask {
     Account { account: Account, new: bool },
     /// Sync the open book's place, `over` whatever the server has.
     Sync { over: bool },
+    /// Take files from a browser.
+    Serve,
 }
 
 /// What the network's time did to the clock.
@@ -189,6 +198,7 @@ pub struct Net {
     /// Tells this device from others on a sync server.
     device_id: String,
     pub(super) sync: Sync,
+    pub(super) transfer: Transfer,
     online: Option<Online>,
     failed: Option<Failed>,
     clock_note: ClockNote,
@@ -234,6 +244,10 @@ impl Net {
 
     pub fn sync(&self) -> &Sync {
         &self.sync
+    }
+
+    pub fn transfer(&self) -> &Transfer {
+        &self.transfer
     }
 
     pub(super) fn device_id(&self) -> &str {
@@ -383,10 +397,11 @@ impl<S: Storage> Ui<S> {
         self.net.work = Work::None;
         // The sleep time counts from here: the user has yet to read it.
         self.input_ms = self.clock_ms;
-        if matches!(self.screen(), Screen::Net(Page::Busy(_))) {
+        if matches!(self.screen(), Screen::Net(Page::Busy(_) | Page::Transfer)) {
             self.stack.pop();
         }
         self.mark(Refresh::Screen);
+        self.transfer_over();
         match done {
             Done::Stopped => {}
             Done::Found(mut networks) => {
@@ -516,6 +531,7 @@ impl<S: Storage> Ui<S> {
                 }
             }
             Do::Edit(_) | Do::SignIn | Do::Register | Do::SignOut | Do::Sync | Do::TakeTheirs | Do::SendOurs => self.act_sync(action),
+            Do::Transfer => self.start_transfer(),
         }
     }
 
@@ -589,6 +605,7 @@ impl<S: Storage> Ui<S> {
             Ask::Account { new: false, .. } => Task::SignIn,
             Ask::Account { new: true, .. } => Task::Register,
             Ask::Sync { .. } | Ask::Job(Job::Sync { .. }) => Task::Sync,
+            Ask::Serve | Ask::Job(Job::Serve { .. }) => Task::Serve,
         };
         self.net.message = None;
         self.net.last = Some(ask.clone());

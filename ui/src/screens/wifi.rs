@@ -6,7 +6,7 @@ use alloc::string::String;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{Ctx, foot_note, keyboard, library::button, strip, sync};
+use super::{Ctx, foot_note, keyboard, library::button, strip, sync, transfer};
 use crate::{
     gfx::{
         self, INK, Icon, IconSize,
@@ -42,6 +42,7 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<
         Page::Type(field) => sync::type_field(frame, net, field),
         Page::Choose => sync::choose(frame, net),
         Page::Agreed => sync::agreed(frame, net),
+        Page::Transfer => transfer::screen(frame, net),
     }
 }
 
@@ -147,6 +148,7 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
     let title = match task {
         Task::Look | Task::Join => s::WIFI,
         Task::SignIn | Task::Register | Task::Sync => s::SYNC,
+        Task::Serve => s::FILE_TRANSFER,
     };
     frame.header(title, false);
     buttons(frame, &[(s::CANCEL, None, true, Action::Net(Do::Cancel))]);
@@ -159,6 +161,7 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
         Task::SignIn => frame.empty(Icon::Wifi, s::SYNC_SIGNING_IN, s::SYNC_RUNNING_BODY),
         Task::Register => frame.empty(Icon::Wifi, s::SYNC_REGISTERING, s::SYNC_RUNNING_BODY),
         Task::Sync => frame.empty(Icon::Wifi, s::SYNC_RUNNING, s::SYNC_RUNNING_BODY),
+        Task::Serve => frame.empty(Icon::Wifi, s::TRANSFER_STARTING, s::TRANSFER_STARTING_BODY),
     }
 }
 
@@ -186,8 +189,9 @@ fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
     let Some(failed) = net.failed() else { return frame.header(s::WIFI, true) };
     let (title, icon, next) = match failed {
         Failed::Job(Failure::Sync(_)) => (s::SYNC, Icon::Alert, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
+        Failed::Job(Failure::Idle | Failure::Guessed) => (s::FILE_TRANSFER, Icon::Transfer, Some((s::TRANSFER_AGAIN, Action::Net(Do::Again)))),
         Failed::Job(_) => (s::WIFI, Icon::WifiOff, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
-        Failed::NoNetwork => (s::SYNC, Icon::WifiOff, Some((s::WIFI_LOOK, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
+        Failed::NoNetwork => (s::WIFI, Icon::WifiOff, Some((s::WIFI_LOOK, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
         // Another try can't change what kind of network or book it is.
         Failed::Unsupported => (s::WIFI, Icon::WifiOff, None),
         Failed::NoBook | Failed::NotEpub | Failed::Book => (s::SYNC, Icon::Book, None),
@@ -212,6 +216,8 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
             Failure::NoAddress => (s::WIFI_NO_ADDRESS, s::WIFI_NO_ADDRESS_BODY),
             Failure::TimedOut => (s::WIFI_TIMED_OUT, s::WIFI_TIMED_OUT_BODY),
             Failure::Sync(e) => error_text(e),
+            Failure::Idle => (s::TRANSFER_IDLE, s::TRANSFER_IDLE_BODY),
+            Failure::Guessed => (s::TRANSFER_GUESSED, s::TRANSFER_GUESSED_BODY),
         },
         Failed::NoNetwork => (s::SYNC_NO_NETWORK, s::SYNC_NO_NETWORK_BODY),
         Failed::NoBook => (s::SYNC_NEEDS_BOOK, s::SYNC_NEEDS_BOOK_BODY),
@@ -247,13 +253,13 @@ mod tests {
 
     #[test]
     fn every_failure_fits_its_screen() {
-        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
+        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut, Failure::Idle, Failure::Guessed].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
         for failed in all {
             let (title, body) = failure_text(failed);
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{failed:?}");
             assert!(text::BOLD_38.wrap(title, EMPTY_WIDTH as i32, usize::MAX).count() <= 2, "{failed:?}");
         }
-        for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY, s::SYNC_RUNNING_BODY] {
+        for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY, s::SYNC_RUNNING_BODY, s::TRANSFER_STARTING_BODY] {
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{body}");
         }
         for note in [s::WIFI_ONLINE_NOTE, s::CLOCK_SET_FIRST, s::CLOCK_ODD, s::CLOCK_NO_ANSWER, s::CLOCK_FAILED, s::WIFI_CONNECT_NOTE, s::SYNC_ABOUT, s::SYNC_NOTE, s::SYNC_PLAIN, s::SYNC_FILL_IN, s::SYNC_ABOUT_THERE] {

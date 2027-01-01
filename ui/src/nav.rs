@@ -19,6 +19,7 @@ mod set_clock;
 mod stats;
 mod status_bar;
 pub mod sync;
+pub mod transfer;
 mod usb_drive;
 
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
@@ -190,7 +191,6 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stub {
     FileBrowser,
-    FileTransfer,
     /// A typography setting other than font and size.
     TypographyOption,
     Fonts,

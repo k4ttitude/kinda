@@ -167,8 +167,11 @@ impl<S: Storage> Ui<S> {
     /// The job behind `ask`, worked out once the screen says what runs: it
     /// reads the book, which may take a moment.
     pub(super) fn sync_job(&mut self, ask: &Ask) -> Result<Job, Failed> {
+        let networks = self.net.networks().to_vec();
         let (account, task) = match ask {
             Ask::Job(job) => return Ok(job.clone()),
+            Ask::Serve if networks.is_empty() => return Err(Failed::NoNetwork),
+            Ask::Serve => return Ok(Job::Serve { networks }),
             Ask::Account { account, new } => (account.clone(), if *new { SyncTask::Register } else { SyncTask::SignIn }),
             Ask::Sync { over } => {
                 let account = self.net.account().cloned().ok_or(Failed::Job(Failure::Sync(SyncError::SignIn)))?;
@@ -177,7 +180,6 @@ impl<S: Storage> Ui<S> {
                 (account, if *over { SyncTask::Send { document, place, device_id } } else { SyncTask::Sync { document, place, device_id } })
             }
         };
-        let networks = self.net.networks().to_vec();
         if networks.is_empty() {
             return Err(Failed::NoNetwork);
         }
@@ -204,7 +206,7 @@ impl<S: Storage> Ui<S> {
         }
         let account = match self.net.last_ask() {
             Some(Ask::Account { account, .. }) => Some(account.clone()),
-            Some(Ask::Job(_) | Ask::Sync { .. }) | None => None,
+            Some(Ask::Job(_) | Ask::Sync { .. } | Ask::Serve) | None => None,
         };
         self.net.forget_ask();
         if account.is_some() {
@@ -320,7 +322,7 @@ impl<S: Storage> Ui<S> {
             Do::Sync => self.start_net(Ask::Sync { over: false }),
             Do::TakeTheirs => self.take_theirs(),
             Do::SendOurs => self.send_ours(),
-            Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again => {}
+            Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer => {}
         }
     }
 }

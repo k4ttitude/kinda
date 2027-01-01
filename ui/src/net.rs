@@ -96,6 +96,9 @@ pub enum Job {
     /// Join one of `networks`, the first that's in reach, and talk to a sync
     /// server.
     Sync { networks: Vec<Access>, account: Account, task: SyncTask, utc: Option<u64> },
+    /// Join one of `networks` and take files from browsers there, until the
+    /// user stops it. `Ui::serving` and the `upload_` calls go with it.
+    Serve { networks: Vec<Access> },
 }
 
 /// What came of a job.
@@ -136,6 +139,10 @@ pub enum Failure {
     TimedOut,
     /// The sync server, or the way there.
     Sync(SyncError),
+    /// File transfer: nobody sent anything for a while.
+    Idle,
+    /// File transfer: someone tried many addresses with a wrong number.
+    Guessed,
 }
 
 /// The network settings on the card: a small JSON file whose private part is

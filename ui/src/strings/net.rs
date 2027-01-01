@@ -122,13 +122,28 @@ pub const SYNC_BROKEN_BODY: &str = "It answered with an error of its own. Try ag
 pub const SYNC_NOT_A_SERVER: &str = "That isn't a sync server";
 pub const SYNC_NOT_A_SERVER_BODY: &str = "Something answers there, but not the way a KOReader sync server does. Check the address.";
 pub const SYNC_NO_NETWORK: &str = "No network yet";
-pub const SYNC_NO_NETWORK_BODY: &str = "Join your Wi-Fi once, then sync again.";
+pub const SYNC_NO_NETWORK_BODY: &str = "Join your Wi-Fi once, then try this again.";
 pub const SYNC_NEEDS_BOOK: &str = "No book is open";
 pub const SYNC_NEEDS_BOOK_BODY: &str = "Open the book you want to sync, then come back here.";
 pub const SYNC_NEEDS_EPUB: &str = "Only EPUB books sync";
 pub const SYNC_NEEDS_EPUB_BODY: &str = "KOReader and Kinda have no common way to name a place in a text file.";
 pub const SYNC_BOOK_ERROR: &str = "Can't read the book";
 pub const SYNC_BOOK_ERROR_BODY: &str = "The SD card gave an error, or this chapter is too large.";
+
+// File transfer
+pub const TRANSFER_STARTING: &str = "Starting file transfer";
+pub const TRANSFER_STARTING_BODY: &str = "Kinda joins your Wi-Fi and shows an address to open in a browser.";
+pub const TRANSFER_OPEN: &str = "Open this in a browser on the same Wi-Fi:";
+pub const TRANSFER_SCAN: &str = "Or scan the code with your phone. The number lets in only who sees this screen.";
+pub const TRANSFER_VISITED: &str = "The page is open. Choose files there. Kinda adds them and never replaces any.";
+pub const TRANSFER_COMING: &str = "Coming in";
+pub const TRANSFER_RECEIVED: &str = "Received:";
+pub const TRANSFER_AGAIN: &str = "Start again";
+pub const TRANSFER_STOP: &str = "Stop";
+pub const TRANSFER_IDLE: &str = "File transfer stopped";
+pub const TRANSFER_IDLE_BODY: &str = "Nothing came in for 10 minutes, so Kinda turned Wi-Fi off. Files that arrived are in the library.";
+pub const TRANSFER_GUESSED: &str = "File transfer stopped";
+pub const TRANSFER_GUESSED_BODY: &str = "Something on your network tried many wrong addresses, perhaps to guess the number. Files that arrived are in the library.";
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Send to Kinda</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; color: #000; background: #fff; }
+  label { display: block; border: 2px dashed #000; border-radius: 12px; padding: 2.5rem 1rem; text-align: center; cursor: pointer; }
+  label.over, label:focus-within { background: #eee; }
+  input { position: absolute; opacity: 0; width: 1px; }
+  ul { list-style: none; padding: 0; }
+  li { padding: .6rem 0; border-bottom: 1px solid #ccc; overflow-wrap: anywhere; }
+  li span { display: block; color: #555; }
+</style>
+<h1>Send to Kinda</h1>
+<label id="drop"><b>Choose files</b>, or drop them here<br>Books: EPUB, TXT. Fonts: TTF, OTF.
+  <input type="file" id="files" multiple accept=".epub,.txt,.ttf,.otf"></label>
+<ul id="list" aria-live="polite"></ul>
+<p>Keep this page open until every file says "On Kinda". Then tap Stop on Kinda.</p>
+<script>
+  const list = document.getElementById("list"), drop = document.getElementById("drop"), base = location.pathname.replace(/\/$/, "");
+  let queue = Promise.resolve();
+  function add(files) {
+    for (const file of files) {
+      const item = list.appendChild(document.createElement("li")), state = document.createElement("span");
+      item.append(file.name, state);
+      if (!/\.(epub|txt|ttf|otf)$/i.test(file.name)) { state.textContent = "Kinda doesn't read this kind of file."; continue; }
+      state.textContent = "Waiting";
+      queue = queue.then(() => send(file, state));
+    }
+  }
+  function send(file, state) {
+    return new Promise(done => {
+      const request = new XMLHttpRequest();
+      request.open("PUT", base + "/" + encodeURIComponent(file.name));
+      request.upload.onprogress = e => state.textContent = Math.round(100 * e.loaded / (e.total || 1)) + "%";
+      request.onload = () => { state.textContent = request.status === 200 ? "On Kinda" : request.responseText; done(); };
+      request.onerror = () => { state.textContent = "Kinda didn't answer. Is File transfer still open there?"; done(); };
+      request.send(file);
+    });
+  }
+  document.getElementById("files").onchange = e => { add(e.target.files); e.target.value = ""; };
+  drop.ondragover = e => { e.preventDefault(); drop.className = "over"; };
+  drop.ondragleave = () => drop.className = "";
+  drop.ondrop = e => { e.preventDefault(); drop.className = ""; add(e.dataTransfer.files); };
+</script>
+</html>

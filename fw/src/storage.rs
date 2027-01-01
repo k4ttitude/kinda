@@ -357,6 +357,32 @@ impl Storage for SdStorage<'_> {
         flush()
     }
 
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        let root = self.fs()?.root_dir();
+        let path = rel(path);
+        if at == 0 {
+            return Self::write_tmp(&root, path, path, data);
+        }
+        let mut file = root.open_file(path).map_err(error)?;
+        // Past the end it would stop there, and the file would be wrong.
+        if file.seek(SeekFrom::End(0)).map_err(error)? != at {
+            log::error!("sd: a file isn't as long as what was written to it");
+            return Err(StorageError::Io);
+        }
+        file.write_all(data).map_err(error)?;
+        file.flush().map_err(error)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        let fs = self.fs()?;
+        let root = fs.root_dir();
+        // All of the file first, then its new name.
+        fs.flush().map_err(error)?;
+        Self::create_dirs(&root, rel(to))?;
+        root.rename(rel(from), &root, rel(to)).map_err(error)?;
+        fs.flush().map_err(error)
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), StorageError> {
         let fs = self.fs()?;
         match fs.root_dir().remove(rel(path)) {

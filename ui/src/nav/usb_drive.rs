@@ -104,7 +104,7 @@ mod tests {
     use super::{super::tests::*, *};
     use crate::{
         Event, Key,
-        nav::{Action, Stub},
+        nav::Action,
         statusbar::{Edge, Edit, Item, Place, SlotId},
         power::Battery,
         storage::MemStorage,
@@ -334,12 +334,5 @@ mod tests {
         rendered(&mut ui);
         ui.handle(Event::Key(Key::Boot));
         assert_eq!(ui.overlay(), None);
-    }
-
-    #[test]
-    fn settings_still_says_browser_transfer_is_coming() {
-        let mut ui = new();
-        ui.act(super::super::Action::Open(Screen::Stub(Stub::FileTransfer)));
-        assert!(!ui.wants_drive());
     }
 }

@@ -20,6 +20,7 @@ use kinda_net::{
     kosync::{self, ConnectError},
     server::Server,
     tls::{Connection, Tls, Trust},
+    upload::Refusal,
 };
 use kinda_ui::{
     Event, Key, Ui,
@@ -56,7 +57,28 @@ pub fn run(job: &Job, utc: Option<u64>) -> Done {
             Ok(synced) => Done::Synced { synced, utc },
             Err(e) => Done::Failed(Failure::Sync(e)),
         },
+        // `serve` plays this one.
+        Job::Serve { .. } => Done::Stopped,
     }
+}
+
+/// Plays file transfer: a browser that sends one short text. The real server
+/// is tried with `cargo run -p kinda-net --example upload_server`.
+pub fn serve(ui: &mut Ui<DirStorage>) {
+    ui.serving("http://192.168.1.23/4821".into());
+    ui.visited();
+    if let Err(why) = receive(ui, "From the emulator.txt", 1) {
+        println!("the card didn't take the file: {why:?}");
+    }
+}
+
+/// Has a file of `kb` KB arrive.
+fn receive(ui: &mut Ui<DirStorage>, name: &str, kb: u64) -> Result<(), Refusal> {
+    ui.upload_begin(name, kb << 10)?;
+    for _ in 0..kb {
+        ui.upload_piece(&[b'.'; 1 << 10])?;
+    }
+    ui.upload_end()
 }
 
 /// Connections over the computer's network.
@@ -128,6 +150,10 @@ enum Step {
     Nothing,
     /// Another device syncs the open book to this XPointer and percentage.
     OtherDevice(&'static str, f64),
+    /// A browser sends these files (names and KB).
+    Files(&'static [(&'static str, u64)]),
+    /// One more starts to arrive.
+    Coming(&'static str),
 }
 
 const TOP: i32 = 2 + 48 + 96;
@@ -138,7 +164,7 @@ const FOOT_2: i32 = FOOT - 76;
 /// Every network screen as a picture in `dir`. The card needs an EPUB, and
 /// reading sync a server: `tools/kosync_mock.py` on its usual port.
 pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
-    use Step::{Nothing, OtherDevice, Press, Taps, Text};
+    use Step::{Coming, Files, Nothing, OtherDevice, Press, Taps, Text};
     std::fs::create_dir_all(dir)?;
     let tap = |x, y| Taps(vec![(x, y)]);
     let failed = |why| Some(Done::Failed(why));
@@ -204,6 +230,13 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("sync-approximate", Nothing, None),
             ("sync-stay", tap(300, FOOT), None),
             ("sync-stayed", Nothing, None),
+            ("home-for-transfer", Press(Key::Home), None),
+            ("transfer-starting", Taps(vec![(150, 1165), (300, TOP + 6 * 120 + 60)]), None),
+            ("transfer-ready", Nothing, None),
+            ("transfer-coming", Coming("Middlemarch.epub"), None),
+            ("transfer-received", Files(&[("Lục Vân Tiên.txt", 96), ("Walden.epub", 420), ("The Count of Monte Cristo, unabridged.epub", 1843)]), None),
+            ("transfer-stopped", tap(300, FOOT), None),
+            ("home-with-new-books", Press(Key::Home), None),
         ],
     )
 }
@@ -244,9 +277,24 @@ fn wifi_and_sync(dir: &Path, storage: DirStorage, steps: Vec<Shot>) -> Result<()
                 mock.read_to_end(&mut vec![])?;
                 vec![]
             }
+            Step::Coming(name) => {
+                ui.visited();
+                ui.upload_begin(name, 1 << 20).map_err(|why| format!("{why:?}"))?;
+                vec![]
+            }
+            Step::Files(files) => {
+                ui.upload_abort();
+                for &(name, kb) in files {
+                    receive(&mut ui, name, kb).map_err(|why| format!("{why:?}"))?;
+                }
+                vec![]
+            }
         };
         for (x, y) in touches {
             ui.handle(Event::Tap(Point::new(x, y)));
+        }
+        if ui.net_stopping() {
+            ui.net_done(Done::Stopped);
         }
         // What's due between inputs: the library, covers, a slow chapter.
         loop {
@@ -262,6 +310,10 @@ fn wifi_and_sync(dir: &Path, storage: DirStorage, steps: Vec<Shot>) -> Result<()
         println!("{n:02}-{name}: {:?}", ui.screen());
         // Then the job that screen announced.
         if let Some(job) = ui.take_net_job() {
+            if let Job::Serve { .. } = job {
+                ui.serving("http://192.168.1.23/4821".into());
+                continue;
+            }
             ui.net_done(done.unwrap_or_else(|| run(&job, Some(UTC))));
             if ui.take_clock_request().is_some() {
                 ui.clock_written(true);

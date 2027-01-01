@@ -201,7 +201,6 @@ pub const USB_FAILED: &str = "The USB drive stopped";
 pub const USB_FAILED_BODY: &str = "The SD card gave an error or was taken out. Put it back in and Kinda restarts, or go back to restart now.";
 
 pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
-pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";
 pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
 pub const RULED_LINES: &str = "Ruled Lines";

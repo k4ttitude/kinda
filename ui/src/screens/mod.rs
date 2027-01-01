@@ -17,6 +17,7 @@ pub(crate) use reader::state as reader_state;
 mod stats;
 mod statusbar;
 mod sync;
+mod transfer;
 mod typography;
 mod usb_drive;
 mod wifi;
@@ -40,7 +41,7 @@ use crate::{
     gfx::{Icon, INK, text::{self, Align}},
     light::Light,
     library::Library,
-    nav::{Action, Screen, Stub, net::Page as NetPage},
+    nav::{Action, Screen, Stub, net::{Do as NetDo, Page as NetPage}},
     stats::{Pace, Timestamp, Tracker},
     placeholder as sample,
     fonts,
@@ -328,7 +329,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
         (s::POWER, open(Screen::Power)),
         (s::WIFI, open(Screen::Net(NetPage::Wifi { page: 0 }))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),
-        (s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))),
+        (s::FILE_TRANSFER, Action::Net(NetDo::Transfer)),
         (s::ABOUT, open(Screen::About)),
     ];
     let firmware = firmware_line(version);
@@ -364,7 +365,6 @@ fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
 fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
     match stub {
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
-        Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
     }
@@ -379,7 +379,6 @@ mod tests {
     fn every_stub_text_fits_its_screen() {
         let all = [
             Stub::FileBrowser,
-            Stub::FileTransfer,
             Stub::TypographyOption,
             Stub::Fonts,
         ];

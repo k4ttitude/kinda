@@ -523,6 +523,20 @@ impl Storage for Card<'_> {
         }
     }
 
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        match self {
+            Card::Mounted(m) => m.storage.append(path, at, data),
+            Card::Missing(_) | Card::Lent => NoCard.append(path, at, data),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        match self {
+            Card::Mounted(m) => m.storage.rename(from, to),
+            Card::Missing(_) | Card::Lent => NoCard.rename(from, to),
+        }
+    }
+
     fn close(&mut self) {
         if let Card::Mounted(m) = self {
             m.storage.close();
@@ -1466,7 +1480,10 @@ async fn ui_loop(
             && view.settled()
             && let Some(job) = ui.take_net_job()
         {
-            before = Some(net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await);
+            before = Some(match &job {
+                Job::Serve { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+                Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+            });
             continue;
         }
         // The panel took 0.3 s to show a change the user didn't ask for (the
@@ -1549,7 +1566,8 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
     let done = {
         // On the heap: inside this function's own future it would take
         // internal SRAM for good.
-        let work = radio.run(job);
+        let desk = radio::Desk::new();
+        let work = radio.run(job, &desk);
         #[cfg(feature = "radio-test")]
         let work = radio_test::measured(work);
         let mut work = Box::pin(work);
@@ -1577,10 +1595,17 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
         }
     };
     // The radio is off: `work` is gone.
+    job_ended(ui, links, job, done, started)
+}
+
+/// Tells the UI what came of a job, once the radio is off. Returns what was
+/// shown until now.
+fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, started: Instant) -> Seen {
     let name = match job {
         Job::Look => "look",
         Job::Join(_) => "join",
         Job::Sync { .. } => "sync",
+        Job::Serve { .. } => "file transfer",
     };
     let end = match &done {
         Done::Found(_) | Done::Joined(_) | Done::Synced { .. } => "done",
@@ -1594,6 +1619,53 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
     // No input was read while the radio stopped.
     links.drop_presses.signal(Dropped::AllButPowerHold);
     shown
+}
+
+/// File transfer, from the radio's start until the user stops it. The server
+/// runs only while `lap` waits: not during a panel update, and not while a
+/// piece of a file is written to the card, which blocks for up to 500 ms. The
+/// radio itself stays on through both. Returns what was shown last.
+async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
+    let links = view.links;
+    let started = Instant::now();
+    let done = {
+        let desk = radio::Desk::new();
+        let work = radio.run(job, &desk);
+        #[cfg(feature = "radio-test")]
+        let work = radio_test::measured(work);
+        // On the heap, as in `net_job`.
+        let mut work = Box::pin(work);
+        loop {
+            let mut news = None;
+            let wait = async { news = Some(select(work.as_mut(), desk.listen()).await) };
+            lap(ui, view, critical, wait).await;
+            match news {
+                Some(Either::First(done)) => break done,
+                Some(Either::Second(said)) => hear(ui, &desk, said),
+                None => {}
+            }
+            if ui.net_stopping() || sleeps(ui, links) {
+                break Done::Stopped;
+            }
+        }
+    };
+    job_ended(ui, links, job, done, started)
+}
+
+/// Does what the file server asks of the UI, and answers it.
+fn hear<S: Storage>(ui: &mut Ui<S>, desk: &radio::Desk, said: radio::Said) {
+    use radio::Said;
+    match said {
+        Said::Ready(url) => ui.serving(url),
+        Said::Visited => ui.visited(),
+        Said::Begin { name, size } => desk.answer(ui.upload_begin(&name, size).map(|()| Vec::new())),
+        Said::Piece(piece) => desk.answer(ui.upload_piece(&piece).map(|()| piece)),
+        Said::End => desk.answer(ui.upload_end().map(|()| Vec::new())),
+        Said::Abort => {
+            ui.upload_abort();
+            desk.answer(Ok(Vec::new()));
+        }
+    }
 }
 
 /// Notices a card that was taken out or put in, and tells the UI. Only when

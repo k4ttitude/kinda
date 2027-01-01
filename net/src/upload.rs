@@ -1,0 +1,384 @@
+//! Sending files to Kinda from a browser: a web server with one page, and a
+//! place to put files. Whoever is on the same network can reach it, and plain
+//! HTTP is all browsers speak to a bare address. So every path starts with a
+//! code that only Kinda's screen shows, files are only ever added, and it runs
+//! only while that screen is up.
+//!
+//! The page sends each file as the body of a `PUT` of its own, so there's no
+//! form data to take apart.
+
+use alloc::{format, string::String, vec::Vec};
+use core::future::Future;
+
+use embedded_io_async::{Read, Write};
+
+/// The longest request line and headers read.
+const MAX_HEAD: usize = 8 << 10;
+/// What's read from the connection, and handed on, at a time.
+pub const PIECE: usize = 16 << 10;
+/// The longest file name taken from a path, decoded, in bytes.
+const MAX_NAME: usize = 500;
+/// The page, with its script and styles in it.
+const PAGE: &str = include_str!("upload.html");
+/// After this many wrong codes, someone is guessing: 1 in 500 would hit.
+pub const MAX_WRONG_CODES: u32 = 20;
+
+/// Why a file wasn't taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a kind of file Kinda reads.
+    Kind,
+    /// The card gave an error, is full, or isn't there.
+    Card,
+    /// Larger than a file on a FAT card can be.
+    TooBig,
+}
+
+impl Refusal {
+    /// What the browser shows.
+    const fn text(self) -> &'static str {
+        match self {
+            Refusal::Kind => "Kinda reads .epub, .txt, .ttf and .otf files.",
+            Refusal::Card => "The SD card is full, was taken out, or gave an error.",
+            Refusal::TooBig => "This file is too large for the SD card.",
+        }
+    }
+}
+
+/// Where the files go.
+pub trait Shelf {
+    /// A file called `name` comes, `size` bytes long.
+    fn begin(&mut self, name: &str, size: u64) -> impl Future<Output = Result<(), Refusal>>;
+    /// Its next bytes. The buffer comes back to be filled again.
+    fn piece(&mut self, piece: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Refusal>>;
+    /// All of it came.
+    fn end(&mut self) -> impl Future<Output = Result<(), Refusal>>;
+    /// The rest won't come: forget it.
+    fn abort(&mut self) -> impl Future<Output = ()>;
+}
+
+/// What became of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Served {
+    /// The browser got the page, so the user typed the address right.
+    Page,
+    /// A file arrived.
+    File,
+    /// A file didn't.
+    NoFile,
+    /// The path had another code, or none.
+    WrongCode,
+    /// Nothing useful: an idle connection, or not HTTP.
+    Nothing,
+}
+
+/// Answers the one request on `stream`. It waits as long as `stream` does: the
+/// caller sets a limit.
+pub async fn serve<S: Read + Write>(stream: &mut S, code: &str, shelf: &mut impl Shelf) -> Served {
+    let mut read = Vec::with_capacity(1024);
+    let head = loop {
+        if let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end + 4;
+        }
+        if read.len() > MAX_HEAD {
+            answer(stream, 431, "text/plain", "Too long.").await;
+            return Served::Nothing;
+        }
+        let mut piece = [0; 512];
+        match stream.read(&mut piece).await {
+            Ok(n @ 1..) => read.extend_from_slice(piece.get(..n).unwrap_or_default()),
+            Ok(0) | Err(_) => return Served::Nothing,
+        }
+    };
+    let Some(request) = read.get(..head).and_then(Request::parse) else {
+        answer(stream, 400, "text/plain", "That wasn't a request.").await;
+        return Served::Nothing;
+    };
+    let Some(path) = request.path.strip_prefix('/').and_then(|p| p.strip_prefix(code)) else {
+        answer(stream, 404, "text/plain", "Type the whole address on Kinda's screen, with the number at its end.").await;
+        // Browsers ask for an icon by themselves.
+        return if request.path == "/favicon.ico" { Served::Nothing } else { Served::WrongCode };
+    };
+    match (request.method, path) {
+        ("GET", "" | "/") => {
+            answer(stream, 200, "text/html; charset=utf-8", PAGE).await;
+            Served::Page
+        }
+        ("PUT", path) => {
+            let name = path.strip_prefix('/').and_then(percent_decoded);
+            let (Some(name), Some(size)) = (name, request.size) else {
+                answer(stream, 400, "text/plain", "The file needs a name and a size.").await;
+                return Served::NoFile;
+            };
+            let start = read.split_off(head);
+            match take(stream, shelf, &name, size, start).await {
+                Ok(()) => {
+                    answer(stream, 200, "text/plain", "Done").await;
+                    Served::File
+                }
+                Err(why) => {
+                    if let Some(why) = why {
+                        answer(stream, 422, "text/plain", why.text()).await;
+                    }
+                    Served::NoFile
+                }
+            }
+        }
+        _ => {
+            answer(stream, 404, "text/plain", "There's nothing here.").await;
+            Served::Nothing
+        }
+    }
+}
+
+/// Hands a file of `size` bytes to `shelf`; `start` of it was read already.
+/// The error is why it was refused, or `None` if the connection broke.
+async fn take<S: Read + Write>(stream: &mut S, shelf: &mut impl Shelf, name: &str, size: u64, mut start: Vec<u8>) -> Result<(), Option<Refusal>> {
+    shelf.begin(name, size).await.map_err(Some)?;
+    // What's behind the file's end belongs to nothing.
+    start.truncate(usize::try_from(size).unwrap_or(usize::MAX));
+    let mut left = size - start.len() as u64;
+    let mut piece = start;
+    piece.reserve_exact(PIECE.saturating_sub(piece.len()));
+    loop {
+        // Full pieces, so the card writes whole blocks.
+        while left > 0 && piece.len() < PIECE {
+            let have = piece.len();
+            let want = usize::try_from(left).unwrap_or(usize::MAX).min(PIECE - have);
+            piece.resize(have + want, 0);
+            let got = match stream.read(piece.get_mut(have..).unwrap_or_default()).await {
+                Ok(n) => n.min(want),
+                Err(_) => 0,
+            };
+            piece.truncate(have + got);
+            if got == 0 {
+                shelf.abort().await;
+                return Err(None);
+            }
+            left -= got as u64;
+        }
+        if !piece.is_empty() {
+            piece = match shelf.piece(piece).await {
+                Ok(buffer) => buffer,
+                Err(why) => {
+                    shelf.abort().await;
+                    return Err(Some(why));
+                }
+            };
+            piece.clear();
+        }
+        if left == 0 {
+            return shelf.end().await.map_err(Some);
+        }
+    }
+}
+
+/// Sends a whole answer. A browser that's gone is no concern of anyone's.
+async fn answer(stream: &mut (impl Read + Write), status: u16, kind: &str, body: &str) {
+    let reason = if status == 200 { "OK" } else { "No" };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n\r\n",
+        body.len()
+    );
+    let sent = async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(body.as_bytes()).await?;
+        stream.flush().await
+    };
+    #[expect(clippy::let_underscore_must_use, reason = "the browser hung up: there's nobody to tell")]
+    let _ = sent.await;
+}
+
+/// The parts of a request that matter here.
+struct Request<'a> {
+    method: &'a str,
+    /// Without a query.
+    path: &'a str,
+    /// The body's size, if it's told.
+    size: Option<u64>,
+}
+
+impl<'a> Request<'a> {
+    fn parse(head: &'a [u8]) -> Option<Self> {
+        let mut lines = core::str::from_utf8(head).ok()?.split("\r\n");
+        let mut first = lines.next()?.split(' ');
+        let (method, path, version) = (first.next()?, first.next()?, first.next()?);
+        if first.next().is_some() || !version.starts_with("HTTP/1.") || !path.starts_with('/') {
+            return None;
+        }
+        let path = path.split_once('?').map_or(path, |(path, _)| path);
+        let mut size = None;
+        for line in lines.filter(|l| !l.is_empty()) {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                let value = value.trim();
+                let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+                // A second one, which may differ, is nobody's honest request.
+                if !digits || size.replace(value.parse().ok()?).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(Self { method, path, size })
+    }
+}
+
+/// `%E1%BB%87` and the like as text. `None` if it isn't text, or too long.
+fn percent_decoded(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if out.len() == MAX_NAME {
+            return None;
+        }
+        out.push(if b == b'%' {
+            let digit = |b: Option<u8>| char::from(b?).to_digit(16);
+            let (high, low) = (digit(bytes.next())?, digit(bytes.next())?);
+            u8::try_from(high << 4 | low).ok()?
+        } else {
+            b
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Script, block_on};
+
+    #[derive(Default)]
+    struct Box_ {
+        files: Vec<(String, Vec<u8>)>,
+        open: Option<(String, u64, Vec<u8>)>,
+        aborted: u32,
+        /// Refuse from this many bytes on.
+        full_at: Option<usize>,
+        pieces: Vec<usize>,
+    }
+
+    impl Shelf for Box_ {
+        async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
+            if !name.ends_with(".epub") {
+                return Err(Refusal::Kind);
+            }
+            assert!(self.open.replace((name.into(), size, vec![])).is_none());
+            Ok(())
+        }
+
+        async fn piece(&mut self, piece: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+            let (_, _, data) = self.open.as_mut().unwrap();
+            data.extend_from_slice(&piece);
+            self.pieces.push(piece.len());
+            if self.full_at.is_some_and(|full| data.len() > full) { Err(Refusal::Card) } else { Ok(piece) }
+        }
+
+        async fn end(&mut self) -> Result<(), Refusal> {
+            let (name, size, data) = self.open.take().unwrap();
+            assert_eq!(data.len() as u64, size);
+            self.files.push((name, data));
+            Ok(())
+        }
+
+        async fn abort(&mut self) {
+            self.open = None;
+            self.aborted += 1;
+        }
+    }
+
+    fn served(request: &[u8], piece: usize, shelf: &mut Box_) -> (Served, String) {
+        let mut stream = Script::new(request, piece);
+        let served = block_on(serve(&mut stream, "4821", shelf));
+        (served, String::from_utf8(stream.sent).unwrap())
+    }
+
+    fn put(name: &str, size: &str, body: &[u8]) -> Vec<u8> {
+        [format!("PUT /4821/{name} HTTP/1.1\r\nHost: 192.168.1.23\r\ncontent-length: {size}\r\n\r\n").as_bytes(), body].concat()
+    }
+
+    #[test]
+    fn a_file_arrives_whole_whatever_way_its_cut() {
+        let body: Vec<u8> = (0..50_000u32).map(|i| (i % 253) as u8).collect();
+        for piece in [1, 100, 1460, 1 << 20] {
+            let mut shelf = Box_::default();
+            let (served, answer) = served(&put("L%E1%BB%A5c%20V%C3%A2n.epub", "50000", &body), piece, &mut shelf);
+            assert!(served == Served::File && answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.ends_with("\r\n\r\nDone"));
+            assert!(shelf.files == [("Lục Vân.epub".into(), body.clone())]);
+            // Full pieces but the last.
+            assert!(shelf.pieces.split_last().unwrap().1.iter().all(|&n| n == PIECE), "{:?}", shelf.pieces);
+        }
+        // An empty one, and one with more behind it.
+        let mut shelf = Box_::default();
+        assert_eq!(served(&put("a.epub", "0", b"xyz"), 99, &mut shelf).0, Served::File);
+        assert_eq!(served(&put("b.epub", "2", b"xyz"), 99, &mut shelf).0, Served::File);
+        assert_eq!(shelf.files, [("a.epub".into(), vec![]), ("b.epub".into(), b"xy".to_vec())]);
+    }
+
+    #[test]
+    fn a_file_cut_short_or_refused_leaves_nothing() {
+        let mut shelf = Box_::default();
+        assert_eq!(served(&put("a.epub", "50000", &vec![7; 40_000]), 999, &mut shelf), (Served::NoFile, String::new()));
+        assert_eq!((shelf.files.len(), shelf.aborted, shelf.open.is_none()), (0, 1, true));
+        let mut shelf = Box_ { full_at: Some(20_000), ..Box_::default() };
+        let (served_, answer) = served(&put("a.epub", "50000", &vec![7; 50_000]), 999, &mut shelf);
+        assert!(served_ == Served::NoFile && answer.starts_with("HTTP/1.1 422") && answer.ends_with(Refusal::Card.text()));
+        assert_eq!((shelf.files.len(), shelf.aborted), (0, 1));
+        let (served_, answer) = served(&put("a.exe", "3", b"abc"), 999, &mut Box_::default());
+        assert!(served_ == Served::NoFile && answer.ends_with(Refusal::Kind.text()));
+    }
+
+    #[test]
+    fn the_page_needs_the_code() {
+        let get = |path: &str| served(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), 99, &mut Box_::default());
+        for path in ["/4821", "/4821/", "/4821?from=qr"] {
+            let (served, answer) = get(path);
+            assert!(served == Served::Page && answer.ends_with(PAGE), "{path}");
+        }
+        for path in ["/", "/4822", "/482", "/48210", "/x/4821", "//4821"] {
+            let (served, answer) = get(path);
+            assert!(matches!(served, Served::WrongCode | Served::Nothing) && answer.starts_with("HTTP/1.1 404") && !answer.contains("4821"), "{path}: {served:?}");
+        }
+        assert_eq!(get("/favicon.ico").0, Served::Nothing);
+        // Nothing is taken without it either.
+        let mut shelf = Box_::default();
+        let request = b"PUT /1111/a.epub HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(served(request, 99, &mut shelf).0, Served::WrongCode);
+        assert!(shelf.files.is_empty() && shelf.aborted == 0);
+    }
+
+    #[test]
+    fn bad_requests_are_turned_away() {
+        for bad in [
+            &b"\r\n\r\n"[..],
+            b"GET\r\n\r\n",
+            b"GET /4821\r\n\r\n",
+            b"GET 4821 HTTP/1.1\r\n\r\n",
+            b"GET /4821 HTTP/1.1 x\r\n\r\n",
+            b"GET /4821 HTTP/2\r\n\r\n",
+            b"GET /4821 HTTP/1.1\r\nno colon\r\n\r\n",
+            b"\xFF\xFE /4821 HTTP/1.1\r\n\r\n",
+            b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+            b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+            b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n",
+            b"PUT /4821/a.epub HTTP/1.1\r\n\r\nno size",
+            b"PUT /4821/%zz.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",
+            b"PUT /4821/%F.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",
+            b"PUT /4821/%FF.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",
+        ] {
+            let mut shelf = Box_::default();
+            let (served, answer) = served(bad, 7, &mut shelf);
+            assert!(matches!(served, Served::Nothing | Served::NoFile) && answer.starts_with("HTTP/1.1 400"), "{}", String::from_utf8_lossy(bad));
+            assert!(shelf.files.is_empty() && shelf.open.is_none());
+        }
+        let name = "a".repeat(MAX_NAME + 1);
+        assert_eq!(served(&put(&name, "1", b"a"), 99, &mut Box_::default()).0, Served::NoFile);
+        let endless = [b"GET /4821 HTTP/1.1\r\nX: ".to_vec(), vec![b'x'; 100_000]].concat();
+        assert!(served(&endless, 999, &mut Box_::default()).1.starts_with("HTTP/1.1 431"));
+        // Hung up before the end, at any byte.
+        let whole = b"GET /4821 HTTP/1.1\r\nHost: x\r\n\r\n";
+        for cut in 0..whole.len() {
+            assert_eq!(served(&whole[..cut], 5, &mut Box_::default()), (Served::Nothing, String::new()));
+        }
+    }
+}
