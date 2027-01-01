@@ -2410,7 +2410,7 @@ impl<S: Storage> Ui<S> {
             frame.finish()?;
         } else {
             let clock = self.now().and_then(DateTime::from_timestamp);
-            let mut frame = Frame::draw(target).with_battery(battery).with_clock(clock).with_wifi(self.net.radio_on());
+            let mut frame = Frame::draw(target).with_battery(battery).with_clock(clock).with_wifi(self.net_connected());
             screens::build(screen, &self.ctx(), &mut frame);
             frame.finish()?;
         }

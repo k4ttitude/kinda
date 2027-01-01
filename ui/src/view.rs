@@ -318,18 +318,15 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
 
     // ------------------------------------------------------------ chrome
 
-    /// The system strip: time left; Wi-Fi and battery right (`strip`).
-    /// `note` is centered, for "Preview build" on screens showing placeholders.
-    pub fn strip(&mut self, time: &str, note: Option<&str>) {
+    /// The system strip: time left; battery right, and Wi-Fi beside it while
+    /// connected (`strip`).
+    pub fn strip(&mut self, time: &str) {
         let area = self.take(STRIP);
         let font = &text::REGULAR_22;
         let top = area.top_left.y + (STRIP as i32 - font.line_height()) / 2;
         let icon_top = area.top_left.y + (STRIP as i32 - IconSize::S as i32) / 2;
         let right = LEFT + CONTENT_WIDTH as i32;
         self.text(font, time, Point::new(LEFT, top), CONTENT_WIDTH, Align::Left, INK);
-        if let Some(note) = note {
-            self.text(&text::BOLD_22, note, Point::new(LEFT, top), CONTENT_WIDTH, Align::Center, INK);
-        }
         // No number while the gauge hasn't answered: only the icon.
         let mut percent = Buf::<8>::new();
         if let Some(b) = self.battery {
@@ -341,8 +338,9 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let text_gap = if percent.as_str().is_empty() { 0 } else { font.width(percent.as_str()) + gap };
         let battery_x = right - text_gap - IconSize::S as i32;
         self.icon(power::icon(self.battery), IconSize::S, Point::new(battery_x, icon_top), INK);
-        let wifi_icon = if self.wifi { Icon::Wifi } else { Icon::WifiOff };
-        self.icon(wifi_icon, IconSize::S, Point::new(battery_x - gap - IconSize::S as i32, icon_top), INK);
+        if self.wifi {
+            self.icon(Icon::Wifi, IconSize::S, Point::new(battery_x - gap - IconSize::S as i32, icon_top), INK);
+        }
     }
 
     /// The title bar, with a back button (`header`).

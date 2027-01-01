@@ -34,7 +34,7 @@ const PANEL_PREVIEW: u32 = 228;
 /// The panel's tab `page`. `chosen` is the number whose row has - and +;
 /// `how` draws the sample.
 pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, page: u8, chosen: Option<Stepped>, how: Preview) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::TYPOGRAPHY, true);
     let inner = frame.preview_of(PANEL_PREVIEW);
     preview(frame, inner, engine, settings, how, None);
@@ -113,7 +113,7 @@ fn decimal(buf: &mut Buf<16>, tenths: u32) {
 
 /// The font families, the current one checked, `FONT_ROWS` a page.
 pub fn font_list<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, families: &[Family], current: &str, page: u16) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::FONT, true);
     let pages = families.len().div_ceil(FONT_ROWS).max(1);
     let page = usize::from(page).min(pages - 1);
@@ -223,7 +223,7 @@ fn row_value(which: Stepped, settings: &Settings, render: Render) -> Buf<16> {
 /// with the rules, then a row for each setting. The rows stay when the rules
 /// are off, so a tap never lands on a row the panel hasn't shown yet.
 pub fn ruled_lines<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Option<&FontEngine>, settings: &Settings, ruled: &ruled::Settings) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::RULED_LINES, true);
     let inner = frame.preview();
     preview(frame, inner, engine, settings, Preview::AsSet, Some(ruled));

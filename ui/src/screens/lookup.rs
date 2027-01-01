@@ -282,7 +282,7 @@ pub fn dictionary_name(dictionaries: &Dictionaries) -> &str {
 
 /// Picks a dictionary, or none.
 pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, dictionaries: &Dictionaries, page: u8) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::DICTIONARY, true);
     let (chosen, pages) = (dictionaries.chosen(), dictionary_pages(dictionaries));
     let skip = usize::from(page) * DICTIONARY_ROWS;

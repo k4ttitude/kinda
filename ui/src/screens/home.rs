@@ -22,7 +22,7 @@ const COVER_M: Size = Size::new(super::COVER_M.0 as u32, super::COVER_M.1 as u32
 
 pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>) {
     let shelf = ctx.shelf;
-    strip(frame, false);
+    strip(frame);
     match &shelf.current {
         Some(current) => {
             continue_reading(frame, current);
@@ -37,7 +37,7 @@ pub fn main<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_
 }
 
 pub fn files<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::FILES, true);
     frame.rows(&[
         Row::link(s::FILE_BROWSER, open(Screen::Stub(Stub::FileBrowser))).sub(s::FILE_BROWSER_SUB).lead(Icon::Folder),

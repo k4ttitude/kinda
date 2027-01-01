@@ -163,7 +163,7 @@ fn setting_rows<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls
 }
 
 pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Controls, page: u8) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::CONTROLS, true);
     frame.tabs(&s::CONTROLS_TABS, page);
     if page == 0 {
@@ -197,7 +197,7 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls
 /// One key's press and hold (`13-settings-controls-key.html`). One that the
 /// firmware fixes shows without a chevron and takes no tap.
 pub fn key<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Controls, key: Key) {
-    strip(frame, false);
+    strip(frame);
     frame.header(key_label(key), true);
     let [press, hold] = bindings(key);
     for (label, binding, divider) in [(s::PRESS, press, true), (s::HOLD, hold, false)] {
@@ -213,7 +213,7 @@ pub fn key<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Con
 /// The choices of one Controls row, the current one checked. A pick saves
 /// and goes back.
 pub fn pick<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, controls: Controls, setting: Setting) {
-    strip(frame, false);
+    strip(frame);
     frame.header(setting_label(setting), true);
     match setting {
         Setting::Layout => {

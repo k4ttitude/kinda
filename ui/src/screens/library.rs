@@ -37,7 +37,7 @@ const POPUP_TITLE_GAP: i32 = 24;
 /// The library screen. `books`: `None` until it's first read.
 /// `pick`: the picker open over it, drawn by `pick`.
 pub fn library<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Option<Result<&Library, &StorageError>>, page: &LibraryPage, pick: Option<Pick>) {
-    strip(frame, false);
+    strip(frame);
     let books = match books {
         Some(Ok(books)) if !books.is_empty() => books,
         Some(Err(StorageError::NoCard)) => {
@@ -323,7 +323,7 @@ pub fn pick<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, books: Optio
 
 /// Book details: cover, title, author, progress, facts, and what to do.
 pub fn details<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, details: Option<&Details>, now: Option<Timestamp>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::BOOK_DETAILS, true);
     let Some(d) = details else { return };
     let cover_l = Size::new(super::COVER_L.0 as u32, super::COVER_L.1 as u32);

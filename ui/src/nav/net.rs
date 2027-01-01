@@ -55,6 +55,8 @@ pub enum Page {
 pub enum Task {
     Look,
     Join,
+    /// Updating the clock.
+    Time,
     SignIn,
     Register,
     Sync,
@@ -74,6 +76,8 @@ pub enum Do {
     OpenSaved(u8),
     Connect(u8),
     Forget(u8),
+    /// Update the clock from a time server ("Date and time").
+    Time,
     /// A key of the keyboard.
     Key(Key),
     /// Show or hide the password.
@@ -124,6 +128,8 @@ pub enum Layer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failed {
     Job(Failure),
+    /// The clock stays as it was.
+    Clock(ClockError),
     Unsupported,
     /// A sync, without a network to do it over.
     NoNetwork,
@@ -142,6 +148,8 @@ pub enum Failed {
 #[derive(Clone, Debug)]
 pub(super) enum Ask {
     Job(Job),
+    /// Update the clock.
+    Time,
     /// Sign in to `account`, or make it if it's `new`.
     Account { account: Account, new: bool },
     /// Sync the open book's place, `over` the one the user saw there and
@@ -153,19 +161,17 @@ pub(super) enum Ask {
     Font(u8),
 }
 
-/// What the network's time did to the clock.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ClockNote {
-    Set,
+/// Why the network's time didn't go into the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockError {
     /// The clock was never set, so the time zone isn't known.
-    #[default]
     NotSet,
     /// The clock is too far off to tell its time zone.
     Odd,
     /// No time server answered.
     NoAnswer,
     /// The clock chip didn't take the time.
-    Failed,
+    Chip,
 }
 
 /// The most unsaved changes kept: one for each network joined or forgotten
@@ -219,7 +225,6 @@ pub struct Net {
     pub(super) in_a_hurry: bool,
     online: Option<Online>,
     failed: Option<Failed>,
-    clock_note: ClockNote,
     /// The time on its way to the clock chip is the network's.
     sets_clock: bool,
 }
@@ -293,10 +298,6 @@ impl Net {
         self.last = None;
     }
 
-    pub(super) fn set_clock_note(&mut self, note: ClockNote) {
-        self.clock_note = note;
-    }
-
     /// Starts typing from `text`.
     pub(super) fn type_over(&mut self, text: &str) {
         self.clear_typed();
@@ -332,11 +333,7 @@ impl Net {
         self.failed
     }
 
-    pub fn clock_note(&self) -> ClockNote {
-        self.clock_note
-    }
-
-    /// Whether the radio is on, for the strip.
+    /// Whether a job waits or runs.
     pub fn radio_on(&self) -> bool {
         !matches!(self.work, Work::None)
     }
@@ -405,6 +402,12 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Whether Kinda is on a network, for the strip's icon. Nothing is drawn
+    /// during the other jobs, so only file transfer's screen can show it.
+    pub(super) fn net_connected(&self) -> bool {
+        self.screen() == Screen::Net(Page::Transfer) && self.net.job_runs()
+    }
+
     /// Whether a job waits for `take_net_job`. Before that, drop the touches
     /// that aimed at the screen it was started from (`Seen::drops`).
     #[must_use]
@@ -441,21 +444,23 @@ impl<S: Storage> Ui<S> {
         self.transfer_over();
         if self.is_getting_font() {
             self.font_done(if let Done::Failed(why) = done { Some(why) } else { None });
-            if let Done::Fonts { utc: Some(utc) } = done {
-                self.net.clock_note = self.take_network_time(utc);
-            }
             return;
         }
         match done {
             // Fonts are done above.
-            Done::Stopped | Done::Fonts { .. } => {}
+            Done::Stopped | Done::Fonts => {}
             Done::Found(mut networks) => {
                 sort_found(&mut networks);
                 self.net.found = Some(networks);
                 self.replace_net(Page::Wifi { page: 0 });
             }
             Done::Joined(online) => self.joined(online),
-            Done::Synced { synced, utc } => self.synced(synced, utc),
+            Done::Time(utc) => {
+                if let Err(why) = utc.ok_or(ClockError::NoAnswer).and_then(|utc| self.take_network_time(utc)) {
+                    self.net_failed(Failed::Clock(why));
+                }
+            }
+            Done::Synced(synced) => self.synced(synced),
             Done::Failed(Failure::Password) if matches!(self.net.last, Some(Ask::Job(Job::Join(_)))) => {
                 // Type it again, also where a saved one is out of date.
                 self.net.clear_typed();
@@ -568,6 +573,11 @@ impl<S: Storage> Ui<S> {
                     self.replace_net(Page::Wifi { page: page.min(self.net.wifi_pages() - 1) });
                 }
             }
+            Do::Time => {
+                // From Display: no network screen read them yet.
+                self.load_net();
+                self.start_net(Ask::Time);
+            }
             Do::Key(key) => self.type_key(key),
             Do::Eye => {
                 self.net.typed_shown = !self.net.typed_shown;
@@ -581,7 +591,7 @@ impl<S: Storage> Ui<S> {
                     match ask {
                         // From the start: nobody opened the new address yet.
                         Ask::Serve => self.start_transfer(),
-                        Ask::Job(_) | Ask::Account { .. } | Ask::Sync { .. } | Ask::Font(_) => self.start_net(ask),
+                        Ask::Job(_) | Ask::Time | Ask::Account { .. } | Ask::Sync { .. } | Ask::Font(_) => self.start_net(ask),
                     }
                 }
             }
@@ -659,6 +669,7 @@ impl<S: Storage> Ui<S> {
         let task = match &ask {
             Ask::Job(Job::Look) => Task::Look,
             Ask::Job(Job::Join(_)) => Task::Join,
+            Ask::Time | Ask::Job(Job::Time { .. }) => Task::Time,
             Ask::Account { new: false, .. } => Task::SignIn,
             Ask::Account { new: true, .. } => Task::Register,
             Ask::Sync { .. } | Ask::Job(Job::Sync { .. }) => Task::Sync,
@@ -687,7 +698,6 @@ impl<S: Storage> Ui<S> {
         self.net.clear_typed();
         self.net.last = None;
         self.net.online = Some(online);
-        self.net.clock_note = online.utc.map_or(ClockNote::NoAnswer, |utc| self.take_network_time(utc));
         // Back from there leads to the list, not to the password.
         if self.screen() == Screen::Net(Page::Password) {
             self.stack.pop();
@@ -720,33 +730,33 @@ impl<S: Storage> Ui<S> {
 
     // ------------------------------------------------------------ the clock
 
-    /// Sets the clock by the network's time. Kinda has no time zone setting:
+    /// Sets the clock by the network's time, as the user asked. Kinda has no time zone setting:
     /// the clock holds local time, and the user sets it by hand once. What
     /// that time is ahead of UTC is the zone, which stays until the user sets
     /// the clock by hand again (summer time, a journey).
     ///
     /// A time far behind a clock whose zone is known isn't believed: that
     /// clock was right once, and the answer may be fake.
-    pub(super) fn take_network_time(&mut self, utc: u64) -> ClockNote {
+    pub(super) fn take_network_time(&mut self, utc: u64) -> Result<(), ClockError> {
         let own = self.net.settings.zone_min.and_then(|zone| net::utc_of(self.now()?.0, Some(zone)));
         if !sntp::is_likely(utc, own) {
-            return ClockNote::Odd;
+            return Err(ClockError::Odd);
         }
         let zone = match (self.net.settings.zone_min, self.now()) {
             (Some(zone), _) => zone,
-            (None, None) => return ClockNote::NotSet,
+            (None, None) => return Err(ClockError::NotSet),
             (None, Some(now)) => match net::zone_of(now.0, utc) {
                 Some(zone) => zone,
-                None => return ClockNote::Odd,
+                None => return Err(ClockError::Odd),
             },
         };
-        let Some(local) = net::local(utc, zone) else { return ClockNote::Odd };
+        let Some(local) = net::local(utc, zone) else { return Err(ClockError::Odd) };
         if self.net.settings.zone_min != Some(zone) {
             self.change_net(Change::Zone(Some(zone)));
         }
         self.net.sets_clock = true;
         self.clock_request = super::set_clock::Request::Wanted(Timestamp(local));
-        ClockNote::Set
+        Ok(())
     }
 
     /// The clock chip's answer to a time from the network. False if the time
@@ -756,8 +766,7 @@ impl<S: Storage> Ui<S> {
             return false;
         }
         if !written {
-            self.net.clock_note = ClockNote::Failed;
-            self.mark(Refresh::Screen);
+            self.net_failed(Failed::Clock(ClockError::Chip));
         }
         true
     }
@@ -841,7 +850,7 @@ pub(super) mod tests {
     }
 
     fn online() -> Done {
-        Done::Joined(Online { address: [192, 168, 1, 23], utc: Some(UTC) })
+        Done::Joined(Online { address: [192, 168, 1, 23] })
     }
 
     /// Settings, Wi-Fi, with a card.
@@ -1120,25 +1129,65 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_network_corrects_the_clock_and_learns_the_zone_from_it() {
+    fn the_network_corrects_the_clock_only_when_asked_and_learns_the_zone_from_it() {
         let mut ui = joined("home", "password1");
+        assert_eq!(ui.take_clock_request(), None, "joining leaves the clock alone");
+        update_clock(&mut ui, Some(UTC));
         // The clock was 90 s fast, in Hanoi.
-        assert_eq!((ui.net.clock_note(), ui.take_clock_request()), (ClockNote::Set, Some(hanoi())));
+        assert_eq!((ui.screen(), ui.take_clock_request()), (Screen::DateTime, Some(hanoi())));
         ui.clock_written(true);
-        assert_eq!((ui.now(), ui.screen()), (Some(hanoi()), Screen::Net(Page::Online)));
+        assert_eq!((ui.now(), ui.screen()), (Some(hanoi()), Screen::Display), "as after Set");
         // From then on the zone is known, however far the clock drifts.
         let card = core::mem::take(ui.storage_mut());
         let mut ui = opened(card);
         ui.set_time(None);
-        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert_eq!(ui.take_network_time(UTC), Ok(()));
         assert_eq!(ui.take_clock_request(), Some(hanoi()));
         ui.clock_written(false);
-        assert_eq!((ui.now(), ui.net.clock_note()), (None, ClockNote::Failed));
+        assert_eq!((ui.now(), ui.screen(), ui.net.failed()), (None, Screen::Net(Page::Failed), Some(Failed::Clock(ClockError::Chip))));
+    }
+
+    /// Settings, Display, Date and time, "Update over Wi-Fi": the job, and
+    /// what the time server said.
+    fn update_clock(ui: &mut Ui, utc: Option<u64>) {
+        ui.handle(Event::Key(Button::Home));
+        ui.act(Action::Open(Screen::Display));
+        ui.act(Action::Open(Screen::DateTime));
+        press(ui, Action::Net(Do::Time));
+        let job = taken(ui);
+        assert!(matches!(&job, Job::Time { networks } if networks.len() == 1), "{job:?}");
+        ui.net_done(Done::Time(utc));
+    }
+
+    #[test]
+    fn a_clock_that_cant_be_updated_says_why_and_stays() {
+        let mut ui = joined("home", "password1");
+        let before = ui.now();
+        update_clock(&mut ui, None);
+        assert_eq!(ui.net.failed(), Some(Failed::Clock(ClockError::NoAnswer)));
+        rendered(&mut ui);
+        press(&mut ui, Action::Net(Do::Again));
+        assert!(matches!(taken(&mut ui), Job::Time { .. }));
+        ui.net_done(Done::Failed(Failure::OutOfReach));
+        assert_eq!(ui.net.failed(), Some(Failed::Job(Failure::OutOfReach)));
+        ui.set_time(None);
+        update_clock(&mut ui, Some(UTC));
+        assert_eq!((ui.net.failed(), ui.take_clock_request()), (Some(Failed::Clock(ClockError::NotSet)), None));
+        ui.act(Action::Back);
+        assert_eq!(ui.screen(), Screen::DateTime, "to set it by hand");
+        assert!(before.is_some());
+        // Without a saved network there's nothing to ask over.
+        let mut ui = Ui::new(MemStorage::default());
+        ui.act(Action::Open(Screen::DateTime));
+        press(&mut ui, Action::Net(Do::Time));
+        rendered(&mut ui);
+        assert_eq!((ui.take_net_job(), ui.net.failed()), (None, Some(Failed::NoNetwork)));
     }
 
     #[test]
     fn a_clock_set_by_hand_wins_over_the_zone_learned_before() {
         let mut ui = joined("home", "password1");
+        update_clock(&mut ui, Some(UTC));
         assert!(ui.take_clock_request().is_some());
         ui.clock_written(true);
         // Summer time: the user moves the clock on by an hour.
@@ -1148,31 +1197,25 @@ pub(super) mod tests {
         let by_hand = ui.take_clock_request().expect("a time");
         ui.clock_written(true);
         assert_eq!(by_hand.0, hanoi().0 + 3600);
-        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert_eq!(ui.take_network_time(UTC), Ok(()));
         assert_eq!(ui.take_clock_request(), Some(by_hand), "the network keeps to it");
     }
 
     #[test]
     fn a_clock_that_was_never_set_or_is_far_off_is_left_alone() {
         let mut ui = opened(MemStorage::default());
-        assert_eq!(ui.take_network_time(UTC), ClockNote::NotSet);
+        assert_eq!(ui.take_network_time(UTC), Err(ClockError::NotSet));
         ui.set_time(Some(Timestamp(hanoi().0 + 3 * 86_400)));
-        assert_eq!(ui.take_network_time(UTC), ClockNote::Odd);
+        assert_eq!(ui.take_network_time(UTC), Err(ClockError::Odd));
         assert_eq!(ui.take_clock_request(), None);
         // Nor is one whose zone is known, by years: that's no answer of a
         // real time server.
         ui.set_time(Some(hanoi()));
-        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert_eq!(ui.take_network_time(UTC), Ok(()));
         assert!(ui.take_clock_request().is_some());
         ui.set_time(Some(Timestamp(hanoi().0 + 700 * 86_400)));
-        assert_eq!((ui.take_network_time(UTC), ui.take_clock_request()), (ClockNote::Odd, None));
+        assert_eq!((ui.take_network_time(UTC), ui.take_clock_request()), (Err(ClockError::Odd), None));
         ui.set_time(None);
-        // No time server: the join still counts.
-        found(&mut ui, &[network("cafe", -50, Lock::Open)]);
-        press(&mut ui, Action::Net(Do::Pick(0)));
-        taken(&mut ui);
-        ui.net_done(Done::Joined(Online { address: [10, 0, 0, 2], utc: None }));
-        assert_eq!((ui.net.clock_note(), ui.net.networks().len()), (ClockNote::NoAnswer, 1));
     }
 
     /// A card error while reading must not end in empty settings on the card.
@@ -1291,6 +1334,7 @@ pub(super) mod tests {
     #[test]
     fn a_zone_forgotten_without_the_card_stays_forgotten() {
         let mut ui = joined("home", "password1");
+        update_clock(&mut ui, Some(UTC));
         assert!(ui.take_clock_request().is_some());
         ui.clock_written(true);
         ui.storage_mut().out = true;
@@ -1299,7 +1343,7 @@ pub(super) mod tests {
         ui.forget_zone();
         ui.storage_mut().out = false;
         ui.reread_net();
-        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert_eq!(ui.take_network_time(UTC), Ok(()));
         assert_eq!(ui.take_clock_request(), Some(summer));
     }
 

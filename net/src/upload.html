@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Send to Kinda</title>
+<title>Send files to Kinda</title>
 <style>
   body { font: 18px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; color: #000; background: #fff; }
   label { display: block; border: 2px dashed #000; border-radius: 12px; padding: 2.5rem 1rem; text-align: center; cursor: pointer; }
@@ -12,11 +12,11 @@
   li { padding: .6rem 0; border-bottom: 1px solid #ccc; overflow-wrap: anywhere; }
   li span { display: block; color: #555; }
 </style>
-<h1>Send to Kinda</h1>
+<h1>Send files to Kinda</h1>
 <label id="drop"><b>Choose files</b>, or drop them here<br>Books: EPUB, TXT. Fonts: TTF, OTF.
   <input type="file" id="files" multiple accept=".epub,.txt,.ttf,.otf"></label>
 <ul id="list" aria-live="polite"></ul>
-<p>Keep this page open until every file says "On Kinda". Then tap Stop on Kinda.</p>
+<p>Keep this page open until all files are sent, then tap Stop on Kinda.</p>
 <script>
   const list = document.getElementById("list"), drop = document.getElementById("drop"), base = location.pathname.replace(/\/$/, "");
   let queue = Promise.resolve(), over = false;
@@ -24,7 +24,7 @@
     for (const file of files) {
       const item = list.appendChild(document.createElement("li")), state = document.createElement("span");
       item.append(file.name, state);
-      if (!/\.(epub|txt|ttf|otf)$/i.test(file.name)) { state.textContent = "Kinda doesn't read this kind of file."; continue; }
+      if (!/\.(epub|txt|ttf|otf)$/i.test(file.name)) { state.textContent = "File type not supported."; continue; }
       state.textContent = "Waiting";
       queue = queue.then(() => send(file, state));
     }
@@ -36,7 +36,7 @@
       const answer = over ? null : await fetch(base + "/free").catch(() => null);
       // Kinda shows a new address each time: no use asking at the old one.
       over = over || answer?.status === 404;
-      if (over) { state.textContent = "Not sent. Open the address Kinda shows now."; return; }
+      if (over) { state.textContent = "Not sent. The address has changed: open the one Kinda shows now."; return; }
       if (answer?.status !== 503) break;
       // It's taking a file from another browser.
       await wait(3000);
@@ -52,9 +52,9 @@
         over = request.status === 404;
         // It's taking a file from another browser.
         if (request.status === 503) { state.textContent = "Waiting"; wait(3000).then(() => send(file, state)).then(done); return; }
-        state.textContent = request.status === 200 ? "On Kinda" : request.responseText; done();
+        state.textContent = request.status === 200 ? "Sent" : request.responseText; done();
       };
-      request.onerror = () => { state.textContent = "Kinda didn't answer. Is File transfer still open there?"; done(); };
+      request.onerror = () => { state.textContent = "Connection lost. Check that File transfer is still open on Kinda."; done(); };
       request.send(file);
     });
   }

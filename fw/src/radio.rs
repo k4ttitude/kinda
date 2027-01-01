@@ -162,6 +162,7 @@ impl Radio {
             match job {
                 Job::Look => self.look().await.map(Done::Found),
                 Job::Join(access) => self.join(access).await.map(Done::Joined),
+                Job::Time { networks } => self.time(networks).await.map(Done::Time),
                 Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc).await,
                 Job::Serve { networks } => self.serve(networks, desk).await,
                 Job::Fonts { networks, offer, missing, utc } => self.fonts(networks, usize::from(*offer), missing, *utc, desk).await,
@@ -173,7 +174,7 @@ impl Radio {
         let limit = match job {
             Job::Serve { .. } => None,
             Job::Fonts { .. } => Some(FONTS_LIMIT),
-            Job::Look | Job::Join(_) | Job::Sync { .. } => Some(JOB_LIMIT),
+            Job::Look | Job::Join(_) | Job::Time { .. } | Job::Sync { .. } => Some(JOB_LIMIT),
         };
         let done = match limit {
             None => done.await,
@@ -216,11 +217,18 @@ impl Radio {
         scan(&mut radio).await
     }
 
-    /// Joins a network, gets an address and asks for the time.
+    /// Joins a network and gets an address.
     async fn join(&mut self, access: &Access) -> Result<Online, Failure> {
         let mut radio = self.on()?;
         connect(&mut radio, access).await?;
-        online(&radio, async |stack, address| Ok(Online { address, utc: network_time(stack).await })).await
+        online(&radio, async |_, address| Ok(Online { address })).await
+    }
+
+    /// Joins one of `networks` and asks for the time.
+    async fn time(&mut self, networks: &[Access]) -> Result<Option<u64>, Failure> {
+        let mut radio = self.on()?;
+        connect_any(&mut radio, networks).await?;
+        online(&radio, async |stack, _| Ok(network_time(stack).await)).await
     }
 
     /// Joins one of `networks` and does `task` on the account's server. `utc`
@@ -229,9 +237,9 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
+            let mut dialer = Dialer::with_time(stack, utc).await;
             let synced = with_timeout(SYNC_LIMIT, kosync::run(&mut dialer, account, task)).await.map_err(|_| Failure::TimedOut)?.map_err(Failure::Sync)?;
-            Ok(Done::Synced { synced, utc: asked })
+            Ok(Done::Synced(synced))
         })
         .await
     }
@@ -245,9 +253,9 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
+            let mut dialer = Dialer::with_time(stack, utc).await;
             net_fonts::download(&mut dialer, files.clone(), &mut ToCard(desk)).await.map_err(Failure::Font)?;
-            Ok(Done::Fonts { utc: asked })
+            Ok(Done::Fonts)
         })
         .await
     }
@@ -514,10 +522,10 @@ impl<'s> Dialer<'s> {
         Self { stack, trust: None, utc, received: vec![0; RECEIVE_BYTES], sent: vec![0; SEND_BYTES] }
     }
 
-    /// One that knows the time, as certificates are checked against it, and
-    /// what a time server said it is. `utc` is Kinda's own, if it has any: it
+    /// One that knows the time, as certificates are checked against it: what
+    /// a time server says. Kinda's own clock stays as it is. `utc` is Kinda's own, if it has any: it
     /// may be wrong, but it's the best there is when no server answers.
-    async fn with_time(stack: Stack<'s>, utc: Option<u64>) -> (Self, Option<u64>) {
+    async fn with_time(stack: Stack<'s>, utc: Option<u64>) -> Self {
         let asked = network_time(stack).await.filter(|&asked| {
             let likely = sntp::is_likely(asked, utc);
             if !likely {
@@ -525,7 +533,7 @@ impl<'s> Dialer<'s> {
             }
             likely
         });
-        (Self::new(stack, asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S))), asked)
+        Self::new(stack, asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S)))
     }
 
     async fn address(&self, host: &str) -> Result<IpAddress, ConnectError> {

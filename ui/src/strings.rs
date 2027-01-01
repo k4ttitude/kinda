@@ -5,10 +5,19 @@ mod net;
 pub use net::*;
 
 pub const SETTINGS: &str = "Settings";
+/// What's in each settings group, in the order of the list. About's line is
+/// the version.
+pub const SETTINGS_SUMMARIES: [&str; 7] = [
+    "Page refresh, frontlight, clock",
+    "Typography, status bar, dictionary, sync",
+    "Tap areas and keys",
+    "Sleep and lock screen",
+    "Connect to a network",
+    "Installed fonts and downloads",
+    "Send books from a phone or computer",
+];
 pub const PAGE: &str = "Page";
 pub const OF: &str = "of";
-/// In the system strip of screens that still show placeholder content.
-pub const PREVIEW_BUILD: &str = "Preview build";
 pub const KINDA: &str = "Kinda";
 
 // Home
@@ -256,7 +265,7 @@ pub const MINUTE: &str = "Minute";
 pub const MINUS_TEN: &str = "-10";
 pub const PLUS_TEN: &str = "+10";
 pub const SET: &str = "Set";
-pub const SET_CLOCK_NOTE: &str = "The clock changes when you tap Set, and starts at 0 seconds.";
+pub const SET_CLOCK_NOTE: &str = "The clock changes only when you tap Set or Update over Wi-Fi.";
 pub const CANT_SET_CLOCK: &str = "Can't set the clock";
 pub const CLOCK_FAILED: &str = "Kinda's clock didn't take the new time. Go back and try again.";
 /// From Sunday, as `clock::DateTime::weekday` counts.

@@ -29,7 +29,7 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, drive: Dri
         Drive::NoCard => (Icon::Sd, s::NO_CARD_TITLE, s::USB_NO_CARD_BODY),
         Drive::Failed => (Icon::Alert, s::USB_FAILED, s::USB_FAILED_BODY),
     };
-    strip(frame, false);
+    strip(frame);
     match drive {
         Drive::Waiting | Drive::Connected => {
             frame.header(s::USB_DRIVE, false);

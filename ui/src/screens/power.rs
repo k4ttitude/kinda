@@ -120,7 +120,7 @@ fn minutes(min: u16) -> Buf<16> {
 
 /// Power settings: sleep after, what the lock screen shows, how the cover fills it.
 pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, power: Power) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::POWER, true);
     let after = minutes(power.sleep_after_min);
     frame.row(&Row::link(s::SLEEP_AFTER, open(Screen::SleepAfter)).value(after.as_str()), true);
@@ -141,7 +141,7 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, power: P
 
 /// The choices of "Sleep after", one checked.
 pub fn sleep_after<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, power: Power) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::SLEEP_AFTER, true);
     let labels = SLEEP_AFTER_MIN.map(minutes);
     let rows: Vec<Row<'_>> = labels

@@ -49,11 +49,13 @@ impl<S: Storage> Ui<S> {
         if written {
             self.set_time(Some(at));
         }
-        if from_network {
+        if from_network && !written {
             return;
         }
         if written {
-            self.forget_zone();
+            if !from_network {
+                self.forget_zone();
+            }
             if self.screen() == Screen::DateTime {
                 self.act(super::Action::Back);
             }

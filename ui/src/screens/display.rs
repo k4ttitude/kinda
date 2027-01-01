@@ -26,7 +26,7 @@ fn every(n: u8) -> Buf<24> {
 }
 
 pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display: Display, light: Light, now: Option<DateTime>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::DISPLAY, true);
     let refresh = every(display.refresh_every);
     let mut level = Buf::<8>::new();
@@ -46,7 +46,7 @@ pub fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display:
 
 /// The choices of "Full refresh", one checked.
 pub fn refresh_every<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, display: Display) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::FULL_REFRESH, true);
     let labels = REFRESH_EVERY.map(every);
     let rows: [Row<'_>; REFRESH_EVERY.len()] = core::array::from_fn(|i| {

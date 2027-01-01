@@ -63,7 +63,7 @@ fn weekday(day: u64) -> usize {
 }
 
 pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>, page: u16, books: &[StatsBook]) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::READING_STATS, true);
     let Some(stats) = ctx.stats else {
         let why = if ctx.stats_error == Some(StorageError::TooBig) { s::STATS_TOO_BIG } else { s::CARD_ERROR };
@@ -255,7 +255,7 @@ fn book_row<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, shown: &Stat
 
 /// The choices of "Daily goal", one checked.
 pub fn goal<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stats: Option<&Tracker>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::DAILY_GOAL, true);
     let current = stats.map_or(0, Tracker::goal_min);
     for (i, goal) in GOALS_MIN.into_iter().enumerate() {

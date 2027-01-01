@@ -41,10 +41,10 @@ impl Refusal {
     /// What the browser shows.
     const fn text(self) -> &'static str {
         match self {
-            Refusal::Kind => "Kinda reads .epub, .txt, .ttf and .otf files.",
-            Refusal::Card => "The SD card is full, was taken out, or gave an error.",
+            Refusal::Kind => "File type not supported. Use EPUB, TXT, TTF or OTF files.",
+            Refusal::Card => "The file couldn't be saved. Check the SD card.",
             Refusal::TooBig => "This file is too large for the SD card.",
-            Refusal::Busy => "Kinda is taking another file.",
+            Refusal::Busy => "Another file is being sent.",
         }
     }
 }
@@ -154,7 +154,7 @@ pub async fn serve<S: Read + Write>(stream: &mut S, head: Head, door: &Door, she
     let path = match door.open(request.path) {
         Ok(path) => path,
         Err(served) => {
-            answer(stream, 404, "text/plain", "Type the whole address on Kinda's screen, with the number at its end.").await;
+            answer(stream, 404, "text/plain", "Page not found. Enter the full address shown on Kinda, including the number at the end.").await;
             return served;
         }
     };
@@ -193,7 +193,7 @@ pub async fn serve<S: Read + Write>(stream: &mut S, head: Head, door: &Door, she
             }
         }
         _ => {
-            answer(stream, 404, "text/plain", "There's nothing here.").await;
+            answer(stream, 404, "text/plain", "Page not found.").await;
             Served::Nothing
         }
     }

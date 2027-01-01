@@ -239,7 +239,7 @@ fn button<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, font: &'static
 /// The contents, a page of entries with the current one marked and where
 /// each starts in the book.
 pub fn toc<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, reader: &Reader, page: u16) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::CONTENTS, true);
     let toc = reader.book().toc();
     if toc.is_empty() {

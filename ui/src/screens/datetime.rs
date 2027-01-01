@@ -1,5 +1,6 @@
 //! Date and time (`13-settings-datetime.html`): the five parts of the clock,
-//! each stepped in place, and "Set", which alone changes it.
+//! each stepped in place, and "Set" and "Update over Wi-Fi", which alone
+//! change it.
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -10,9 +11,9 @@ use crate::{
         INK, Icon, IconSize,
         text::{self, Align, Buf},
     },
-    nav::Action,
+    nav::{Action, net::Do},
     strings as s,
-    view::{CONTENT_WIDTH, Frame, LEFT},
+    view::{CONTENT_WIDTH, Frame, LEFT, MARGIN},
 };
 
 /// A row's height, and the side of each of its buttons.
@@ -26,7 +27,7 @@ const BUTTON: u32 = 60;
 
 /// `draft` as the user has stepped it, on rows with - and +.
 pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, draft: DateTime) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::DATE_AND_TIME, true);
     // The whole date, so a wrong part shows by its weekday.
     let summary = long_date(draft);
@@ -42,6 +43,10 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, draft: Dat
     let drawn = Rectangle::new(taps.top_left + Point::new(0, (ROW - BUTTON) as i32 / 2), Size::new(CONTENT_WIDTH, BUTTON));
     button(frame, drawn, s::SET, None, true, Action::SetClock);
     frame.tappable(taps, Action::SetClock);
+    let update = Action::Net(Do::Time);
+    let area = frame.take(ROW);
+    button(frame, Rectangle::new(area.top_left + Point::new(MARGIN, (ROW - BUTTON) as i32 / 2), Size::new(CONTENT_WIDTH, BUTTON)), s::CLOCK_UPDATE, None, false, update);
+    frame.tappable(area, update);
     foot_note(frame, s::SET_CLOCK_NOTE);
 }
 

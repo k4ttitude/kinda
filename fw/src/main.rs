@@ -1508,7 +1508,7 @@ async fn ui_loop(
             if let Some(job) = ui.take_net_job() {
                 before = Some(match &job {
                     Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
-                    Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+                    Job::Look | Job::Join(_) | Job::Time { .. } | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
                 });
             } else {
                 // It can't start, and a screen that says why replaces the
@@ -1640,12 +1640,13 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
     let name = match job {
         Job::Look => "look",
         Job::Join(_) => "join",
+        Job::Time { .. } => "time",
         Job::Sync { .. } => "sync",
         Job::Serve { .. } => "file transfer",
         Job::Fonts { .. } => "fonts",
     };
     let end = match &done {
-        Done::Found(_) | Done::Joined(_) | Done::Synced { .. } | Done::Fonts { .. } => "done",
+        Done::Found(_) | Done::Joined(_) | Done::Time(_) | Done::Synced(_) | Done::Fonts => "done",
         Done::Failed(_) => "failed",
         Done::Stopped => "stopped",
     };

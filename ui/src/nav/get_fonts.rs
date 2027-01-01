@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(ui.storage.files[&path], b"mine");
         // Fonts are no books: the library needn't look.
         let listed = ui.library.is_some();
-        ui.net_done(Done::Fonts { utc: None });
+        ui.net_done(Done::Fonts);
         assert_eq!(ui.library.is_some(), listed);
     }
 

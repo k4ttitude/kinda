@@ -38,7 +38,7 @@ const SUMMARY_BYTES: usize = 192;
 pub fn bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, page: u8) {
     let edge = if page == 0 { Edge::Top } else { Edge::Bottom };
     let bar = config.bar(edge);
-    strip(frame, false);
+    strip(frame);
     frame.header(s::STATUS_BAR, true);
     preview(frame, config);
     frame.tabs(&TABS, page);
@@ -59,7 +59,7 @@ pub fn bar<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Conf
 /// A slot's items in order, each opening its own screen, and a row to add
 /// one while the slot has room.
 pub fn slot<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId) {
-    strip(frame, false);
+    strip(frame);
     frame.header(slot_label(slot), true);
     preview(frame, config);
     let items = config.items(slot);
@@ -81,7 +81,7 @@ pub fn slot<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Con
 pub fn item<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, index: u8) {
     let items = config.items(slot);
     let item = items.get(usize::from(index)).copied();
-    strip(frame, false);
+    strip(frame);
     frame.header(item.map_or(slot_label(slot), item_label), true);
     preview(frame, config);
     let Some(item) = item else { return };
@@ -111,7 +111,7 @@ pub fn item<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Con
 /// The widths a progress bar may be held to, the current one checked. A pick
 /// goes back to the bar's own screen, whose preview shows it.
 pub fn width<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, index: u8) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::MAX_WIDTH, true);
     let Some(style) = progress_style(config, slot, index) else { return };
     let rows = MaxWidth::ALL.map(|width| {
@@ -128,7 +128,7 @@ fn progress_style(config: &Config, slot: SlotId, index: u8) -> Option<ProgressBa
 
 /// The items `slot` can still take. A pick adds it at the end and goes back.
 pub fn add<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, config: &Config, slot: SlotId, page: u8) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::ADD_ITEM, true);
     let pages = add_pages(config, slot);
     if pages > 1 {

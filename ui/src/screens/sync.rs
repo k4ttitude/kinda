@@ -90,7 +90,7 @@ pub fn agreed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net)
         Agreed::Same => s::SYNC_SAME,
     };
     let place = net.sync().ours().map(|ours| percent(ours.progress)).unwrap_or_default();
-    frame.empty(Icon::Check, title, &format!("{} {place}. {}", s::SYNC_YOUR_PLACE, s::SYNC_WIFI_OFF));
+    frame.empty(Icon::Check, title, &format!("{} {place}.", s::SYNC_YOUR_PLACE));
 }
 
 fn chapter(spot: &Spot) -> &str {

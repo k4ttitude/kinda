@@ -1,7 +1,6 @@
-//! PLACEHOLDER DATA. Everything here stands in for data later milestones
-//! read from the SD card, the RTC, the battery gauge and the reading stats.
-//! Screens that show it say "Preview build" in the system strip. It matches the
-//! mockups in `design/` (public-domain books, the same numbers).
+//! Sample data: the looks of covers for books without one, and what the status
+//! bar's preview shows. It matches the mockups in `design/` (public-domain
+//! books, the same numbers).
 
 use embedded_graphics::pixelcolor::Gray4;
 
@@ -26,18 +25,6 @@ pub const RECENT: [Book<'static>; 4] = [
     book("Moby-Dick", "Herman Melville", 2, 15),
     book("Frankenstein", "Mary Shelley", 1, 13),
     book("The Count of Monte Cristo", "Alexandre Dumas", 12, 0),
-];
-
-
-/// Settings home's summary lines, but About's, which is the real version.
-pub const SETTINGS_SUMMARIES: [&str; 7] = [
-    "Refresh every 8 pages, darkness 70%",
-    "Literata 32 px, justified",
-    "Tap zones, keys, HOME hold",
-    "Sleep after 10 min, lock shows book",
-    "Networks, and the clock",
-    "Installed, and more to get",
-    "Send books from a browser",
 ];
 
 /// Reader state for the status bar preview, at the place home shows.

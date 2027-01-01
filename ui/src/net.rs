@@ -94,8 +94,10 @@ pub struct Access {
 pub enum Job {
     /// List the networks nearby.
     Look,
-    /// Join a network and ask for the time, to see that it works.
+    /// Join a network, to see that it works.
     Join(Access),
+    /// Join one of `networks` and ask a time server for the time.
+    Time { networks: Vec<Access> },
     /// Join one of `networks`, the first that's in reach, and talk to a sync
     /// server.
     Sync { networks: Vec<Access>, account: Account, task: SyncTask, utc: Option<u64> },
@@ -112,10 +114,12 @@ pub enum Job {
 pub enum Done {
     Found(Vec<Network>),
     Joined(Online),
-    /// The server did what was asked. The time as in `Online`.
-    Synced { synced: Synced, utc: Option<u64> },
+    /// The time in seconds since 1970, UTC, if a time server answered.
+    Time(Option<u64>),
+    /// The server did what was asked.
+    Synced(Synced),
     /// All files of the font came.
-    Fonts { utc: Option<u64> },
+    Fonts,
     Failed(Failure),
     /// The user stopped it, or Kinda goes to sleep.
     Stopped,
@@ -126,8 +130,6 @@ pub enum Done {
 pub struct Online {
     /// Kinda's address there (IPv4).
     pub address: [u8; 4],
-    /// The time in seconds since 1970, UTC, if a time server answered.
-    pub utc: Option<u64>,
 }
 
 /// Why a job didn't work out, as far as the user can do something about it.

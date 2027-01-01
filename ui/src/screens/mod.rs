@@ -44,7 +44,6 @@ use crate::{
     library::Library,
     nav::{Action, Screen, Stub, net::{Do as NetDo, Page as NetPage}},
     stats::{Pace, Timestamp, Tracker},
-    placeholder as sample,
     fonts,
     reader::{Reader, engine::FontEngine, layout::Settings},
     ruled,
@@ -259,18 +258,17 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
 
 /// A message under a header with a back button.
 fn notice<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, body: &str) {
-    strip(frame, false);
+    strip(frame);
     frame.header(title, true);
     frame.empty(Icon::Alert, title, body);
 }
 
-/// The system strip. `sample`: the screen shows placeholder data, which the
-/// strip's note owns up to. The time is the one at this draw, and blank while
+/// The system strip. The time is the one at this draw, and blank while
 /// the clock is unset: a new minute alone doesn't redraw a menu screen, which
 /// would cost a panel update a minute.
-fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, sample: bool) {
+fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>) {
     let time = frame.clock().map(datetime::time_text);
-    frame.strip(time.as_ref().map_or("", text::Buf::as_str), sample.then_some(s::PREVIEW_BUILD));
+    frame.strip(time.as_ref().map_or("", text::Buf::as_str));
 }
 
 /// "Kinda 0.1.1", or "Kinda" before the version is set.
@@ -295,7 +293,7 @@ pub(crate) fn about_facts(version: Option<&str>) -> [(&'static str, text::Buf<40
 
 /// About (`13-settings-about.html`): the firmware version and the device.
 fn about<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Option<&str>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::ABOUT, true);
     let [(firmware, version), (device, name)] = about_facts(version);
     frame.facts(&[(firmware, version.as_str()), (device, name.as_str())]);
@@ -319,9 +317,9 @@ fn foot_note<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, note: &str)
 }
 
 /// Settings home: one row per group (`13-settings.html`). About's summary is
-/// the real version; the others are still placeholders.
+/// the real version; the others say what's inside.
 fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Option<&str>) {
-    strip(frame, true);
+    strip(frame);
     frame.header(s::SETTINGS, true);
     let groups = [
         (s::DISPLAY, open(Screen::Display)),
@@ -334,7 +332,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
         (s::ABOUT, open(Screen::About)),
     ];
     let firmware = firmware_line(version);
-    let [display, reader, controls, power, wifi, fonts, transfer] = sample::SETTINGS_SUMMARIES;
+    let [display, reader, controls, power, wifi, fonts, transfer] = s::SETTINGS_SUMMARIES;
     let summaries = [display, reader, controls, power, wifi, fonts, transfer, firmware.as_str()];
     let rows = core::array::from_fn::<_, 8, _>(|i| Row::link(groups[i].0, groups[i].1).sub(summaries[i]));
     frame.rows(&rows);
@@ -344,7 +342,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
 /// reader menu exists (M2) it also leads to the status bar settings. The
 /// dictionary and sync are here because the main list is full.
 fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>) {
-    strip(frame, false);
+    strip(frame);
     frame.header(s::READER_DEFAULTS, true);
     frame.rows(&[
         Row::link(s::TYPOGRAPHY, open(Screen::typography(0))),
@@ -357,7 +355,7 @@ fn reader_defaults<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: 
 /// A screen still to come: its title, what it will do, and that it's coming.
 fn stub<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, stub: Stub) {
     let (title, icon, body) = stub_text(stub);
-    strip(frame, false);
+    strip(frame);
     frame.header(title, true);
     frame.empty(icon, s::COMING_SOON, body);
 }

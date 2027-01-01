@@ -52,9 +52,10 @@ pub fn run(job: &Job, utc: Option<u64>) -> Done {
                 .collect(),
         ),
         Job::Join(access) if access.password.as_ref().is_some_and(|p| p.reveal() == WRONG) => Done::Failed(Failure::Password),
-        Job::Join(_) => Done::Joined(Online { address: [192, 168, 1, 23], utc }),
+        Job::Join(_) => Done::Joined(Online { address: [192, 168, 1, 23] }),
+        Job::Time { .. } => Done::Time(utc),
         Job::Sync { account, task, .. } => match block_on(kosync::run(&mut Host { utc }, account, task)) {
-            Ok(synced) => Done::Synced { synced, utc },
+            Ok(synced) => Done::Synced(synced),
             Err(e) => Done::Failed(Failure::Sync(e)),
         },
         // `serve` and `fonts` do these.
@@ -67,7 +68,7 @@ pub fn fonts(ui: &mut Ui<DirStorage>, offer: u8, missing: &[bool; 4], utc: Optio
     let Some(offer) = net_fonts::OFFERS.get(usize::from(offer)) else { return Done::Failed(Failure::Radio) };
     let files = offer.files.iter().zip(missing).filter(|(_, missing)| **missing).map(|(file, _)| file);
     match block_on(net_fonts::download(&mut Host { utc }, files, &mut ToCard(ui))) {
-        Ok(()) => Done::Fonts { utc },
+        Ok(()) => Done::Fonts,
         Err(e) => Done::Failed(Failure::Font(e)),
     }
 }
@@ -189,7 +190,9 @@ const TOP: i32 = 2 + 48 + 96;
 const FOOT: i32 = 1214 - 32 - 30;
 /// The second button from the foot.
 const FOOT_2: i32 = FOOT - 76;
-/// "Look for networks" under the text of the first Wi-Fi screen.
+/// "Update over Wi-Fi" under "Set".
+const CLOCK_UPDATE: i32 = 900;
+/// "Scan for networks" under the text of the first Wi-Fi screen.
 const LOOK: i32 = 840;
 
 /// Every network screen as a picture in `dir`. The card needs an EPUB, and
@@ -224,6 +227,12 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("connecting", tap(300, FOOT_2), failed(Failure::OutOfReach)),
             ("out-of-reach", Nothing, None),
             ("unsupported", Taps(vec![(40, 90), (40, 90), (300, TOP + 64 + 96 + 64 + 3 * 96 + 48)]), None),
+            ("clock", Taps(vec![(40, 90), (40, 90), (300, TOP + 60), (300, TOP + 2 * 96 + 48)]), None),
+            ("clock-updating", tap(300, CLOCK_UPDATE), None),
+            ("clock-updated", Nothing, None),
+            ("clock-again", tap(300, TOP + 2 * 96 + 48), None),
+            ("clock-no-answer-yet", tap(300, CLOCK_UPDATE), Some(Done::Time(None))),
+            ("clock-no-answer", Nothing, None),
             // A book, some pages in.
             ("home", Press(Key::Home), None),
             ("library", tap(300, 48 + 560 + 32), None),
@@ -406,7 +415,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a folder");
         let mut ui = Ui::new(DirStorage::new(dir.clone()));
         for (i, offer) in (0u8..).zip(net_fonts::OFFERS) {
-            assert_eq!(fonts(&mut ui, i, &[true; 4], Some(utc)), Done::Fonts { utc: Some(utc) }, "{}", offer.name);
+            assert_eq!(fonts(&mut ui, i, &[true; 4], Some(utc)), Done::Fonts, "{}", offer.name);
         }
         let families = kinda_ui::fonts::families(ui.storage_mut());
         for offer in net_fonts::OFFERS {

@@ -172,7 +172,8 @@ impl<S: Storage> Ui<S> {
         let networks = self.net.networks().to_vec();
         let (account, task) = match ask {
             Ask::Job(job) => return Ok(job.clone()),
-            Ask::Serve if networks.is_empty() => return Err(Failed::NoNetwork),
+            Ask::Serve | Ask::Time if networks.is_empty() => return Err(Failed::NoNetwork),
+            Ask::Time => return Ok(Job::Time { networks }),
             Ask::Serve => return Ok(Job::Serve { networks }),
             Ask::Font(at) => return self.font_job(*at),
             Ask::Account { account, new } => (account.clone(), if *new { SyncTask::Register } else { SyncTask::SignIn }),
@@ -208,15 +209,10 @@ impl<S: Storage> Ui<S> {
     }
 
     /// What the server made of a sync job.
-    pub(super) fn synced(&mut self, synced: Synced, utc: Option<u64>) {
-        if let Some(utc) = utc {
-            // The clock's own business, whatever it comes to.
-            let note = self.take_network_time(utc);
-            self.net.set_clock_note(note);
-        }
+    pub(super) fn synced(&mut self, synced: Synced) {
         let account = match self.net.last_ask() {
             Some(Ask::Account { account, .. }) => Some(account.clone()),
-            Some(Ask::Job(_) | Ask::Sync { .. } | Ask::Serve | Ask::Font(_)) | None => None,
+            Some(Ask::Job(_) | Ask::Time | Ask::Sync { .. } | Ask::Serve | Ask::Font(_)) | None => None,
         };
         self.net.forget_ask();
         if account.is_some() {
@@ -335,7 +331,7 @@ impl<S: Storage> Ui<S> {
             Do::Sync => self.start_net(Ask::Sync { over: None }),
             Do::TakeTheirs => self.take_theirs(),
             Do::SendOurs => self.send_ours(),
-            Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer | Do::FontTab(_) | Do::GetFont(_) => {}
+            Do::Look | Do::Time | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer | Do::FontTab(_) | Do::GetFont(_) => {}
         }
     }
 }
@@ -404,7 +400,7 @@ mod tests {
         typed(&mut ui, Field::Password, "sen-hong");
         act(&mut ui, Do::SignIn);
         taken(&mut ui);
-        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
+        ui.net_done(Done::Synced(Synced::Sent));
         rendered(&mut ui);
         ui
     }
@@ -412,7 +408,7 @@ mod tests {
     fn synced(ui: &mut Ui, synced: Synced) {
         act(ui, Do::Sync);
         let Job::Sync { task: SyncTask::Sync { .. }, .. } = taken(ui) else { panic!("a sync") };
-        ui.net_done(Done::Synced { synced, utc: None });
+        ui.net_done(Done::Synced(synced));
         rendered(ui);
     }
 
@@ -431,9 +427,9 @@ mod tests {
         let Job::Sync { networks, account, task: SyncTask::SignIn, utc } = taken(&mut ui) else { panic!("signing in") };
         assert_eq!((networks.len(), account.user.as_str(), account.server.secure, utc), (1, "minh", true, Some(UTC + 7 * 3600)));
         assert!(ui.net.account().is_none(), "not before the server said yes");
-        ui.net_done(Done::Synced { synced: Synced::Sent, utc: Some(UTC) });
+        ui.net_done(Done::Synced(Synced::Sent));
         assert_eq!((ui.screen(), ui.net.account()), (Screen::Net(Page::Sync), Some(&account)));
-        assert!(ui.take_clock_request().is_some(), "the clock gains from it too");
+        assert!(ui.take_clock_request().is_none(), "the clock is left alone");
         // Signed in after a restart, with only the MD5.
         ui.flush();
         let card = core::mem::take(ui.storage_mut());
@@ -475,7 +471,7 @@ mod tests {
         let at = reader.book().find_pointer(storage, &place.progress).unwrap().expect("found");
         assert!(reader.shows(at));
         let position = reader.position();
-        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
+        ui.net_done(Done::Synced(Synced::Sent));
         assert_eq!((ui.screen(), ui.net.sync().agreed()), (Screen::Net(Page::Agreed), Agreed::Sent));
         assert_eq!(ui.reader().unwrap().position(), position);
     }
@@ -527,7 +523,7 @@ mod tests {
         act(&mut ui, Do::Again);
         let Job::Sync { task: SyncTask::Send { seen, .. }, .. } = taken(&mut ui) else { panic!("sending") };
         assert_eq!(seen.progress, pointer);
-        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
+        ui.net_done(Done::Synced(Synced::Sent));
         press(&mut ui, Action::Back);
         assert_eq!((ui.screen(), ui.reader().unwrap().position()), (Screen::Net(Page::Sync), here));
     }

@@ -14,7 +14,7 @@ use crate::{
     },
     nav::{
         Action, Screen,
-        net::{ClockNote, Do, Failed, Net, Page, Task, WIFI_ROWS},
+        net::{ClockError, Do, Failed, Net, Page, Task, WIFI_ROWS},
         sync::error_text,
     },
     net::{Failure, Lock, Network, net_fonts::OFFERS},
@@ -34,7 +34,7 @@ const NEAR: u32 = 16;
 const ROW: u32 = 96;
 
 pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>, page: Page) {
-    strip(frame, false);
+    strip(frame);
     let net = ctx.net;
     match page {
         Page::Wifi { page } => networks(frame, net, page),
@@ -138,9 +138,9 @@ fn stored(has_password: bool, on_card: bool) -> &'static str {
     }
 }
 
-/// `Join "Nhà Lan"`.
+/// `Connect to "Nhà Lan"`.
 fn join_title(net: &Net) -> String {
-    alloc::format!("{} \u{201C}{}\u{201D}", s::WIFI_JOIN, net.joining_name())
+    alloc::format!("{} \u{201C}{}\u{201D}", s::WIFI_CONNECT_TO, net.joining_name())
 }
 
 fn password<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
@@ -148,12 +148,13 @@ fn password<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
     let typed = if net.typed_shown() { keyboard::Typed::Shown } else { keyboard::Typed::Hidden };
     let message = net.message().unwrap_or(if net.can_seal() { s::PASSWORD_KEPT } else { s::PASSWORD_NOT_KEPT });
     keyboard::field(frame, s::WIFI_PASSWORD, net.typed(), Some(typed), message);
-    keyboard::keyboard(frame, net.layer(), s::WIFI_JOIN);
+    keyboard::keyboard(frame, net.layer(), s::WIFI_CONNECT);
 }
 
 fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task: Task) {
     let title = match task {
         Task::Look | Task::Join => s::WIFI,
+        Task::Time => s::DATE_AND_TIME,
         Task::SignIn | Task::Register | Task::Sync => s::SYNC,
         Task::Serve => s::FILE_TRANSFER,
         Task::Font(_) => s::FONTS,
@@ -166,6 +167,7 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
             name = alloc::format!("{} {}", s::WIFI_JOINING, net.joining_name());
             (Icon::Wifi, name.as_str(), s::WIFI_JOINING_BODY)
         }
+        Task::Time => (Icon::Wifi, s::CLOCK_UPDATING, s::WIFI_JOINING_BODY),
         Task::SignIn => (Icon::Wifi, s::SYNC_SIGNING_IN, s::SYNC_RUNNING_BODY),
         Task::Register => (Icon::Wifi, s::SYNC_REGISTERING, s::SYNC_RUNNING_BODY),
         Task::Sync => (Icon::Wifi, s::SYNC_RUNNING, s::SYNC_RUNNING_BODY),
@@ -187,17 +189,10 @@ fn online<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
         // Fits: at most 15 characters.
         address.write_cut(format_args!("{a}.{b}.{c}.{d}"));
     }
-    let (clock, note) = match net.clock_note() {
-        ClockNote::Set => (s::CLOCK_SET, s::WIFI_ONLINE_NOTE),
-        ClockNote::NotSet => (s::CLOCK_NOT_SET, s::CLOCK_SET_FIRST),
-        ClockNote::Odd => (s::CLOCK_LEFT, s::CLOCK_ODD),
-        ClockNote::NoAnswer => (s::CLOCK_LEFT, s::CLOCK_NO_ANSWER),
-        ClockNote::Failed => (s::CLOCK_LEFT, s::CLOCK_FAILED),
-    };
-    frame.facts(&[(s::WIFI_STATUS, s::WIFI_WORKS), (s::WIFI_ADDRESS, address.as_str()), (s::CLOCK, clock)]);
+    frame.facts(&[(s::WIFI_STATUS, s::WIFI_WORKS), (s::WIFI_ADDRESS, address.as_str())]);
     // No button: back is all there is to do. The note keeps off the edge.
     frame.take_bottom(PAD / 2);
-    foot_note(frame, note);
+    foot_note(frame, s::WIFI_ONLINE_NOTE);
 }
 
 fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
@@ -206,7 +201,10 @@ fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
         Failed::Job(Failure::Sync(_)) => (s::SYNC, Icon::Alert, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
         Failed::Job(Failure::Idle | Failure::Guessed) => (s::FILE_TRANSFER, Icon::Transfer, Some((s::TRANSFER_AGAIN, Action::Net(Do::Again)))),
         Failed::Job(_) => (s::WIFI, Icon::WifiOff, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
-        Failed::NoNetwork => (s::WIFI, Icon::WifiOff, Some((s::WIFI_LOOK, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
+        Failed::NoNetwork => (s::WIFI, Icon::WifiOff, Some((s::FONTS_WIFI, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
+        Failed::Clock(ClockError::NoAnswer | ClockError::Chip) => (s::DATE_AND_TIME, Icon::Alert, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
+        // Back leads to where it's set by hand.
+        Failed::Clock(ClockError::NotSet | ClockError::Odd) => (s::DATE_AND_TIME, Icon::Alert, None),
         // Another try can't change what kind of network or book it is.
         Failed::Unsupported => (s::WIFI, Icon::WifiOff, None),
         Failed::NoBook | Failed::NotEpub | Failed::Markup | Failed::Book => (s::SYNC, Icon::Book, None),
@@ -236,6 +234,10 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
             Failure::Idle => (s::TRANSFER_IDLE, s::TRANSFER_IDLE_BODY),
             Failure::Guessed => (s::TRANSFER_GUESSED, s::TRANSFER_GUESSED_BODY),
         },
+        Failed::Clock(ClockError::NotSet) => (s::CLOCK_SET_FIRST, s::CLOCK_SET_FIRST_BODY),
+        Failed::Clock(ClockError::Odd) => (s::CLOCK_CANT_UPDATE, s::CLOCK_ODD),
+        Failed::Clock(ClockError::NoAnswer) => (s::CLOCK_NO_ANSWER, s::CLOCK_NO_ANSWER_BODY),
+        Failed::Clock(ClockError::Chip) => (s::CLOCK_CANT_UPDATE, s::CLOCK_FAILED),
         Failed::NoNetwork => (s::SYNC_NO_NETWORK, s::SYNC_NO_NETWORK_BODY),
         Failed::NoBook => (s::SYNC_NEEDS_BOOK, s::SYNC_NEEDS_BOOK_BODY),
         Failed::NotEpub => (s::SYNC_NEEDS_EPUB, s::SYNC_NEEDS_EPUB_BODY),
@@ -302,7 +304,7 @@ mod tests {
 
     #[test]
     fn every_failure_fits_its_screen() {
-        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut, Failure::Idle, Failure::Guessed].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Markup, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
+        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut, Failure::Idle, Failure::Guessed].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::Clock(ClockError::NotSet), Failed::Clock(ClockError::Odd), Failed::Clock(ClockError::NoAnswer), Failed::Clock(ClockError::Chip), Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Markup, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
         for failed in all {
             let (title, body) = failure_text(failed);
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{failed:?}");
@@ -311,7 +313,7 @@ mod tests {
         for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY, s::SYNC_RUNNING_BODY, s::TRANSFER_STARTING_BODY, s::FONTS_OFFLINE_BODY, s::FONT_GETTING_BODY] {
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{body}");
         }
-        for note in [s::WIFI_ONLINE_NOTE, s::CLOCK_SET_FIRST, s::CLOCK_ODD, s::CLOCK_NO_ANSWER, s::CLOCK_FAILED, s::WIFI_CONNECT_NOTE, s::SYNC_ABOUT, s::SYNC_NOTE, s::SYNC_PLAIN, s::SYNC_FILL_IN, s::SYNC_ABOUT_THERE] {
+        for note in [s::WIFI_ONLINE_NOTE, s::WIFI_CONNECT_NOTE, s::SYNC_ABOUT, s::SYNC_NOTE, s::SYNC_PLAIN, s::SYNC_FILL_IN, s::SYNC_ABOUT_THERE] {
             assert!(text::REGULAR_26.wrap(note, CONTENT_WIDTH as i32, usize::MAX).count() <= 4, "{note}");
         }
         for message in [s::PASSWORD_KEPT, s::PASSWORD_NOT_KEPT, s::WRONG_PASSWORD, s::PASSWORD_LENGTH, s::SYNC_SERVER_NOTE, s::SYNC_USER_NOTE, s::SYNC_PASSWORD_NOTE, s::ADDRESS_BAD, s::ADDRESS_SCHEME, s::ADDRESS_PORT] {
