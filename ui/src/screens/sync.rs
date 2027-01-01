@@ -85,7 +85,6 @@ pub fn choose<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net)
 /// The server and this device have the same place.
 pub fn agreed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
     frame.header(s::SYNC, true);
-    buttons(frame, &[(s::DONE, None, true, Action::Back)]);
     let title = match net.sync().agreed() {
         Agreed::Sent => s::SYNC_SENT_IT,
         Agreed::Same => s::SYNC_SAME,

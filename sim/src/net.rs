@@ -189,6 +189,8 @@ const TOP: i32 = 2 + 48 + 96;
 const FOOT: i32 = 1214 - 32 - 30;
 /// The second button from the foot.
 const FOOT_2: i32 = FOOT - 76;
+/// "Look for networks" under the text of the first Wi-Fi screen.
+const LOOK: i32 = 840;
 
 /// Every network screen as a picture in `dir`. The card needs an EPUB, and
 /// reading sync a server: `tools/kosync_mock.py` on its usual port.
@@ -203,7 +205,7 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         vec![
             ("settings", tap(150, 1165), None),
             ("wifi-start", tap(300, TOP + 4 * 120 + 60), None),
-            ("wifi-looking", tap(300, FOOT), None),
+            ("wifi-looking", tap(300, LOOK), None),
             ("wifi-found", Nothing, None),
             // The third nearby network.
             ("password-empty", tap(300, TOP + 64 + 2 * 96 + 48), None),
@@ -217,7 +219,7 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("password-wrong", Nothing, None),
             ("joining-again", Text("hoa-sen-2024"), None),
             ("online", Nothing, None),
-            ("wifi-saved", tap(300, FOOT), None),
+            ("wifi-saved", tap(40, 90), None),
             ("saved", tap(300, TOP + 64 + 48), None),
             ("connecting", tap(300, FOOT_2), failed(Failure::OutOfReach)),
             ("out-of-reach", Nothing, None),
@@ -247,10 +249,10 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("sync-account", Nothing, None),
             ("sync-first", tap(300, FOOT_2), None),
             ("sync-sent", Nothing, None),
-            ("sync-again", Taps(vec![(300, FOOT), (300, FOOT_2)]), None),
+            ("sync-again", Taps(vec![(40, 90), (300, FOOT_2)]), None),
             ("sync-same", Nothing, None),
             ("sync-after-the-other", OtherDevice("/body/DocFragment[9]/body.0", 0.512), None),
-            ("sync-choose", Taps(vec![(300, FOOT), (300, FOOT_2)]), None),
+            ("sync-choose", Taps(vec![(40, 90), (300, FOOT_2)]), None),
             ("sync-choose-shown", Nothing, None),
             ("sync-gone-there", tap(300, FOOT_2), None),
             ("sync-place-not-found", OtherDevice("/body/DocFragment[7]/body/div/p[999]/text().0", 0.734), None),

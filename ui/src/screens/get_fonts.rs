@@ -49,8 +49,8 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<
     frame.header(s::FONTS, true);
     tabs(frame, get);
     if get && ctx.net.networks().is_empty() {
-        wifi::buttons(frame, &[(s::FONTS_WIFI, None, true, Action::Open(Screen::Net(Page::Wifi { page: 0 })))]);
-        return frame.empty(Icon::WifiOff, s::FONTS_OFFLINE, s::FONTS_OFFLINE_BODY);
+        let settings = (s::FONTS_WIFI, Action::Open(Screen::Net(Page::Wifi { page: 0 })));
+        return wifi::empty(frame, Icon::WifiOff, s::FONTS_OFFLINE, s::FONTS_OFFLINE_BODY, settings, true);
     }
     let count = if get { OFFERS.len() } else { ctx.families.len() };
     let pages = count.div_ceil(GET_ROWS).max(1);
@@ -119,7 +119,8 @@ fn offer<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle
     } else {
         // Fits: see above.
         let action = Action::Net(Do::GetFont(at as u8));
-        button(frame, button_area, if failed.is_some() { s::FONT_RETRY } else { s::FONT_GET }, None, false, action);
+        let (label, icon) = if failed.is_some() { (s::FONT_RETRY, None) } else { (s::FONT_GET, Some(Icon::Download)) };
+        button(frame, button_area, label, icon, false, action);
         frame.tappable(area, action);
     }
 }

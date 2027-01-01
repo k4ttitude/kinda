@@ -26,6 +26,11 @@ const BUTTON: u32 = 60;
 /// Above and below the buttons at the foot, and between them.
 const PAD: u32 = 32;
 const BETWEEN: u32 = 16;
+/// Left and right of an empty screen's button label (`.btn`).
+const LABEL_PAD: u32 = 32;
+/// How far a tap may miss that button, which is small, on every side: the
+/// 80 px target of design rule 12 and a bit.
+const NEAR: u32 = 16;
 const ROW: u32 = 96;
 
 pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>, page: Page) {
@@ -54,15 +59,15 @@ fn networks<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, p
     if pages > 1 {
         frame.pager(page.into(), pages.into());
     }
-    let look = if net.found().is_some() { s::WIFI_LOOK_AGAIN } else { s::WIFI_LOOK };
-    buttons(frame, &[(look, None, true, Action::Net(Do::Look))]);
+    let look = (if net.found().is_some() { s::WIFI_LOOK_AGAIN } else { s::WIFI_LOOK }, Action::Net(Do::Look));
     let saved = net.networks();
     let nearby = net.nearby();
     if saved.is_empty() && nearby.is_empty() {
         let (title, body) = if net.found().is_some() { (s::WIFI_NONE, s::WIFI_NONE_BODY) } else { (s::WIFI_START, s::WIFI_START_BODY) };
-        frame.empty(Icon::Wifi, title, body);
-        return;
+        return empty(frame, Icon::Wifi, title, body, look, true);
     }
+    // Text only: the networks are what this screen is for.
+    buttons(frame, &[(look.0, None, false, look.1)]);
     let first = usize::from(page) * WIFI_ROWS;
     let shown = first..first + WIFI_ROWS;
     let (mut in_saved, mut in_nearby) = (false, false);
@@ -119,7 +124,8 @@ fn saved<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, i: u
     };
     frame.header(&access.ssid.name(), true);
     frame.facts(&[(s::WIFI_SECURITY, if access.password.is_some() { s::WIFI_WITH_PASSWORD } else { s::WIFI_OPEN }), (s::WIFI_PASSWORD, stored(access.password.is_some(), net.is_saved(&access.ssid)))]);
-    buttons(frame, &[(s::WIFI_CONNECT, None, true, Action::Net(Do::Connect(i))), (s::WIFI_FORGET, Some(Icon::Trash), false, Action::Net(Do::Forget(i)))]);
+    // Neither is filled: Kinda connects by itself, as the note says.
+    buttons(frame, &[(s::WIFI_CONNECT, None, false, Action::Net(Do::Connect(i))), (s::WIFI_FORGET, Some(Icon::Trash), false, Action::Net(Do::Forget(i)))]);
     foot_note(frame, s::WIFI_CONNECT_NOTE);
 }
 
@@ -153,22 +159,24 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
         Task::Font(_) => s::FONTS,
     };
     frame.header(title, false);
-    buttons(frame, &[(s::CANCEL, None, true, Action::Net(Do::Cancel))]);
-    match task {
-        Task::Look => frame.empty(Icon::Wifi, s::WIFI_LOOKING, s::WIFI_LOOKING_BODY),
+    let name;
+    let (icon, title, body) = match task {
+        Task::Look => (Icon::Wifi, s::WIFI_LOOKING, s::WIFI_LOOKING_BODY),
         Task::Join => {
-            let title = alloc::format!("{} {}", s::WIFI_JOINING, net.joining_name());
-            frame.empty(Icon::Wifi, &title, s::WIFI_JOINING_BODY);
+            name = alloc::format!("{} {}", s::WIFI_JOINING, net.joining_name());
+            (Icon::Wifi, name.as_str(), s::WIFI_JOINING_BODY)
         }
-        Task::SignIn => frame.empty(Icon::Wifi, s::SYNC_SIGNING_IN, s::SYNC_RUNNING_BODY),
-        Task::Register => frame.empty(Icon::Wifi, s::SYNC_REGISTERING, s::SYNC_RUNNING_BODY),
-        Task::Sync => frame.empty(Icon::Wifi, s::SYNC_RUNNING, s::SYNC_RUNNING_BODY),
-        Task::Serve => frame.empty(Icon::Wifi, s::TRANSFER_STARTING, s::TRANSFER_STARTING_BODY),
+        Task::SignIn => (Icon::Wifi, s::SYNC_SIGNING_IN, s::SYNC_RUNNING_BODY),
+        Task::Register => (Icon::Wifi, s::SYNC_REGISTERING, s::SYNC_RUNNING_BODY),
+        Task::Sync => (Icon::Wifi, s::SYNC_RUNNING, s::SYNC_RUNNING_BODY),
+        Task::Serve => (Icon::Wifi, s::TRANSFER_STARTING, s::TRANSFER_STARTING_BODY),
         Task::Font(at) => {
-            let name = OFFERS.get(usize::from(at)).map_or("", |offer| offer.name);
-            frame.empty(Icon::Font, &alloc::format!("{} {name}", s::FONT_GETTING), s::FONT_GETTING_BODY);
+            name = alloc::format!("{} {}", s::FONT_GETTING, OFFERS.get(usize::from(at)).map_or("", |offer| offer.name));
+            (Icon::Font, name.as_str(), s::FONT_GETTING_BODY)
         }
-    }
+    };
+    // Text only, as Cancel is in a dialog.
+    empty(frame, icon, title, body, (s::CANCEL, Action::Net(Do::Cancel)), false);
 }
 
 fn online<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
@@ -187,7 +195,8 @@ fn online<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
         ClockNote::Failed => (s::CLOCK_LEFT, s::CLOCK_FAILED),
     };
     frame.facts(&[(s::WIFI_STATUS, s::WIFI_WORKS), (s::WIFI_ADDRESS, address.as_str()), (s::CLOCK, clock)]);
-    buttons(frame, &[(s::DONE, None, true, Action::Back)]);
+    // No button: back is all there is to do. The note keeps off the edge.
+    frame.take_bottom(PAD / 2);
     foot_note(frame, note);
 }
 
@@ -203,11 +212,11 @@ fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
         Failed::NoBook | Failed::NotEpub | Failed::Markup | Failed::Book => (s::SYNC, Icon::Book, None),
     };
     frame.header(title, true);
-    if let Some((label, action)) = next {
-        buttons(frame, &[(label, None, true, action)]);
-    }
     let (title, body) = failure_text(failed);
-    frame.empty(icon, title, body);
+    match next {
+        Some(next) => empty(frame, icon, title, body, next, true),
+        None => frame.empty(icon, title, body),
+    }
 }
 
 /// A failure's title and what to do about it.
@@ -235,6 +244,18 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
     }
 }
 
+/// An empty state with one button under its text (`empty(.., btn)`), as wide
+/// as its label needs. Filled if `primary`.
+pub(super) fn empty<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, icon: Icon, title: &str, body: &str, (label, action): (&str, Action), primary: bool) {
+    let area = frame.rest();
+    let y = frame.empty_in(area, icon, title, body, PAD + BUTTON) + PAD as i32;
+    // Fits: a label is a few words, and the width ends at the column's.
+    let width = (text::BOLD_30.width(label).max(0) as u32 + 2 * LABEL_PAD).min(CONTENT_WIDTH);
+    let area = Rectangle::new(Point::new(LEFT + (CONTENT_WIDTH - width) as i32 / 2, y), Size::new(width, BUTTON));
+    button(frame, area, label, None, primary, action);
+    frame.tappable(Rectangle::new(area.top_left - Point::new_equal(NEAR as i32), area.size + Size::new_equal(2 * NEAR)), action);
+}
+
 /// Buttons at the foot, one under the other (`actions(col, page)`).
 pub(super) fn buttons<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, buttons: &[(&str, Option<Icon>, bool, Action)]) {
     // Fits: two or three buttons.
@@ -258,6 +279,25 @@ mod tests {
     fn sync_errors() -> impl Iterator<Item = SyncError> {
         use crate::net::ConnectError::*;
         [Name, Refused, Certificate, Date, Secure, NoClock].into_iter().map(SyncError::Connect).chain([SyncError::SignIn, SyncError::Taken, SyncError::Closed, SyncError::Status(404), SyncError::Status(301), SyncError::Status(502), SyncError::Garbled])
+    }
+
+    /// The rows and columns where a tap does `Cancel` on an empty state.
+    #[test]
+    fn a_small_button_takes_taps_80_px_tall_and_nothing_else_does() {
+        let hit = |x, y| {
+            let mut frame = Frame::hit_test(Point::new(x, y));
+            frame.header(s::WIFI, false);
+            empty(&mut frame, Icon::Wifi, s::WIFI_LOOKING, s::WIFI_LOOKING_BODY, (s::CANCEL, Action::Net(Do::Cancel)), false);
+            frame.hit()
+        };
+        let middle = LEFT + CONTENT_WIDTH as i32 / 2;
+        let rows: Vec<i32> = (0..crate::SCREEN_SIZE.height as i32).filter(|&y| hit(middle, y).is_some()).collect();
+        let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { panic!("no button") };
+        assert_eq!(rows.len() as i32, bottom - top + 1, "one button");
+        assert!(rows.len() >= 80, "{} px tall", rows.len());
+        assert!(top > 1216 / 2 && bottom < 1216 - 200, "under the text, not at the foot: {top} to {bottom}");
+        let columns = (0..crate::SCREEN_SIZE.width as i32).filter(|&x| hit(x, top + 40).is_some()).count();
+        assert!((80..CONTENT_WIDTH as usize / 2).contains(&columns), "as wide as its label: {columns} px");
     }
 
     #[test]
