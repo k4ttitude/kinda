@@ -62,7 +62,8 @@ pub struct Transfer {
     fresh: bool,
     /// When to show what isn't yet.
     show_at: Option<u64>,
-    /// An input changed the screen, which doesn't wait for the file's end.
+    /// Something has to be drawn that doesn't wait for the job's or the file's
+    /// end: an answer to an input, or the icon.
     answering: bool,
 }
 
@@ -117,27 +118,23 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Whether the screen isn't drawn for now, as the radio is on.
-    ///
-    /// While a font downloads, all of the time but once, for the icon that says
-    /// it's connected (`connected`): nothing else on its screen changes, and
-    /// the battery is drawn after it. File transfer has
-    /// to show its address, so there it's until that's known, and while a file
-    /// arrives, when the radio works hardest. An answer to the user's own
-    /// input doesn't wait for the file. A change of the battery does, and may
-    /// be drawn between two files.
+    /// Whether the firmware shouldn't draw now, as the radio works: a panel
+    /// update could run late, and the job would wait for it. All jobs hold
+    /// draws but for one, the icon that says Kinda is connected, and what the
+    /// user's own input to the low battery dialog changes, if that came up
+    /// with the icon. File transfer has its address to show, and then holds
+    /// draws only while a file arrives, when the radio works hardest. A change
+    /// of the battery waits, and may be drawn between two files.
     pub fn holds_draws(&self) -> bool {
         if !self.net.job_runs() {
             return false;
         }
         let transfer = &self.net.transfer;
-        if self.is_getting_font() {
-            return !transfer.answering;
-        }
-        transfer.url.is_empty() || transfer.coming.is_some() && !transfer.answering
+        let shows_address = self.screen() == Screen::Net(Page::Transfer);
+        (!shows_address || transfer.coming.is_some()) && !transfer.answering
     }
 
-    /// An input is answered on the transfer screen, if it changed anything.
+    /// What just changed is drawn now, though a job runs.
     pub(super) fn answer_now(&mut self) {
         self.net.transfer.answering = self.dirty.is_some();
     }

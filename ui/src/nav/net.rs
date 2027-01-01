@@ -385,9 +385,8 @@ impl<S: Storage> Ui<S> {
     }
 
     /// The job the user started, once. The firmware does it with the radio,
-    /// then calls `net_done`, and meanwhile draws nothing, except during file
-    /// transfer. Call it after
-    /// drawing, so the screen that says what runs is up.
+    /// then calls `net_done`, and meanwhile draws only what `holds_draws` lets
+    /// through. Call it after drawing, so the screen that says what runs is up.
     #[must_use]
     pub fn take_net_job(&mut self) -> Option<Job> {
         if self.dirty.is_some() || !matches!(self.net.work, Work::Wanted(_)) {
@@ -404,15 +403,13 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Whether Kinda is on a network, for the strip's icon. Only file transfer
-    /// and font downloads say so: the other jobs take seconds, and nothing is
-    /// drawn during them.
+    /// Whether Kinda is on a network, for the strip's icon.
     pub(super) fn net_connected(&self) -> bool {
         self.net.connected && self.net.job_runs()
     }
 
-    /// The font download that runs is on a network now: its screen gets the
-    /// icon, in the one update while it runs.
+    /// The job that runs is on a network now: its screen gets the icon, in the
+    /// one update while it runs. File transfer calls `serving` instead.
     pub fn connected(&mut self) {
         self.net.connected = true;
         self.mark(Refresh::Partial);
@@ -487,7 +484,7 @@ impl<S: Storage> Ui<S> {
 
     /// An event while a job waits or runs.
     pub(super) fn handle_net_busy(&mut self, event: Event) {
-        // File transfer draws while it runs, so the dialog may be up. Not
+        // It may have come up with the address or the icon. Not
         // drawn yet, it doesn't count: the user sees what's under it.
         if let (Some(Overlay::LowBattery(_)), Some(Overlay::LowBattery(_))) = (self.overlay_drawn, self.overlay) {
             self.handle_event(event);
@@ -873,6 +870,48 @@ pub(super) mod tests {
         press(&mut ui, Action::Open(Screen::Net(Page::Wifi { page: 0 })));
         rendered(&mut ui);
         ui
+    }
+
+    /// Every job that joins a network shows the icon, in its one update.
+    #[test]
+    fn each_job_shows_the_icon_once_connected_and_holds_all_else() {
+        let join = |ui: &mut Ui| {
+            ui.act(Action::Open(Screen::Net(Page::Saved(0))));
+            press(ui, Action::Net(Do::Connect(0)));
+        };
+        let clock = |ui: &mut Ui| {
+            ui.act(Action::Open(Screen::DateTime));
+            press(ui, Action::Net(Do::Time));
+        };
+        for start in [join as fn(&mut Ui), clock] {
+            let mut ui = joined("home", "password1");
+            start(&mut ui);
+            taken(&mut ui);
+            assert!(ui.holds_draws() && !ui.net_connected(), "joining");
+            ui.connected();
+            assert!(!ui.holds_draws() && ui.net_connected());
+            assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+            assert!(ui.holds_draws() && ui.net_connected());
+            ui.net_done(Done::Stopped);
+            assert!(!ui.holds_draws() && !ui.net_connected());
+        }
+    }
+
+    /// The low battery dialog that came up with the icon can be closed.
+    #[test]
+    fn a_dialog_over_a_running_job_closes() {
+        let mut ui = joined("home", "password1");
+        ui.act(Action::Open(Screen::DateTime));
+        press(&mut ui, Action::Net(Do::Time));
+        taken(&mut ui);
+        ui.show(Overlay::LowBattery(5), None);
+        assert!(ui.holds_draws(), "not by itself");
+        ui.connected();
+        rendered(&mut ui);
+        assert!(ui.holds_draws());
+        ui.handle(Event::Key(Button::Home));
+        assert!(ui.overlay().is_none() && !ui.net_stopping(), "HOME closed the dialog only");
+        assert!(!ui.holds_draws() && rendered(&mut ui).is_some() && ui.holds_draws());
     }
 
     /// The rows where a tap in the middle of the screen does `action`.

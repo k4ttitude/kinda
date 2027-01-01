@@ -1506,10 +1506,7 @@ async fn ui_loop(
             }
             let running = ui.net_waits().then(|| ui.seen());
             if let Some(job) = ui.take_net_job() {
-                before = Some(match &job {
-                    Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
-                    Job::Look | Job::Join(_) | Job::Time { .. } | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
-                });
+                before = Some(net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await);
             } else {
                 // It can't start, and a screen that says why replaces the
                 // one that was up: taps on its Cancel aren't for the new one.
@@ -1592,48 +1589,6 @@ async fn ui_loop(
     }
 }
 
-/// Does a job with the radio, which is off again when this returns. Nothing
-/// is drawn meanwhile (see `radio.rs`), so the screen that says what runs is
-/// up already. Inputs are read, for Cancel and POWER. Returns what was shown
-/// while it ran: touches aimed at that until the panel shows the result.
-async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
-    let links = view.links;
-    let started = Instant::now();
-    let done = {
-        // On the heap: inside this function's own future it would take
-        // internal SRAM for good.
-        let desk = radio::Desk::new();
-        let work = radio.run(job, &desk);
-        #[cfg(feature = "radio-test")]
-        let work = radio_test::measured(work);
-        let mut work = Box::pin(work);
-        loop {
-            // Power-off first, as in `ui_loop`.
-            match select4(links.power.wait(), links.events.receive(), links.battery.wait(), work.as_mut()).await {
-                // `wait` took the signal: `ui_loop` has to see it too.
-                Either4::First(()) => {
-                    links.power.signal(());
-                    break Done::Stopped;
-                }
-                Either4::Second(event) => {
-                    ui.tick(Instant::now().as_millis());
-                    view.handle(ui, event);
-                }
-                Either4::Third(reading) => {
-                    ui.tick(Instant::now().as_millis());
-                    take_reading(ui, links, reading, critical);
-                }
-                Either4::Fourth(done) => break done,
-            }
-            if ui.net_stopping() || links.power.signaled() {
-                break Done::Stopped;
-            }
-        }
-    };
-    // The radio is off: `work` is gone.
-    job_ended(ui, links, job, done, started)
-}
-
 /// Tells the UI what came of a job, once the radio is off. Returns what was
 /// shown until now.
 fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, started: Instant) -> Seen {
@@ -1659,11 +1614,13 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
     shown
 }
 
-/// File transfer, from the radio's start until the user stops it, or a font's
-/// download. The server runs only while `lap` waits: not during one of the few panel updates, and not while a
+/// Does a job with the radio, which is off again when this returns: by itself,
+/// or once the user stops it. The job goes on only while `lap` waits: not
+/// during one of the few panel updates (`Ui::holds_draws`), and not while a
 /// piece of a file is written to the card, which blocks for up to 500 ms. The
-/// radio itself stays on through both. Returns what was shown last.
-async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
+/// radio itself stays on through both. Returns what was shown last: touches
+/// aimed at that until the panel shows the result.
+async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
     let links = view.links;
     let started = Instant::now();
     let done = {
@@ -1671,7 +1628,8 @@ async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut
         let work = radio.run(job, &desk);
         #[cfg(feature = "radio-test")]
         let work = radio_test::measured(work);
-        // On the heap, as in `net_job`.
+        // On the heap: inside this function's own future it would take
+        // internal SRAM for good.
         let mut work = Box::pin(work);
         loop {
             let mut news = None;
@@ -1687,14 +1645,19 @@ async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut
             }
         }
     };
+    // The radio is off: `work` is gone.
     job_ended(ui, links, job, done, started)
 }
 
-/// Does what the file server asks of the UI, and answers it.
+/// Does what a running job asks of the UI, and answers it.
 fn hear<S: Storage>(ui: &mut Ui<S>, desk: &radio::Desk, said: radio::Said) {
     use radio::Said;
     match said {
-        Said::Connected => ui.connected(),
+        // The job goes on at the next wait, after the draw.
+        Said::Connected => {
+            ui.connected();
+            desk.answer(Ok(Vec::new()));
+        }
         Said::Ready(url) => ui.serving(url),
         Said::Visited => ui.visited(),
         Said::Begin { name, size } => desk.answer(ui.upload_begin(&name, size).map(|()| Vec::new())),
@@ -1940,7 +1903,9 @@ async fn share_card(
 /// input, a battery reading, the UI's deadline or `news`. Returns the
 /// reading, if that came.
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
-    let held = ui.holds_draws();
+    // An update that failed is tried again all the same: while the panel is
+    // behind, no tap on Cancel counts (`View::handle`).
+    let held = ui.holds_draws() && !view.missed.is_behind();
     if held {
         // The panel's high voltage doesn't wait for a file.
         view.screen.finish_rails_off(view.board).await;

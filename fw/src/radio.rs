@@ -2,13 +2,13 @@
 //! goes off when that job ends, fails, runs out of time or is stopped: the
 //! driver lives inside `Radio::run`, and dropping it switches the radio off.
 //!
-//! No panel update runs meanwhile (see `net_job` in `main.rs`). The driver's
+//! Almost no panel update runs meanwhile (see `net_job` in `main.rs`). The driver's
 //! own tasks run on core 0 above everything of Kinda's, for longer than the
-//! 130 µs a panel scan has to spare, so a phase would start late. File
-//! transfer is the exception: its address is only known once the radio is on,
-//! so its screen has to be drawn then. It's drawn again only once nothing
-//! arrived for some seconds, and never while a file does (`Ui::holds_draws`).
-//! A font's download has one update, for the icon that says it's connected.
+//! 130 µs a panel scan has to spare, so a phase would start late. Each job
+//! that joins a network has one, for the icon that says it's connected, and
+//! waits for it. File transfer shows its address in that one. It's drawn again
+//! only once nothing arrived for some seconds, and never while a file does
+//! (`Ui::holds_draws`).
 //! Kinda sends and answers nothing during those updates, but the driver may
 //! still delay a scan, and a pixel then keeps its voltage for longer. Whether
 //! that shows hasn't been measured with a network joined.
@@ -156,15 +156,14 @@ impl Radio {
     /// Does `job`, from the radio's start to its end. Every wait in it has a
     /// limit, and so has all of it. Dropping the future stops the job and the
     /// radio.
-    /// `desk` is for `Job::Serve` and `Job::Fonts`: whoever runs the job has to
-    /// answer it.
+    /// Whoever runs the job has to answer `desk`.
     pub async fn run(&mut self, job: &Job, desk: &Desk) -> Done {
         let done = async {
             match job {
                 Job::Look => self.look().await.map(Done::Found),
-                Job::Join(access) => self.join(access).await.map(Done::Joined),
-                Job::Time { networks } => self.time(networks).await.map(Done::Time),
-                Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc).await,
+                Job::Join(access) => self.join(access, desk).await.map(Done::Joined),
+                Job::Time { networks } => self.time(networks, desk).await.map(Done::Time),
+                Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc, desk).await,
                 Job::Serve { networks } => self.serve(networks, desk).await,
                 Job::Fonts { networks, offer, missing, utc } => self.fonts(networks, usize::from(*offer), missing, *utc, desk).await,
             }
@@ -219,25 +218,34 @@ impl Radio {
     }
 
     /// Joins a network and gets an address.
-    async fn join(&mut self, access: &Access) -> Result<Online, Failure> {
+    async fn join(&mut self, access: &Access, desk: &Desk) -> Result<Online, Failure> {
         let mut radio = self.on()?;
         connect(&mut radio, access).await?;
-        online(&radio, async |_, address| Ok(Online { address })).await
+        online(&radio, async |_, address| {
+            desk.connected().await;
+            Ok(Online { address })
+        })
+        .await
     }
 
     /// Joins one of `networks` and asks for the time.
-    async fn time(&mut self, networks: &[Access]) -> Result<Option<u64>, Failure> {
+    async fn time(&mut self, networks: &[Access], desk: &Desk) -> Result<Option<u64>, Failure> {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
-        online(&radio, async |stack, _| Ok(network_time(stack).await)).await
+        online(&radio, async |stack, _| {
+            desk.connected().await;
+            Ok(network_time(stack).await)
+        })
+        .await
     }
 
     /// Joins one of `networks` and does `task` on the account's server. `utc`
     /// is about what time it is, for when no time server answers.
-    async fn sync(&mut self, networks: &[Access], account: &Account, task: &SyncTask, utc: Option<u64>) -> Result<Done, Failure> {
+    async fn sync(&mut self, networks: &[Access], account: &Account, task: &SyncTask, utc: Option<u64>, desk: &Desk) -> Result<Done, Failure> {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
+            desk.connected().await;
             let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
             let synced = with_timeout(SYNC_LIMIT, kosync::run(&mut dialer, account, task)).await.map_err(|_| Failure::TimedOut)?.map_err(Failure::Sync)?;
             Ok(Done::Synced { synced, utc: asked })
@@ -254,8 +262,7 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            // Before anything is asked: no server waits while the panel shows it.
-            desk.say(Said::Connected).await;
+            desk.connected().await;
             let (mut dialer, _) = Dialer::with_time(stack, utc).await;
             net_fonts::download(&mut dialer, files.clone(), &mut ToCard(desk)).await.map_err(Failure::Font)?;
             Ok(Done::Fonts)
@@ -293,10 +300,9 @@ pub struct Desk {
     answer: Signal<NoopRawMutex, Result<Vec<u8>, Refusal>>,
 }
 
-/// What the server says, or a font's download. `Desk::answer` takes each but
-/// `Connected`, `Ready` and `Visited`.
+/// What a job says. `Desk::answer` takes each but `Ready` and `Visited`.
 pub enum Said {
-    /// A font's download is on a network.
+    /// It's on a network (file transfer says `Ready`).
     Connected,
     /// It runs, at this address.
     Ready(String),
@@ -321,6 +327,13 @@ impl Desk {
 
     pub fn answer(&self, answer: Result<Vec<u8>, Refusal>) {
         self.answer.signal(answer);
+    }
+
+    /// Has the icon drawn. Returns only once it is, so that no server waits
+    /// for the panel, and a job that's over at once still shows it.
+    async fn connected(&self) {
+        #[expect(clippy::let_underscore_must_use, reason = "only files are refused")]
+        let _ = self.ask(Said::Connected).await;
     }
 
     async fn say(&self, said: Said) {

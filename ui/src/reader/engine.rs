@@ -1113,6 +1113,13 @@ mod tests {
     #[test]
     fn a_hyphen_the_font_lacks_is_a_plain_one() {
         assert_eq!(['\u{2010}', '\u{2011}', '-', '\u{2665}'].map(stand_in), ['-', '-', '?', '?']);
+        // Book Sans has ASCII only. As the reader's font:
+        let family = Family { name: String::from("Book Sans"), faces: [Some(fonts::Source::Builtin(include_bytes!("testdata/book-sans.ttf"))), None, None, None] };
+        let e = FontEngine::load(&mut crate::storage::NoCard, &family).unwrap();
+        let ids = |text| shape(&e, style(Face::Regular, 32), text).iter().map(|g| g.id).collect::<Vec<_>>();
+        assert_eq!(ids("well\u{2010}known"), ids("well-known"));
+        assert_eq!(ids("well\u{2011}known"), ids("well-known"));
+        assert_eq!(ids("well\u{2665}known"), ids("well?known"));
     }
 
     #[test]
