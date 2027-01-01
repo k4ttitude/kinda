@@ -249,7 +249,8 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
 pub(super) fn empty<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, icon: Icon, title: &str, body: &str, (label, action): (&str, Action), primary: bool) {
     let area = frame.rest();
     let y = frame.empty_in(area, icon, title, body, PAD + BUTTON) + PAD as i32;
-    // Fits: a label is a few words, and the width ends at the column's.
+    // Fits: a label is a few words. `min` also keeps the subtraction below
+    // from going under zero.
     let width = (text::BOLD_30.width(label).max(0) as u32 + 2 * LABEL_PAD).min(CONTENT_WIDTH);
     let area = Rectangle::new(Point::new(LEFT + (CONTENT_WIDTH - width) as i32 / 2, y), Size::new(width, BUTTON));
     button(frame, area, label, None, primary, action);
@@ -274,30 +275,29 @@ mod tests {
 
     use super::*;
     use crate::net::SyncError;
-    use crate::view::{EMPTY_LINES, EMPTY_WIDTH};
+    use crate::{
+        SCREEN_SIZE,
+        view::{EMPTY_LINES, EMPTY_WIDTH, SAFE},
+    };
 
     fn sync_errors() -> impl Iterator<Item = SyncError> {
         use crate::net::ConnectError::*;
         [Name, Refused, Certificate, Date, Secure, NoClock].into_iter().map(SyncError::Connect).chain([SyncError::SignIn, SyncError::Taken, SyncError::Closed, SyncError::Status(404), SyncError::Status(301), SyncError::Status(502), SyncError::Garbled])
     }
 
-    /// The rows and columns where a tap does `Cancel` on an empty state.
     #[test]
-    fn a_small_button_takes_taps_80_px_tall_and_nothing_else_does() {
-        let hit = |x, y| {
-            let mut frame = Frame::hit_test(Point::new(x, y));
-            frame.header(s::WIFI, false);
-            empty(&mut frame, Icon::Wifi, s::WIFI_LOOKING, s::WIFI_LOOKING_BODY, (s::CANCEL, Action::Net(Do::Cancel)), false);
-            frame.hit()
+    fn the_longest_text_and_its_button_fit_under_tabs() {
+        let button = |y| {
+            let mut frame = Frame::hit_test(Point::new(SCREEN_SIZE.width as i32 / 2, y));
+            frame.header(s::FONTS, true);
+            // The tabs of the fonts screen.
+            frame.take(80);
+            let (title, body) = ("network ".repeat(40), "network ".repeat(200));
+            empty(&mut frame, Icon::Wifi, &title, &body, (s::CANCEL, Action::Net(Do::Cancel)), false);
+            frame.hit() == Some(Action::Net(Do::Cancel))
         };
-        let middle = LEFT + CONTENT_WIDTH as i32 / 2;
-        let rows: Vec<i32> = (0..crate::SCREEN_SIZE.height as i32).filter(|&y| hit(middle, y).is_some()).collect();
-        let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { panic!("no button") };
-        assert_eq!(rows.len() as i32, bottom - top + 1, "one button");
-        assert!(rows.len() >= 80, "{} px tall", rows.len());
-        assert!(top > 1216 / 2 && bottom < 1216 - 200, "under the text, not at the foot: {top} to {bottom}");
-        let columns = (0..crate::SCREEN_SIZE.width as i32).filter(|&x| hit(x, top + 40).is_some()).count();
-        assert!((80..CONTENT_WIDTH as usize / 2).contains(&columns), "as wide as its label: {columns} px");
+        let last = (0..SCREEN_SIZE.height as i32).rev().find(|&y| button(y)).expect("no button");
+        assert!(last < SAFE.top_left.y + SAFE.size.height as i32 - PAD as i32, "{last}");
     }
 
     #[test]

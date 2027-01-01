@@ -1465,6 +1465,8 @@ async fn ui_loop(
     let mut clock = Clock::new();
     // What was shown before the screen last changed by itself.
     let mut before: Option<Seen> = None;
+    // What was shown before the user's last change of the screen.
+    let mut aimed: Option<Seen> = None;
     loop {
         clock.run(&mut ui, board).await;
         // POWER pressed, or the sleep time passed: go the power-off way.
@@ -1483,12 +1485,24 @@ async fn ui_loop(
         // tried again while the job runs.
         if !power.signaled()
             && view.settled()
-            && let Some(job) = ui.take_net_job()
+            && ui.net_waits()
         {
-            before = Some(match &job {
-                Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
-                Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
-            });
+            // Touches made while the panel drew the screen that says what
+            // runs still aimed at the one before: its Cancel is where that
+            // one had a network's row, so a double tap would stop the job.
+            // HOME and POWER count, and may call the job off.
+            if let Some(aimed) = aimed.take() {
+                links.drop_presses.signal(Dropped::AllButPowerHold);
+                view.handle_queued(&mut ui, aimed);
+            }
+            if let Some(job) = ui.take_net_job() {
+                before = Some(match &job {
+                    Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+                    Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+                });
+            }
+            // Without a job there's something to draw: why there's none, or
+            // what an input just changed.
             continue;
         }
         // The panel took 0.3 s to show a change the user didn't ask for (the
@@ -1558,6 +1572,9 @@ async fn ui_loop(
             Either4::First(()) => power_off(&mut ui, view.screen, view.panel, board, links, critical, view.light).await,
         }
         view.handle_queued(&mut ui, shown);
+        if !shown.same_screen(&ui.seen()) {
+            aimed = Some(shown);
+        }
     }
 }
 

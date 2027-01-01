@@ -405,6 +405,13 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Whether a job waits for `take_net_job`. Before that, drop the touches
+    /// that aimed at the screen it was started from (`Seen::drops`).
+    #[must_use]
+    pub fn net_waits(&self) -> bool {
+        matches!(self.net.work, Work::Wanted(_))
+    }
+
     /// Whether the running job should stop: the user tapped Cancel, or Kinda
     /// goes to sleep. `net_done` then takes `Done::Stopped`.
     pub fn net_stopping(&self) -> bool {
@@ -845,6 +852,70 @@ pub(super) mod tests {
         press(&mut ui, Action::Open(Screen::Net(Page::Wifi { page: 0 })));
         rendered(&mut ui);
         ui
+    }
+
+    /// The rows where a tap in the middle of the screen does `action`.
+    fn rows_of(ui: &Ui, action: Action) -> core::ops::Range<i32> {
+        let middle = SCREEN_SIZE.width as i32 / 2;
+        let rows: Vec<i32> = (0..SCREEN_SIZE.height as i32).filter(|&y| ui.action_at(Point::new(middle, y)) == Some(action)).collect();
+        let (&top, &bottom) = (rows.first().expect("no such button"), rows.last().expect("no such button"));
+        assert_eq!(rows.len() as i32, bottom - top + 1, "one button");
+        top..bottom + 1
+    }
+
+    #[test]
+    fn an_empty_screens_button_is_under_its_text_and_80_px_tall_to_tap() {
+        let look = Action::Net(Do::Look);
+        let mut ui = opened(MemStorage::default());
+        let mut buttons = alloc::vec![rows_of(&ui, look)];
+        press(&mut ui, look);
+        rendered(&mut ui);
+        buttons.push(rows_of(&ui, Action::Net(Do::Cancel)));
+        assert_eq!(ui.take_net_job(), Some(Job::Look));
+        ui.net_done(Done::Failed(Failure::Radio));
+        rendered(&mut ui);
+        buttons.push(rows_of(&ui, Action::Net(Do::Again)));
+        ui.act(Action::Open(Screen::Net(Page::Fonts { get: true, page: 0 })));
+        rendered(&mut ui);
+        buttons.push(rows_of(&ui, Action::Open(Screen::Net(Page::Wifi { page: 0 }))));
+        for rows in buttons {
+            assert!((80..=100).contains(&rows.len()), "{rows:?}");
+            // The screen's middle is in the text, and a foot button starts
+            // at 1122.
+            assert!(rows.start > SCREEN_SIZE.height as i32 / 2 && rows.end < 1000, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_double_tap_on_a_network_joins_it() {
+        let mut ui = joined("Nh\u{E0} Lan", "hoa-sen-2024");
+        ui.handle(Event::Key(Button::Home));
+        ui.act(Action::Open(Screen::Settings));
+        ui.act(Action::Open(Screen::Net(Page::Wifi { page: 0 })));
+        rendered(&mut ui);
+        let nearby: Vec<Network> = (0..6).map(|n| network(&alloc::format!("open-{n}"), -50 - n, Lock::Open)).collect();
+        found(&mut ui, &nearby);
+        // A row that joins at once, where the next screen has Cancel.
+        let cancel = {
+            let mut busy = opened(MemStorage::default());
+            press(&mut busy, Action::Net(Do::Look));
+            rendered(&mut busy);
+            rows_of(&busy, Action::Net(Do::Cancel))
+        };
+        let middle = SCREEN_SIZE.width as i32 / 2;
+        let tap = cancel.map(|y| Point::new(middle, y)).find(|&at| matches!(ui.action_at(at), Some(Action::Net(Do::Pick(_))))).expect("no row there");
+        let aimed = ui.seen();
+        ui.handle(Event::Tap(tap));
+        rendered(&mut ui);
+        assert!(ui.net_waits());
+        assert_eq!(ui.screen(), Screen::Net(Page::Busy(Task::Join)));
+        assert!(aimed.drops(&ui.seen(), Event::Tap(tap)).is_some(), "it aimed at the row");
+        // HOME aims at nothing, so it counts: the job is called off.
+        let home = Event::Key(Button::Home);
+        assert_eq!(aimed.drops(&ui.seen(), home), None);
+        ui.handle(home);
+        assert!(!ui.net_waits());
+        assert_eq!(ui.take_net_job(), None);
     }
 
     /// The firmware's part: takes the job once its screen is drawn.
