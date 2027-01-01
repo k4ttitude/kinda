@@ -884,6 +884,9 @@ pub(super) mod tests {
             // at 1122.
             assert!(rows.start > SCREEN_SIZE.height as i32 / 2 && rows.end < 1000, "{rows:?}");
         }
+        // As wide as its label: a foot button would take a tap out here.
+        let fonts = rows_of(&ui, Action::Open(Screen::Net(Page::Wifi { page: 0 })));
+        assert_eq!(ui.action_at(Point::new(100, fonts.start + 40)), None);
     }
 
     #[test]

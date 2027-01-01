@@ -1416,6 +1416,20 @@ impl View<'_, '_> {
         }
     }
 
+    /// Before a job starts: drops the touches made while the panel drew the
+    /// screen that says what runs. They still aimed at `shown`, the one
+    /// before: Cancel is where that one had a network's row, so a double tap
+    /// would stop the job. A HOME that's let go and holding POWER count, and
+    /// may call the job off.
+    async fn drop_aimed<S: Storage>(&mut self, ui: &mut Ui<S>, shown: Seen) {
+        self.links.drop_presses.signal(Dropped::AllButPowerHold);
+        // The input loop drops them at its next poll. Left to run only once
+        // the radio is on, which blocks it for 0.1 s, it would drop a tap on
+        // the Cancel that's up by then.
+        Timer::after(2 * POLL).await;
+        self.handle_queued(ui, shown);
+    }
+
     /// Handles the events that queued during the update, but for those aimed
     /// at something `shown` had and that's gone (`Seen::drops`).
     fn handle_queued<S: Storage>(&mut self, ui: &mut Ui<S>, shown: Seen) {
@@ -1487,19 +1501,19 @@ async fn ui_loop(
             && view.settled()
             && ui.net_waits()
         {
-            // Touches made while the panel drew the screen that says what
-            // runs still aimed at the one before: its Cancel is where that
-            // one had a network's row, so a double tap would stop the job.
-            // HOME and POWER count, and may call the job off.
             if let Some(aimed) = aimed.take() {
-                links.drop_presses.signal(Dropped::AllButPowerHold);
-                view.handle_queued(&mut ui, aimed);
+                view.drop_aimed(&mut ui, aimed).await;
             }
+            let running = ui.net_waits().then(|| ui.seen());
             if let Some(job) = ui.take_net_job() {
                 before = Some(match &job {
                     Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
                     Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
                 });
+            } else {
+                // It can't start, and a screen that says why replaces the
+                // one that was up: taps on its Cancel aren't for the new one.
+                before = running;
             }
             // Without a job there's something to draw: why there's none, or
             // what an input just changed.
