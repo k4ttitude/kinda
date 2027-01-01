@@ -2,7 +2,7 @@
 //! family from files, and typography settings, on the PC.
 //!
 //! ```text
-//! cargo run -p kinda-ui --release --example reader_bench -- BOOK.epub [--font REGULAR ITALIC BOLD BOLDITALIC] [--size PX] [--pages N] [--at FRACTION] [--hinting off|light|full]
+//! cargo run -p kinda-ui --release --example reader_bench -- BOOK.epub [--font REGULAR ITALIC BOLD BOLDITALIC] [--size PX] [--pages N] [--at FRACTION] [--hinting off|light|full] [--letter-spacing PX]
 //! ```
 //!
 //! `glyph_bench` draws a TXT chapter from a bare engine; this one goes
@@ -129,13 +129,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let book = args.next().ok_or("give an EPUB or TXT path")?;
     // The device's default hinting.
-    let (mut font, mut size, mut pages, mut hinting, mut at) = (None, 42, 20, Hinting::default(), 0.0);
+    let (mut font, mut size, mut pages, mut hinting, mut at, mut letter_spacing) = (None, 42, 20, Hinting::default(), 0.0, 0);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--font" => font = Some([value()?, value()?, value()?, value()?]),
             "--size" => size = value()?.parse()?,
             "--pages" => pages = value()?.parse()?,
+            "--letter-spacing" => letter_spacing = value()?.parse()?,
             "--at" => at = value()?.parse()?,
             "--hinting" => {
                 hinting = match value()?.as_str() {
@@ -168,6 +169,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = Settings {
         size,
         line_height: 200,
+        letter_spacing,
         margins: Margins { top: 52, bottom: 56, left: 56, right: 40 },
         ..Settings::default()
     };

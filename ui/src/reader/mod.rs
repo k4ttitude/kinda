@@ -17,6 +17,7 @@ pub mod epub;
 pub mod layout;
 pub(crate) mod nfc;
 pub mod progress;
+mod spacing;
 pub mod txt;
 mod word;
 mod xpointer;
@@ -935,6 +936,28 @@ mod tests {
         let (page, _) = r.page_in_chapter();
         let next = r.layout.page_start(page + 1);
         assert!(start <= at && at < next, "{start} <= {at} < {next}");
+    }
+
+    #[test]
+    fn a_new_letter_spacing_keeps_the_place() {
+        let text = book_text();
+        let mut s = MemStorage::with(&[("/b.txt", text.as_bytes())]);
+        let mut r = Reader::open(&mut s, "/b.txt", Settings::default(), engine()).unwrap();
+        r.turn(&mut s, true).unwrap();
+        r.turn(&mut s, true).unwrap();
+        let (at, first) = (r.position().offset, r.layout.clone());
+        for letter_spacing in [3, 6, 1] {
+            r.restyle(&mut s, Settings { letter_spacing, ..Settings::default() }, r.engine.clone());
+            assert_ne!(r.layout, first);
+            let (page, _) = r.page_in_chapter();
+            let (start, next) = (r.position().offset, r.layout.page_start(page + 1));
+            assert!(start <= at && at < next, "{letter_spacing}: {start} <= {at} < {next}");
+            // What was on top may now be inside the page: go back to it, so
+            // the next change starts from the same place.
+            r.restyle(&mut s, Settings::default(), r.engine.clone());
+            assert_eq!(r.layout, first, "back at 0, every line is back");
+            r.go_to(&mut s, Position { chapter: r.position().chapter, offset: at }).unwrap();
+        }
     }
 
     #[test]

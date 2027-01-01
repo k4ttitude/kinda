@@ -70,6 +70,9 @@ pub struct State {
     /// The line height in percent of the size; the design's when unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub line_height: Option<u32>,
+    /// Extra space after each letter in px; none when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub letter_spacing: Option<u8>,
     /// Draw EPUBs in their embedded fonts; off (the reader's font) when
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]

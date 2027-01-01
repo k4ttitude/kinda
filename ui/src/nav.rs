@@ -159,6 +159,8 @@ pub enum Stepped {
     Size,
     /// The line height, in % of the size.
     LineSpacing,
+    /// Extra space after each letter, in px.
+    LetterSpacing,
     /// One page margin in px.
     Margin(Side),
     /// Space between paragraphs, in 1/16 line.
@@ -439,6 +441,9 @@ fn restored(state: &progress::State) -> Settings {
     if let Some(lh) = state.line_height {
         s.line_height = clamp((lh + 5) / 10 * 10, &layout::LINE_HEIGHTS);
     }
+    if let Some(px) = state.letter_spacing {
+        s.letter_spacing = clamp(px, &layout::LETTER_SPACINGS);
+    }
     if let Some(justify) = state.justify {
         s.justify = justify;
     }
@@ -470,6 +475,7 @@ fn save_settings(state: &mut progress::State, settings: &Settings, render: Rende
     let differs = |a, b| (a != b).then_some(a);
     state.size = differs(settings.size, d.size);
     state.line_height = differs(settings.line_height, d.line_height);
+    state.letter_spacing = (settings.letter_spacing != d.letter_spacing).then_some(settings.letter_spacing);
     state.justify = (settings.justify != d.justify).then_some(settings.justify);
     state.book_fonts = (settings.book_fonts != d.book_fonts).then_some(settings.book_fonts);
     state.hyphenation = (settings.hyphenate != d.hyphenate).then_some(settings.hyphenate);
@@ -1047,6 +1053,7 @@ impl<S: Storage> Ui<S> {
             Stepped::Weight => return self.set_render(Render { weight16: self.render.weight16.saturating_add(delta), ..self.render }),
             Stepped::Size => s.size = clamp(s.size.saturating_add_signed(d), &engine::SIZES),
             Stepped::LineSpacing => s.line_height = clamp(s.line_height.saturating_add_signed(d), &layout::LINE_HEIGHTS),
+            Stepped::LetterSpacing => s.letter_spacing = clamp(s.letter_spacing.saturating_add_signed(delta), &layout::LETTER_SPACINGS),
             Stepped::Margin(side) => s.margins.set(side, s.margins.get(side).saturating_add_signed(d)),
             Stepped::ParagraphSpacing => s.paragraph_space = clamp(s.paragraph_space.saturating_add_signed(i16::from(delta)), &layout::PARAGRAPH_SPACES),
             Stepped::Indent => s.indent = layout::sixteenths(clamp(layout::tenths(s.indent) + i16::from(delta), &layout::INDENT_TENTHS)),
@@ -2936,6 +2943,61 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn letter_spacing_steps_by_a_pixel_and_is_saved_alone() {
+        let mut ui = reading();
+        ui.handle(Event::Key(Key::Next));
+        let (before, pages) = (ui.reader().unwrap().position(), ui.reader().unwrap().page_in_chapter().1);
+        tap(&mut ui, 342, 600); // menu
+        ui.act(Action::Open(Screen::typography(0)));
+        rendered(&mut ui);
+        tap(&mut ui, 300, panel_row(3)); // under Line spacing
+        assert_eq!(ui.screen(), Screen::Typography { page: 0, chosen: Some(Stepped::LetterSpacing) });
+        rendered(&mut ui);
+        ui.act(Action::Step(Stepped::LetterSpacing, -1));
+        assert_eq!((ui.settings.letter_spacing, rendered(&mut ui)), (0, None), "nothing below 0");
+        for _ in 0..5 {
+            ui.act(Action::Step(Stepped::LetterSpacing, 1));
+        }
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial), "black and white, like the size");
+        ui.persist();
+        assert_eq!(progress::load_state(&mut ui.storage).letter_spacing, None, "not saved while stepping");
+        ui.act(Action::Back); // straight to the page
+        ui.persist();
+        let saved = progress::load_state(&mut ui.storage);
+        assert_eq!(saved, progress::State { recent: saved.recent.clone(), letter_spacing: Some(5), ..Default::default() }, "no other setting is written");
+        rendered(&mut ui);
+        let (reader, next) = (ui.reader().unwrap(), ui.reader().unwrap().page_in_chapter().1);
+        assert!(next > pages, "laid out with the letters apart");
+        assert!(reader.position().offset <= before.offset, "the page still holds the old page's first letter");
+        for _ in 0..20 {
+            ui.act(Action::Step(Stepped::LetterSpacing, 1));
+        }
+        assert_eq!(ui.settings.letter_spacing, 6);
+        let storage = core::mem::take(&mut ui.storage);
+        let mut ui = Ui::new(storage);
+        assert_eq!(ui.settings.letter_spacing, 5, "restored at the next start");
+        // Back at 0 it's the default again: nothing is pinned.
+        ui.act(Action::Step(Stepped::LetterSpacing, -5));
+        ui.flush();
+        assert_eq!(progress::load_state(&mut ui.storage).letter_spacing, None);
+    }
+
+    #[test]
+    fn an_odd_saved_letter_spacing_is_clamped_or_unset() {
+        let load = |letter_spacing: &str| {
+            let json = alloc::format!(r#"{{"recent":["/a.txt"],"size":40{letter_spacing}}}"#);
+            let ui = Ui::new(MemStorage::with(&[("/.kinda/state.json", json.as_bytes())]));
+            assert_eq!(ui.settings.size, 40, "the rest of the state stays: {letter_spacing}");
+            ui.settings.letter_spacing
+        };
+        assert_eq!(load(""), 0, "a file from before the setting");
+        assert_eq!((load(r#","letter_spacing":4"#), load(r#","letter_spacing":200"#)), (4, 6));
+        for garbage in ["-1", "300", "1.5", r#""2""#, "[]", "{}", "null", "true"] {
+            assert_eq!(load(&alloc::format!(r#","letter_spacing":{garbage}"#)), 0, "{garbage}");
+        }
+    }
+
+    #[test]
     fn paragraph_spacing_steps_by_quarter_lines_and_is_saved() {
         let mut ui = reading();
         tap(&mut ui, 342, 600); // menu
@@ -3001,10 +3063,10 @@ pub(super) mod tests {
         ui.act(Action::Open(Screen::typography(0)));
         // The last three rows: Text weight, Anti-aliasing, Text darkness.
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(5));
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(4));
+        tap(&mut ui, 200, panel_row(5));
         assert!(!ui.render.antialias, "the toggle's whole row takes the tap");
         // Off: the darkness row is gone with its - and +, and a tap where it
         // was does nothing.
@@ -3012,24 +3074,24 @@ pub(super) mod tests {
         assert_eq!(ui.screen(), none);
         rendered(&mut ui);
         for x in [200, MINUS_X, PLUS_X] {
-            tap(&mut ui, x, panel_row(5));
+            tap(&mut ui, x, panel_row(6));
             assert_eq!((ui.screen(), ui.render.darkness), (none, Render::default().darkness));
         }
         // Back on, with a second tap queued before the redraw, where the
         // darkness row is about to appear: the panel hasn't shown that row,
         // so the tap is dropped. After the redraw the row takes taps.
-        tap(&mut ui, 200, panel_row(4));
-        assert!(ui.render.antialias);
         tap(&mut ui, 200, panel_row(5));
+        assert!(ui.render.antialias);
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), none, "a tap on a row not yet drawn");
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(5));
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(3));
+        tap(&mut ui, 200, panel_row(4));
         assert_eq!(ui.screen(), style(Stepped::Weight));
         rendered(&mut ui);
-        tap(&mut ui, PLUS_X, panel_row(3));
+        tap(&mut ui, PLUS_X, panel_row(4));
         assert_eq!(ui.render.weight16, 4);
         ui.act(Action::Open(Screen::typography(1)));
         // Alignment leads the Layout tab: its Left button, then the rows.
@@ -3194,7 +3256,7 @@ pub(super) mod tests {
     #[test]
     fn holding_plus_stops_at_the_limit() {
         // Text weight goes to +2 px in steps of a quarter, on a gray update.
-        let mut ui = holding_plus(0, 3, Stepped::Weight);
+        let mut ui = holding_plus(0, 4, Stepped::Weight);
         let mut ms = 1000;
         while rendered(&mut ui).is_some() {
             ms += REPEAT_MS;
@@ -3262,7 +3324,7 @@ pub(super) mod tests {
         rendered(&mut ui);
         ui.act(Action::SetAntiAlias(true));
         ui.act(Action::Choose(Stepped::Darkness));
-        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(5))));
+        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(6))));
         assert_eq!(ui.render.darkness, Render::default().darkness);
     }
 

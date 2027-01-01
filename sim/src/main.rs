@@ -505,10 +505,10 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
         ("size-minus", Some(panel(MINUS_X, 1))),
         ("line-spacing", Some(panel(200, 2))),
         ("line-spacing-plus", Some(panel(PLUS_X, 2))),
-        ("darkness", Some(panel(200, 5))),
-        ("darkness-plus", Some(panel(PLUS_X, 5))),
-        ("anti-aliasing-off", Some(panel(200, 4))),
-        ("anti-aliasing-on", Some(panel(200, 4))),
+        ("darkness", Some(panel(200, 6))),
+        ("darkness-plus", Some(panel(PLUS_X, 6))),
+        ("anti-aliasing-off", Some(panel(200, 5))),
+        ("anti-aliasing-on", Some(panel(200, 5))),
         ("typography-2-again", Some(tab(1, 3))),
         ("left-margin", Some(panel(200, 5))),
         ("left-margin-plus", Some(panel(PLUS_X, 5))),
@@ -645,6 +645,7 @@ fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
     let n = usb_shots(dir, n)?;
     let n = card_shots(dir, n)?;
     let n = dictionary_shots(dir, n)?;
+    let n = letter_spacing_shots(dir, n)?;
     loading_shots(dir, n)
 }
 
@@ -946,6 +947,24 @@ fn typography_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
         ("fonts-book-2", &[Event::Key(Key::Next)]),
         ("hyphens-on", &[Event::Key(Key::Next), Event::Key(Key::Next)]),
         ("hyphens-off", &hyphens_off),
+    ])
+}
+
+/// A page in English and Vietnamese with its letters 0, 1, 2, 3 and 6 px
+/// apart, a word held at 6, and the row that sets it.
+fn letter_spacing_shots(dir: &Path, n: usize) -> Result<usize, Box<dyn Error>> {
+    let tap = |x, y| Event::Tap(Point::new(x, y));
+    let row = [tap(342, 600), tap(206, 1160), panel(200, 3)];
+    // From the page, `by` more, and straight back to the page.
+    let wider = |by: usize| [row.as_slice(), &vec![panel(PLUS_X, 3); by], &[tap(40, 90)]].concat();
+    seeded_shots(dir, n, "kinda-sim-spacing-sd", &[("A page.txt", DICTIONARY_PAGE)], None, &[
+        ("spacing-0", &OPEN_FIRST_BOOK),
+        ("spacing-1", &wider(1)),
+        ("spacing-2", &wider(1)),
+        ("spacing-3", &wider(1)),
+        ("spacing-6", &wider(3)),
+        ("spacing-6-word", &[Event::LongPress(Point::new(300, 400))]),
+        ("spacing-6-row", &[&[tap(640, 966)], row.as_slice()].concat()),
     ])
 }
 

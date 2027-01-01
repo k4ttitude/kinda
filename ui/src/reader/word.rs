@@ -128,7 +128,7 @@ impl Reader {
             }
         });
         let (off, cluster) = nearest?;
-        let widest_space = i32::from(line.gap16) + 16 * REACH_PX;
+        let widest_space = i32::from(line.gap16) + 16 * (REACH_PX + i32::from(self.settings.letter_spacing));
         if off > widest_space {
             return None;
         }
@@ -362,6 +362,32 @@ mod tests {
         });
         let edge = truth.boxes[0].bottom_right().unwrap();
         assert_eq!(held(&r, Point::new(edge.x + 1, edge.y - 5)).map(|h| h.0), Some("truth"));
+    }
+
+    #[test]
+    fn spaced_words_are_found_and_marked_without_the_space_behind_them() {
+        for (size, letter_spacing) in [(24, 1), (32, 6), (64, 6)] {
+            let r = open(TEXT, Settings { size, letter_spacing, justify: false, ..Settings::default() });
+            for word in ["It", "truth", "that", "don’t", "Ông", "Việt’s", "1984", "Short"] {
+                assert_eq!(held(&r, middle(&r, word)), Some((word, word)), "{size} px, {letter_spacing} apart");
+            }
+            let marks = |word: &str| {
+                let from = r.doc.text.find(word).unwrap() as u32;
+                r.marks(&(from..from + word.len() as u32)).boxes[0]
+            };
+            // "Short" starts at the margin and "one" ends before a full
+            // stop: as much black before the S as after the t.
+            let (short, one) = (marks("Short"), marks("one"));
+            let mut pens = Vec::new();
+            let line = r.layout.page(0).last().unwrap();
+            layout::line_glyphs(&r.doc, line, &*r.engine, &r.settings, |g, pen16| pens.push((pen16, pen16 + g.advance16)));
+            let left = r.area().top_left.x;
+            assert_eq!(short.columns(), left + pens[0].0 / 16 - PAD_PX..left + (pens[4].1 + 15) / 16 + PAD_PX);
+            // Every place between the two is one word's or the other's.
+            for x in short.columns().end..one.columns().start {
+                assert!(held(&r, Point::new(x, one.center().y)).is_some(), "nothing at {x}, {size} px");
+            }
+        }
     }
 
     #[test]
