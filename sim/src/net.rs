@@ -356,6 +356,11 @@ fn wifi_and_sync(dir: &Path, storage: DirStorage, steps: Vec<Shot>) -> Result<()
                 ui.serving("http://192.168.1.23/4821".into());
                 continue;
             }
+            if let Job::Fonts { .. } = job {
+                ui.connected();
+                let Ok(_) = ui.render(&mut fb);
+                std::fs::write(dir.join(format!("{n:02}-{name}-connected.pgm")), fb.pgm())?;
+            }
             ui.net_done(done.unwrap_or_else(|| run(&job, Some(UTC))));
             if ui.take_clock_request().is_some() {
                 ui.clock_written(true);

@@ -1694,6 +1694,7 @@ async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut
 fn hear<S: Storage>(ui: &mut Ui<S>, desk: &radio::Desk, said: radio::Said) {
     use radio::Said;
     match said {
+        Said::Connected => ui.connected(),
         Said::Ready(url) => ui.serving(url),
         Said::Visited => ui.visited(),
         Said::Begin { name, size } => desk.answer(ui.upload_begin(&name, size).map(|()| Vec::new())),

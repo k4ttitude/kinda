@@ -213,6 +213,8 @@ pub struct Net {
     layer: Layer,
     message: Option<&'static str>,
     work: Work,
+    /// The running job is on a network.
+    pub(super) connected: bool,
     /// What was started last, for another try.
     last: Option<Ask>,
     /// Tells this device from others on a sync server.
@@ -402,10 +404,19 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Whether Kinda is on a network, for the strip's icon. Nothing is drawn
-    /// during the other jobs, so only file transfer's screen can show it.
+    /// Whether Kinda is on a network, for the strip's icon. Only file transfer
+    /// and font downloads say so: the other jobs take seconds, and nothing is
+    /// drawn during them.
     pub(super) fn net_connected(&self) -> bool {
-        self.screen() == Screen::Net(Page::Transfer) && self.net.job_runs()
+        self.net.connected && self.net.job_runs()
+    }
+
+    /// The font download that runs is on a network now: its screen gets the
+    /// icon, in the one update while it runs.
+    pub fn connected(&mut self) {
+        self.net.connected = true;
+        self.mark(Refresh::Partial);
+        self.answer_now();
     }
 
     /// Whether a job waits for `take_net_job`. Before that, drop the touches
@@ -435,6 +446,7 @@ impl<S: Storage> Ui<S> {
     /// What came of the job. Call it once the radio is off.
     pub fn net_done(&mut self, done: Done) {
         self.net.work = Work::None;
+        self.net.connected = false;
         // The sleep time counts from here: the user has yet to read it.
         self.input_ms = self.clock_ms;
         if matches!(self.screen(), Screen::Net(Page::Busy(_) | Page::Transfer)) {

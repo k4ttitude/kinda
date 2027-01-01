@@ -136,7 +136,7 @@ mod tests {
     use super::{
         super::{
             Action,
-            net::{Do, tests::press},
+            net::{Do, Task, tests::press},
             tests::*,
         },
         *,
@@ -224,16 +224,22 @@ mod tests {
         }
     }
 
-    /// The screen shows nothing of it, so all else can wait.
+    /// One update while it runs: the strip's icon, once it's connected. The
+    /// screen shows nothing else of it, so all else can wait.
     #[test]
-    fn nothing_is_drawn_while_a_font_downloads() {
+    fn only_the_icon_is_drawn_while_a_font_downloads() {
         let mut ui = opened(true);
         press(&mut ui, Action::Net(Do::GetFont(0)));
         assert!(!ui.holds_draws(), "the screen that says so comes first");
         missing(&mut ui);
         let battery = |ui: &mut Ui, percent, charging| ui.set_battery(Some(Battery { percent, charging }));
         battery(&mut ui, 5, false);
-        assert!(ui.holds_draws(), "joining");
+        assert!(ui.holds_draws() && !ui.net_connected(), "joining");
+        ui.connected();
+        assert!(ui.net_connected() && !ui.holds_draws(), "the icon comes");
+        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
+        assert!(ui.net_connected() && ui.holds_draws(), "and stays");
+        assert_eq!(ui.screen(), Screen::Net(Page::Busy(Task::Font(0))));
         arrives(&mut ui, 0, b"a font");
         battery(&mut ui, 5, true);
         ui.handle(Event::Swipe(Swipe::Left));
@@ -241,7 +247,7 @@ mod tests {
         ui.handle(Event::Key(Key::Home));
         assert!(ui.net_stopping() && ui.holds_draws());
         ui.net_done(Done::Stopped);
-        assert!(!ui.holds_draws() && rendered(&mut ui).is_some());
+        assert!(!ui.net_connected() && !ui.holds_draws() && rendered(&mut ui).is_some());
     }
 
     #[test]

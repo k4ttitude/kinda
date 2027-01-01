@@ -8,6 +8,7 @@
 //! transfer is the exception: its address is only known once the radio is on,
 //! so its screen has to be drawn then. It's drawn again only once nothing
 //! arrived for some seconds, and never while a file does (`Ui::holds_draws`).
+//! A font's download has one update, for the icon that says it's connected.
 //! Kinda sends and answers nothing during those updates, but the driver may
 //! still delay a scan, and a pixel then keeps its voltage for longer. Whether
 //! that shows hasn't been measured with a network joined.
@@ -253,6 +254,8 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
+            // Before anything is asked: no server waits while the panel shows it.
+            desk.say(Said::Connected).await;
             let (mut dialer, _) = Dialer::with_time(stack, utc).await;
             net_fonts::download(&mut dialer, files.clone(), &mut ToCard(desk)).await.map_err(Failure::Font)?;
             Ok(Done::Fonts)
@@ -290,8 +293,11 @@ pub struct Desk {
     answer: Signal<NoopRawMutex, Result<Vec<u8>, Refusal>>,
 }
 
-/// What the server says. `Desk::answer` takes each but `Ready` and `Visited`.
+/// What the server says, or a font's download. `Desk::answer` takes each but
+/// `Connected`, `Ready` and `Visited`.
 pub enum Said {
+    /// A font's download is on a network.
+    Connected,
     /// It runs, at this address.
     Ready(String),
     /// A browser opened the page.

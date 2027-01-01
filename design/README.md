@@ -152,7 +152,7 @@ The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and So
 
 ## Notes for the firmware
 
-- The system strip shows the Wi-Fi icon only while Kinda is on a network, so only during file transfer. There is no icon for "off". The mockups are older: they show one on every screen.
+- The system strip shows the Wi-Fi icon only while Kinda is on a network: during file transfer, and during a font's download once it's connected. Connecting, syncing and updating the clock take seconds and don't redraw. There is no icon for "off". The mockups are older: they show one on every screen.
 - Connecting to Wi-Fi never changes the clock. `13-settings-datetime` has its own "Update over Wi-Fi", as text under Set, which its mockup doesn't show yet.
 - The system strip shows the time at the moment the screen was drawn, and nothing while the clock is unset. A new minute alone doesn't redraw it: that would cost a panel update a minute on a menu. The reader's status bar does follow the minute.
 - `13-settings-datetime` keeps - and + on all five values, not only on a chosen row (rule 8e), because they only mean something together, and only Set applies them.

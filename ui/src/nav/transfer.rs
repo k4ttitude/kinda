@@ -103,6 +103,7 @@ impl<S: Storage> Ui<S> {
     pub fn serving(&mut self, url: String) {
         self.net.transfer.code = Code::new(&url);
         self.net.transfer.url = url;
+        self.net.connected = true;
         if let Some(top) = self.stack.last_mut().filter(|s| matches!(s, Screen::Net(Page::Busy(_)))) {
             *top = Screen::Net(Page::Transfer);
         }
@@ -118,8 +119,9 @@ impl<S: Storage> Ui<S> {
 
     /// Whether the screen isn't drawn for now, as the radio is on.
     ///
-    /// While a font downloads, all of the time: nothing on its screen changes,
-    /// and what else does (the battery) is drawn after it. File transfer has
+    /// While a font downloads, all of the time but once, for the icon that says
+    /// it's connected (`connected`): nothing else on its screen changes, and
+    /// the battery is drawn after it. File transfer has
     /// to show its address, so there it's until that's known, and while a file
     /// arrives, when the radio works hardest. An answer to the user's own
     /// input doesn't wait for the file. A change of the battery does, and may
@@ -129,7 +131,10 @@ impl<S: Storage> Ui<S> {
             return false;
         }
         let transfer = &self.net.transfer;
-        self.is_getting_font() || transfer.url.is_empty() || transfer.coming.is_some() && !transfer.answering
+        if self.is_getting_font() {
+            return !transfer.answering;
+        }
+        transfer.url.is_empty() || transfer.coming.is_some() && !transfer.answering
     }
 
     /// An input is answered on the transfer screen, if it changed anything.
