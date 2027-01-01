@@ -112,9 +112,12 @@ impl From<HttpError> for SyncError {
 /// Opens connections to servers, with TLS where the address says so. Requests
 /// wait as long as the connection does, so the caller sets a limit.
 pub trait Connect {
-    type Connection: Read + Write;
+    /// It may use buffers of `self`: one is open at a time.
+    type Connection<'c>: Read + Write
+    where
+        Self: 'c;
 
-    fn connect(&mut self, server: &Server) -> impl Future<Output = Result<Self::Connection, ConnectError>>;
+    fn connect(&mut self, server: &Server) -> impl Future<Output = Result<Self::Connection<'_>, ConnectError>>;
 }
 
 /// Makes `account` on its server.
@@ -171,6 +174,69 @@ pub async fn push(net: &mut impl Connect, account: &Account, document: &str, pla
     let put = Put { document, progress: &place.progress, percentage: rounded(place.percentage), device: DEVICE, device_id };
     let body = serde_json::to_vec(&put).map_err(|_| SyncError::Garbled)?;
     ask(net, account, "PUT", "/syncs/progress", Some(&body)).await.map(drop)
+}
+
+/// What to do on a sync server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Task {
+    /// Check the user name and password.
+    SignIn,
+    /// Make the account.
+    Register,
+    /// Send the place of `document` unless the server has another.
+    Sync { document: String, place: Place, device_id: String },
+    /// Send it over whatever the server has.
+    Send { document: String, place: Place, device_id: String },
+}
+
+/// Does `task`. `Synced::Sent` also says that an account is good.
+pub async fn run(net: &mut impl Connect, account: &Account, task: &Task) -> Result<Synced, SyncError> {
+    match task {
+        Task::SignIn => sign_in(net, account).await?,
+        Task::Register => register(net, account).await?,
+        Task::Sync { document, place, device_id } => return sync(net, account, document, place, device_id).await,
+        Task::Send { document, place, device_id } => push(net, account, document, place, device_id).await?,
+    }
+    Ok(Synced::Sent)
+}
+
+/// What a sync came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Synced {
+    /// The server has this device's place now.
+    Sent,
+    /// It had the same place already.
+    Same,
+    /// It has another place, and nothing was changed: the user has to choose.
+    Other(Remote),
+}
+
+/// How far behind the server this device may be and still overwrite a place
+/// it sent itself: about what a change of the font moves a page's start.
+const SLIPPED: f64 = 0.005;
+
+/// Sends `place` to the server unless it has another one. A place this device
+/// sent earlier is simply replaced, but not by one further back: that may be a
+/// device that lost its own (a new card), and then the server has the only
+/// copy.
+pub async fn sync(net: &mut impl Connect, account: &Account, document: &str, place: &Place, device_id: &str) -> Result<Synced, SyncError> {
+    if let Some(remote) = pull(net, account, document).await? {
+        if remote.place.progress == place.progress {
+            return Ok(Synced::Same);
+        }
+        let own = remote.device_id.as_deref() == Some(device_id);
+        if !own || place.percentage + SLIPPED < remote.place.percentage {
+            return Ok(Synced::Other(remote));
+        }
+    }
+    push(net, account, document, place, device_id).await?;
+    Ok(Synced::Sent)
+}
+
+/// What tells this device from the user's others, made from its MAC address,
+/// which the server needn't know.
+pub fn device_id(mac: [u8; 6]) -> String {
+    docid::md5_hex(&format!("kinda {}", docid::hex(&mac))).to_ascii_uppercase()
 }
 
 /// KOReader sends and compares percentages with four decimals.
@@ -342,7 +408,7 @@ mod tests {
     struct Answers(Vec<&'static str>);
 
     impl Connect for Answers {
-        type Connection = Script;
+        type Connection<'c> = Script;
 
         async fn connect(&mut self, _: &Server) -> Result<Script, ConnectError> {
             if self.0.is_empty() { Err(ConnectError::Refused) } else { Ok(Script::new(self.0.remove(0).as_bytes(), 50)) }
@@ -426,7 +492,7 @@ mod tests {
     }
 
     impl Connect for Rc<RefCell<Shelf>> {
-        type Connection = ToShelf;
+        type Connection<'c> = ToShelf;
 
         async fn connect(&mut self, _: &Server) -> Result<ToShelf, ConnectError> {
             Ok(ToShelf(self.clone(), vec![], None))
@@ -454,6 +520,35 @@ mod tests {
         });
         // Only the MD5 of the password went out.
         assert_eq!(net.borrow().users["minh"], docid::md5_hex("hoa-sen"));
+    }
+
+    /// Another device's place, or this one's own from further on, is never
+    /// overwritten without asking.
+    #[test]
+    fn a_sync_never_overwrites_another_place() {
+        let mut net = Rc::new(RefCell::new(Shelf::default()));
+        let me = account("minh", "hoa-sen");
+        let at = |percentage: f64| Place { progress: format!("/body/DocFragment[1]/body/p[{}]/text()[1].0", (percentage * 1000.0) as u32), percentage };
+        block_on(async {
+            register(&mut net, &me).await.unwrap();
+            assert_eq!(sync(&mut net, &me, DOC, &at(0.2), "kinda").await, Ok(Synced::Sent), "nothing there yet");
+            assert_eq!(sync(&mut net, &me, DOC, &at(0.2), "kinda").await, Ok(Synced::Same));
+            assert_eq!(sync(&mut net, &me, DOC, &at(0.3), "kinda").await, Ok(Synced::Sent), "read on");
+            assert_eq!(sync(&mut net, &me, DOC, &at(0.298), "kinda").await, Ok(Synced::Sent), "another font");
+            // This device lost its place.
+            let Ok(Synced::Other(own)) = sync(&mut net, &me, DOC, &at(0.0), "kinda").await else { panic!("asked") };
+            assert_eq!(own.place.percentage, 0.298);
+            // Another device read on, or back.
+            for theirs in [0.5, 0.1] {
+                push(&mut net, &me, DOC, &at(theirs), "kobo").await.unwrap();
+                let Ok(Synced::Other(other)) = sync(&mut net, &me, DOC, &at(0.3), "kinda").await else { panic!("asked") };
+                assert_eq!(other.place, at(theirs));
+                assert_eq!(pull(&mut net, &me, DOC).await.unwrap().unwrap().place, at(theirs), "still there");
+            }
+            assert_eq!(sync(&mut net, &account("minh", "x"), DOC, &at(0.3), "kinda").await, Err(SyncError::SignIn));
+        });
+        let id = device_id([1, 2, 3, 4, 5, 6]);
+        assert!(id.len() == 32 && id != device_id([1, 2, 3, 4, 5, 7]) && !id.contains("010203"));
     }
 
     #[test]

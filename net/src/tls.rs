@@ -570,4 +570,42 @@ mod tests {
         let stream = crate::testing::Script::new(b"", 1);
         assert!(matches!(block_on(Tls::connect(stream, &long, &trust(IN_2027))), Err(ConnectError::Name)));
     }
+
+    /// The real world's certificates: whether RustCrypto reads the chains
+    /// public servers send, and the roots cover them. Sends no request.
+    #[test]
+    #[ignore = "needs the internet: cargo test -p kinda-net --features tls -- --ignored"]
+    fn public_servers_are_trusted() {
+        struct Host(std::net::TcpStream);
+        impl ErrorType for Host {
+            type Error = ErrorKind;
+        }
+        impl Read for Host {
+            async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ErrorKind> {
+                self.0.read(buf).map_err(|_| ErrorKind::Other)
+            }
+        }
+        impl Write for Host {
+            async fn write(&mut self, buf: &[u8]) -> Result<usize, ErrorKind> {
+                self.0.write(buf).map_err(|_| ErrorKind::Other)
+            }
+            async fn flush(&mut self) -> Result<(), ErrorKind> {
+                Ok(())
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let trust = Trust::public(now).unwrap();
+        let connect = |host: &str| {
+            let stream = std::net::TcpStream::connect((host, 443)).ok()?;
+            Some(block_on(Tls::connect(Host(stream), host, &trust)).map(|_| ()))
+        };
+        for host in ["sync.koreader.rocks", "github.com", "raw.githubusercontent.com", "letsencrypt.org", "www.google.com", "www.cloudflare.com", "www.microsoft.com", "www.amazon.com"] {
+            println!("{host}: {:?}", connect(host));
+        }
+        for host in ["expired.badssl.com", "self-signed.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
+            let refused = connect(host);
+            println!("{host}: {refused:?}");
+            assert!(!matches!(refused, Some(Ok(()))), "{host}");
+        }
+    }
 }

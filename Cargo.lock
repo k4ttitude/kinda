@@ -673,6 +673,8 @@ name = "kinda-sim"
 version = "0.7.3"
 dependencies = [
  "embedded-graphics",
+ "embedded-io-async",
+ "kinda-net",
  "kinda-panel",
  "kinda-ui",
  "sdl2",

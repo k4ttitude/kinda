@@ -93,12 +93,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     if let Some(dir) = net_shots_dir {
-        // An empty card: the network screens need no books.
         let card = std::env::temp_dir().join("kinda-sim-net-shots-sd");
         if card.exists() {
             std::fs::remove_dir_all(&card)?;
         }
-        std::fs::create_dir_all(&card)?;
+        copy_card(&sd, &card)?;
         return net::shots(&dir, DirStorage::new(card));
     }
 
@@ -139,7 +138,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let mut ui = Ui::new(DirStorage::new(sd.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION"));
-    ui.set_device_key(net::device_key());
+    net::introduce(&mut ui);
     let mut asleep = false;
     let mut rtc = Rtc::new(utc_offset_seconds());
     let mut gestures = Gestures::new();
@@ -172,7 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.clock_written(written);
         }
         if let Some(job) = ui.take_net_job() {
-            println!("network: {job:?}");
+            println!("network: {}", if matches!(job, kinda_ui::net::Job::Sync { .. }) { "sync" } else { "look or join" });
             ui.net_done(net::run(&job, host_seconds().and_then(|s| u64::try_from(s + 946_684_800).ok())));
         }
         // POWER, or the sleep time: the lock screen, then "off" until a key.
@@ -368,6 +367,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn restarted(sd: &Path, battery: Battery) -> Ui<DirStorage> {
     let mut ui = Ui::new(DirStorage::new(sd.to_path_buf()));
     ui.set_version(env!("CARGO_PKG_VERSION"));
+    net::introduce(&mut ui);
     ui.set_battery(Some(battery));
     ui
 }

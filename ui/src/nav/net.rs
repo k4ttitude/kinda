@@ -3,12 +3,15 @@
 //! screen is drawn, and nothing draws until it's done (`net_done`). So the
 //! radio never runs during a panel update, whose timing is tight.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
-use super::{Action, Event, Refresh, Screen, Ui};
+use super::{
+    Action, Event, Refresh, Screen, Ui,
+    sync::{Field, Sync},
+};
 use crate::{
     Key as Button,
-    net::{self, Access, Change, DeviceKey, Done, Failure, Job, Lock, Network, Online, Secret, Settings, Ssid},
+    net::{self, Access, Account, Change, DeviceKey, Done, Failure, Job, Lock, Network, Online, Secret, Settings, Ssid},
     stats::Timestamp,
     storage::Storage,
     strings as s,
@@ -30,6 +33,14 @@ pub enum Page {
     Online,
     /// A job failed: why, and another try.
     Failed,
+    /// Reading sync: signing in, or "Sync now".
+    Sync,
+    /// Type one of the sign-in's fields.
+    Type(Field),
+    /// Another device has another place: pick one.
+    Choose,
+    /// A sync went well.
+    Agreed,
 }
 
 /// A running job, for its screen.
@@ -37,6 +48,9 @@ pub enum Page {
 pub enum Task {
     Look,
     Join,
+    SignIn,
+    Register,
+    Sync,
 }
 
 /// What a tap on a network screen does.
@@ -58,6 +72,17 @@ pub enum Do {
     Cancel,
     /// Start the failed job again.
     Again,
+    /// Reading sync: type this field.
+    Edit(Field),
+    SignIn,
+    Register,
+    SignOut,
+    /// Sync the open book's place.
+    Sync,
+    /// Go to the other device's place.
+    TakeTheirs,
+    /// Keep this one's, and send it.
+    SendOurs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +109,25 @@ pub enum Layer {
 pub enum Failed {
     Job(Failure),
     Unsupported,
+    /// A sync, without a network to do it over.
+    NoNetwork,
+    /// Without a book open.
+    NoBook,
+    /// The open book is a text file.
+    NotEpub,
+    /// The book couldn't be read.
+    Book,
+}
+
+/// What the user asked for. The job for a sync is made from it only once its
+/// screen is up, and made anew for another try.
+#[derive(Clone, Debug)]
+pub(super) enum Ask {
+    Job(Job),
+    /// Sign in to `account`, or make it if it's `new`.
+    Account { account: Account, new: bool },
+    /// Sync the open book's place, `over` whatever the server has.
+    Sync { over: bool },
 }
 
 /// What the network's time did to the clock.
@@ -114,7 +158,7 @@ enum Work {
     #[default]
     None,
     /// For the firmware to take.
-    Wanted(Job),
+    Wanted(Box<Ask>),
     Running,
     /// Running, and the user wants it stopped.
     Stopping,
@@ -140,8 +184,11 @@ pub struct Net {
     layer: Layer,
     message: Option<&'static str>,
     work: Work,
-    /// The last job started, for another try.
-    last: Option<Job>,
+    /// What was started last, for another try.
+    last: Option<Ask>,
+    /// Tells this device from others on a sync server.
+    device_id: String,
+    pub(super) sync: Sync,
     online: Option<Online>,
     failed: Option<Failed>,
     clock_note: ClockNote,
@@ -178,6 +225,41 @@ impl Net {
     /// Whether the card has `ssid`'s password. Else it's only in memory.
     pub fn is_saved(&self, ssid: &Ssid) -> bool {
         self.can_seal() && !self.unsaved.iter().any(|c| matches!(c, Change::Joined(access) if access.ssid == *ssid))
+    }
+
+    /// The sync account, if signed in.
+    pub fn account(&self) -> Option<&Account> {
+        self.settings.private.account.as_ref()
+    }
+
+    pub fn sync(&self) -> &Sync {
+        &self.sync
+    }
+
+    pub(super) fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub(super) fn zone_min(&self) -> Option<i16> {
+        self.settings.zone_min
+    }
+
+    pub(super) fn last_ask(&self) -> Option<&Ask> {
+        self.last.as_ref()
+    }
+
+    pub(super) fn forget_ask(&mut self) {
+        self.last = None;
+    }
+
+    pub(super) fn set_clock_note(&mut self, note: ClockNote) {
+        self.clock_note = note;
+    }
+
+    /// Starts typing from `text`.
+    pub(super) fn type_over(&mut self, text: &str) {
+        self.clear_typed();
+        self.typed = Secret::from(text);
     }
 
     pub fn joining_name(&self) -> String {
@@ -221,7 +303,7 @@ impl Net {
     /// For the `Ui` after a card change: the device's key, and what was
     /// changed and has no card yet. The rest belongs to the old card.
     pub(super) fn for_new_card(&mut self) -> Self {
-        Self { key: self.key.take(), unsaved: core::mem::take(&mut self.unsaved), ..Self::default() }
+        Self { key: self.key.take(), device_id: core::mem::take(&mut self.device_id), unsaved: core::mem::take(&mut self.unsaved), ..Self::default() }
     }
 
     /// The card coming in isn't the one these changes were for.
@@ -254,6 +336,12 @@ impl<S: Storage> Ui<S> {
         self.net.loaded = false;
     }
 
+    /// What this device is called on a sync server, beside its name. Call it
+    /// once after `new`.
+    pub fn set_device_id(&mut self, id: String) {
+        self.net.device_id = id;
+    }
+
     /// The job the user started, once. The firmware does it with the radio,
     /// then calls `net_done`, and meanwhile draws nothing. Call it after
     /// drawing, so the screen that says what runs is up.
@@ -262,8 +350,15 @@ impl<S: Storage> Ui<S> {
         if self.dirty.is_some() || !matches!(self.net.work, Work::Wanted(_)) {
             return None;
         }
-        let Work::Wanted(job) = core::mem::replace(&mut self.net.work, Work::Running) else { return None };
-        Some(job)
+        let Work::Wanted(ask) = core::mem::replace(&mut self.net.work, Work::Running) else { return None };
+        match self.sync_job(&ask) {
+            Ok(job) => Some(job),
+            Err(why) => {
+                self.net_done(Done::Stopped);
+                self.net_failed(why);
+                None
+            }
+        }
     }
 
     /// Whether the running job should stop: the user tapped Cancel, or Kinda
@@ -275,7 +370,7 @@ impl<S: Storage> Ui<S> {
     /// Whether what's typed now is secret: the log then mustn't say where
     /// the taps go.
     pub fn types_secret(&self) -> bool {
-        self.screen() == Screen::Net(Page::Password)
+        matches!(self.screen(), Screen::Net(Page::Password | Page::Type(_)))
     }
 
     /// Whether a job waits or runs: then only Cancel and sleep do something.
@@ -300,7 +395,8 @@ impl<S: Storage> Ui<S> {
                 self.replace_net(Page::Wifi { page: 0 });
             }
             Done::Joined(online) => self.joined(online),
-            Done::Failed(Failure::Password) if self.net.joining.is_some() => {
+            Done::Synced { synced, utc } => self.synced(synced, utc),
+            Done::Failed(Failure::Password) if matches!(self.net.last, Some(Ask::Job(Job::Join(_)))) => {
                 // Type it again, also where a saved one is out of date.
                 self.net.clear_typed();
                 self.net.message = Some(s::WRONG_PASSWORD);
@@ -342,12 +438,12 @@ impl<S: Storage> Ui<S> {
     /// read tries again at the next opening.
     pub(super) fn open_net(&mut self) {
         self.load_net();
-        if self.screen() == Screen::Net(Page::Password) {
+        if self.types_secret() || self.screen() == Screen::Net(Page::Sync) {
             self.net.clear_typed();
         }
     }
 
-    fn load_net(&mut self) {
+    pub(super) fn load_net(&mut self) {
         if self.net.loaded || self.card_lent {
             return;
         }
@@ -367,7 +463,7 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Makes `change`, in memory and on the card.
-    fn change_net(&mut self, change: Change) {
+    pub(super) fn change_net(&mut self, change: Change) {
         self.load_net();
         self.net.change(change);
         self.save_net();
@@ -387,13 +483,13 @@ impl<S: Storage> Ui<S> {
 
     pub(super) fn act_net(&mut self, action: Do) {
         match action {
-            Do::Look => self.start_net(Job::Look),
+            Do::Look => self.start_net(Ask::Job(Job::Look)),
             Do::Pick(i) => self.pick_network(i),
             Do::OpenSaved(i) => self.open(Screen::Net(Page::Saved(i))),
             Do::Connect(i) => {
                 if let Some(access) = self.net.networks().get(usize::from(i)).cloned() {
                     self.net.joining = Some(access.clone());
-                    self.start_net(Job::Join(access));
+                    self.start_net(Ask::Job(Job::Join(access)));
                 }
             }
             Do::Forget(i) => {
@@ -414,11 +510,12 @@ impl<S: Storage> Ui<S> {
             // Only `handle_net_busy` has something to stop.
             Do::Cancel => {}
             Do::Again => {
-                if let Some(job) = self.net.last.clone() {
+                if let Some(ask) = self.net.last.clone() {
                     self.act(Action::Back);
-                    self.start_net(job);
+                    self.start_net(ask);
                 }
             }
+            Do::Edit(_) | Do::SignIn | Do::Register | Do::SignOut | Do::Sync | Do::TakeTheirs | Do::SendOurs => self.act_sync(action),
         }
     }
 
@@ -429,7 +526,7 @@ impl<S: Storage> Ui<S> {
             Lock::Open => {
                 let access = Access { ssid, password: None };
                 self.net.joining = Some(access.clone());
-                self.start_net(Job::Join(access));
+                self.start_net(Ask::Job(Job::Join(access)));
             }
             Lock::Password => {
                 self.net.joining = Some(Access { ssid, password: None });
@@ -441,7 +538,8 @@ impl<S: Storage> Ui<S> {
     fn type_key(&mut self, key: Key) {
         match key {
             Key::Char(c) => {
-                if self.net.typed.reveal().chars().count() < *net::PASSWORD_CHARS.end() {
+                let max = self.field_typed().map_or(*net::PASSWORD_CHARS.end(), Field::max_chars);
+                if self.net.typed.reveal().chars().count() < max {
                     self.net.typed.push(c);
                 }
                 if self.net.layer == Layer::Upper {
@@ -450,32 +548,51 @@ impl<S: Storage> Ui<S> {
             }
             Key::Backspace => self.net.typed.pop(),
             Key::Layer(layer) => self.net.layer = layer,
-            Key::Done => return self.submit_typed(),
+            Key::Done => {
+                return match self.field_typed() {
+                    Some(field) => self.take_field(field),
+                    None => self.submit_typed(),
+                };
+            }
         }
         self.net.message = None;
         self.mark(Refresh::Partial);
     }
 
+    /// The field of the sync sign-in being typed, if it's that and not a
+    /// Wi-Fi password.
+    fn field_typed(&self) -> Option<Field> {
+        if let Screen::Net(Page::Type(field)) = self.screen() { Some(field) } else { None }
+    }
+
     fn submit_typed(&mut self) {
         if !net::PASSWORD_CHARS.contains(&self.net.typed.reveal().chars().count()) {
-            self.net.message = Some(s::PASSWORD_LENGTH);
-            self.mark(Refresh::Partial);
-            return;
+            return self.net_message(s::PASSWORD_LENGTH);
         }
         let Some(Access { ssid, .. }) = self.net.joining.take() else { return };
         let access = Access { ssid, password: Some(self.net.typed.clone()) };
         self.net.joining = Some(access.clone());
-        self.start_net(Job::Join(access));
+        self.start_net(Ask::Job(Job::Join(access)));
     }
 
-    /// Shows that `job` runs, for the firmware to take it after that.
-    fn start_net(&mut self, job: Job) {
-        let task = match &job {
-            Job::Look => Task::Look,
-            Job::Join(_) => Task::Join,
+    /// Says what's wrong with what was typed.
+    pub(super) fn net_message(&mut self, message: &'static str) {
+        self.net.message = Some(message);
+        self.mark(Refresh::Partial);
+    }
+
+    /// Shows that `ask` runs, for the firmware to take its job after that.
+    pub(super) fn start_net(&mut self, ask: Ask) {
+        let task = match &ask {
+            Ask::Job(Job::Look) => Task::Look,
+            Ask::Job(Job::Join(_)) => Task::Join,
+            Ask::Account { new: false, .. } => Task::SignIn,
+            Ask::Account { new: true, .. } => Task::Register,
+            Ask::Sync { .. } | Ask::Job(Job::Sync { .. }) => Task::Sync,
         };
-        self.net.last = Some(job.clone());
-        self.net.work = Work::Wanted(job);
+        self.net.message = None;
+        self.net.last = Some(ask.clone());
+        self.net.work = Work::Wanted(Box::new(ask));
         self.push(Screen::Net(Page::Busy(task)));
         self.mark(Refresh::Screen);
     }
@@ -531,7 +648,7 @@ impl<S: Storage> Ui<S> {
     /// the clock holds local time, and the user sets it by hand once. What
     /// that time is ahead of UTC is the zone, which stays until the user sets
     /// the clock by hand again (summer time, a journey).
-    fn take_network_time(&mut self, utc: u64) -> ClockNote {
+    pub(super) fn take_network_time(&mut self, utc: u64) -> ClockNote {
         let zone = match (self.net.settings.zone_min, self.now()) {
             (Some(zone), _) => zone,
             (None, None) => return ClockNote::NotSet,

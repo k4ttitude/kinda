@@ -18,6 +18,7 @@ mod seen;
 mod set_clock;
 mod stats;
 mod status_bar;
+pub mod sync;
 mod usb_drive;
 
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
@@ -1969,6 +1970,8 @@ impl<S: Storage> Ui<S> {
         }
         if matches!(screen, Screen::ReaderDefaults | Screen::Dictionary { .. }) {
             self.list_dictionaries();
+            // For the name of the sync account.
+            self.load_net();
         }
         if matches!(screen, Screen::StatusBar { .. }) {
             // Edits build on the card's config, so try a failed read again.

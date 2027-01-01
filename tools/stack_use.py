@@ -23,6 +23,15 @@ import sys
 # For interrupts, and what the analysis can't see.
 MARGIN = 8 * 1024
 
+# Calls that can't happen, as parts of (caller, callee).
+IMPOSSIBLE = [
+    # `cover::decode_png` decoded the headers, so this returns at once. Only
+    # an animated PNG reads on here, and only one with a colour profile after
+    # its first frame, where none may be, goes deep: 57.2 KB in all, which
+    # fits too (2027-01-01).
+    ("PngDecoder<", "::decode_into_inner", "::decode_headers"),
+]
+
 
 def run(*command, text=None):
     return subprocess.run(command, input=text, capture_output=True, text=True, check=True).stdout
@@ -44,6 +53,13 @@ def read(elf):
         elif current not in frames and (own := re.search(r"\taddi\tsp, sp, -(0x[0-9a-f]+|\d+)", line)):
             frames[current] = int(own[1], 0)
     return frames, calls
+
+
+def prune(calls, names):
+    for caller, callees in calls.items():
+        for part, end, callee in IMPOSSIBLE:
+            if part in names[caller] and end in names[caller]:
+                callees -= {c for c in callees if callee in names[c]}
 
 
 def deepest(frames, calls):
@@ -72,10 +88,12 @@ def main():
     frames, calls = read(elf)
     if len(frames) < 100:
         sys.exit("no stack sizes in this ELF: build it as the top of this file says")
+    everything = sorted(set(frames) | set(calls) | set().union(*calls.values()))
+    names = dict(zip(everything, run("llvm-cxxfilt", text="\n".join(everything)).split("\n")))
+    prune(calls, names)
     depth = deepest(frames, calls)
     stack = int(re.search(r"^\.stack\s+(\d+)", run("llvm-size", "-A", elf), re.M)[1])
     wanted = sys.argv[2:] or [max(depth, key=lambda n: depth[n][0])]
-    names = dict(zip(depth, run("llvm-cxxfilt", text="\n".join(depth)).split("\n")))
     for want in wanted:
         name = max((n for n in depth if want in names[n] or want == n), key=lambda n: depth[n][0], default=None)
         if name is None:

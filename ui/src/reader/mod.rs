@@ -591,6 +591,11 @@ impl Reader {
         Position { chapter: self.chapter as u32, offset: self.layout.page_start(self.page) }
     }
 
+    /// Whether `at` is on the current page.
+    pub fn shows(&self, at: Position) -> bool {
+        at.chapter as usize == self.chapter && self.layout.page_of(at.offset) == self.page
+    }
+
     /// The page in the chapter (from 0) and the chapter's page count.
     pub fn page_in_chapter(&self) -> (usize, usize) {
         (self.page, self.layout.page_count())

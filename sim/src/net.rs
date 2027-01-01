@@ -1,13 +1,31 @@
-//! The radio's part in the emulator: networks that don't exist, so the
-//! screens can be tried without one.
+//! The radio's part in the emulator. Its Wi-Fi networks don't exist, so the
+//! screens can be tried without a radio. Reading sync is real: it goes over
+//! the computer's own network to the server typed in (`tools/kosync_mock.py`
+//! is one to try it with), through the code the firmware runs.
 
-use std::{error::Error, path::Path};
+use std::{
+    error::Error,
+    future::Future,
+    io::{Read as _, Write as _},
+    net::{TcpStream, ToSocketAddrs},
+    path::Path,
+    pin::pin,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 
 use embedded_graphics::prelude::Point;
+use kinda_net::{
+    docid,
+    kosync::{self, ConnectError},
+    server::Server,
+    tls::{Connection, Tls, Trust},
+};
 use kinda_ui::{
     Event, Key, Ui,
     net::{DeviceKey, Done, Failure, Job, Lock, Network, Online, Ssid},
     stats::Timestamp,
+    storage::Storage as _,
 };
 
 use crate::{framebuffer::Framebuffer, storage::DirStorage};
@@ -15,9 +33,12 @@ use crate::{framebuffer::Framebuffer, storage::DirStorage};
 /// Joining a made-up network works with any password but this one.
 const WRONG: &str = "wrong-password";
 
-/// Seals the emulator's card. No secret, so neither are passwords typed here.
-pub fn device_key() -> Option<DeviceKey> {
-    DeviceKey::from_chip(*b"the emulator's i", [2, 0, 0, 0, 0, 1])
+/// Gives `ui` the emulator's identity. Its key is no secret, so neither are
+/// passwords typed here.
+pub fn introduce(ui: &mut Ui<DirStorage>) {
+    const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    ui.set_device_key(DeviceKey::from_chip(*b"the emulator's i", MAC));
+    ui.set_device_id(kosync::device_id(MAC));
 }
 
 /// Does `job` the way the firmware would.
@@ -31,84 +52,258 @@ pub fn run(job: &Job, utc: Option<u64>) -> Done {
         ),
         Job::Join(access) if access.password.as_ref().is_some_and(|p| p.reveal() == WRONG) => Done::Failed(Failure::Password),
         Job::Join(_) => Done::Joined(Online { address: [192, 168, 1, 23], utc }),
+        Job::Sync { account, task, .. } => match block_on(kosync::run(&mut Host { utc }, account, task)) {
+            Ok(synced) => Done::Synced { synced, utc },
+            Err(e) => Done::Failed(Failure::Sync(e)),
+        },
     }
 }
 
-/// A picture's name, the taps that lead there, and what becomes of the job
-/// its screen announces, if not what `run` makes of it.
-type Step<'a> = (&'a str, &'a [(i32, i32)], Option<Done>);
+/// Connections over the computer's network.
+struct Host {
+    utc: Option<u64>,
+}
 
-/// Every network screen as a picture in `dir`, by touch where it can.
+/// How long the computer waits for a server.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+impl kosync::Connect for Host {
+    type Connection<'c> = Connection<Socket>;
+
+    async fn connect(&mut self, server: &Server) -> Result<Connection<Socket>, ConnectError> {
+        let address = (server.host.as_str(), server.port).to_socket_addrs().ok().and_then(|mut found| found.find(|a| a.is_ipv4())).ok_or(ConnectError::Name)?;
+        let socket = TcpStream::connect_timeout(&address, PATIENCE).map_err(|_| ConnectError::Refused)?;
+        socket.set_read_timeout(Some(PATIENCE)).map_err(|_| ConnectError::Refused)?;
+        let socket = Socket(socket);
+        if !server.secure {
+            return Ok(Connection::Plain(socket));
+        }
+        let trust = Trust::public(self.utc.ok_or(ConnectError::NoClock)?)?;
+        Ok(Connection::Secure(Box::new(Tls::connect(socket, &server.host, &trust).await?)))
+    }
+}
+
+/// A socket of the computer's. Its calls block, so their futures are done at
+/// once.
+struct Socket(TcpStream);
+
+impl embedded_io_async::ErrorType for Socket {
+    type Error = std::io::Error;
+}
+
+impl embedded_io_async::Read for Socket {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        self.0.read(buf)
+    }
+}
+
+impl embedded_io_async::Write for Socket {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, std::io::Error> {
+        self.0.write(buf)
+    }
+
+    async fn flush(&mut self) -> Result<(), std::io::Error> {
+        self.0.flush()
+    }
+}
+
+/// Runs a future that never waits.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return out;
+        }
+    }
+}
+
+/// What leads to a picture.
+enum Step {
+    /// Touches.
+    Taps(Vec<(i32, i32)>),
+    /// This text, on the keyboard, then its last key.
+    Text(&'static str),
+    Press(Key),
+    /// Nothing: the job that ran changed the screen.
+    Nothing,
+    /// Another device syncs the open book to this XPointer and percentage.
+    OtherDevice(&'static str, f64),
+}
+
+const TOP: i32 = 2 + 48 + 96;
+const FOOT: i32 = 1214 - 32 - 30;
+/// The second button from the foot.
+const FOOT_2: i32 = FOOT - 76;
+
+/// Every network screen as a picture in `dir`. The card needs an EPUB, and
+/// reading sync a server: `tools/kosync_mock.py` on its usual port.
 pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
+    use Step::{Nothing, OtherDevice, Press, Taps, Text};
     std::fs::create_dir_all(dir)?;
+    let tap = |x, y| Taps(vec![(x, y)]);
+    let failed = |why| Some(Done::Failed(why));
+    wifi_and_sync(
+        dir,
+        storage,
+        vec![
+            ("settings", tap(150, 1165), None),
+            ("wifi-start", tap(300, TOP + 4 * 120 + 60), None),
+            ("wifi-looking", tap(300, FOOT), None),
+            ("wifi-found", Nothing, None),
+            // The third nearby network.
+            ("password-empty", tap(300, TOP + 64 + 2 * 96 + 48), None),
+            ("password-typed", Taps(typed("hoaS")), None),
+            ("password-shown", tap(620, TOP + 32 + 31 + 16 + 30), None),
+            ("password-symbols", Taps(vec![key(40, 3)]), None),
+            ("password-more", Taps(vec![key(SIDE, 2)]), None),
+            ("password-too-short", Taps(vec![key(600, 3)]), None),
+            ("password-long", Taps(vec![letter(0, 1); 30]), None),
+            ("joining", Taps(vec![key(600, 3)]), failed(Failure::Password)),
+            ("password-wrong", Nothing, None),
+            ("joining-again", Text("hoa-sen-2024"), None),
+            ("online", Nothing, None),
+            ("wifi-saved", tap(300, FOOT), None),
+            ("saved", tap(300, TOP + 64 + 48), None),
+            ("connecting", tap(300, FOOT_2), failed(Failure::OutOfReach)),
+            ("out-of-reach", Nothing, None),
+            ("unsupported", Taps(vec![(40, 90), (40, 90), (300, TOP + 64 + 96 + 64 + 3 * 96 + 48)]), None),
+            // A book, some pages in.
+            ("home", Press(Key::Home), None),
+            ("library", tap(300, 48 + 560 + 32), None),
+            ("book", tap(300, TOP + 96 + 54), None),
+            ("book-2", Press(Key::Next), None),
+            ("book-3", Press(Key::Next), None),
+            ("book-4", Press(Key::Next), None),
+            ("book-5", Press(Key::Next), None),
+            ("home-with-book", Press(Key::Home), None),
+            ("settings-again", tap(150, 1165), None),
+            ("reader-defaults", tap(300, TOP + 120 + 60), None),
+            ("sync-sign-in", tap(300, TOP + 3 * 96 + 48), None),
+            ("sync-nothing-typed", tap(300, FOOT_2), None),
+            ("sync-server", tap(300, TOP + 48), None),
+            ("sync-server-plain", Text("http://127.0.0.1:17200"), None),
+            ("sync-user", tap(300, TOP + 96 + 48), None),
+            ("sync-user-typed", Text("minh"), None),
+            ("sync-password", tap(300, TOP + 2 * 96 + 48), None),
+            ("sync-password-typed", Text("sen-hong"), None),
+            ("sync-signing-in", tap(300, FOOT_2), None),
+            ("sync-no-such-account", Nothing, None),
+            ("sync-registering", Taps(vec![(40, 90), (300, FOOT)]), None),
+            ("sync-account", Nothing, None),
+            ("sync-first", tap(300, FOOT_2), None),
+            ("sync-sent", Nothing, None),
+            ("sync-again", Taps(vec![(300, FOOT), (300, FOOT_2)]), None),
+            ("sync-same", Nothing, None),
+            ("sync-after-the-other", OtherDevice("/body/DocFragment[9]/body.0", 0.512), None),
+            ("sync-choose", Taps(vec![(300, FOOT), (300, FOOT_2)]), None),
+            ("sync-choose-shown", Nothing, None),
+            ("sync-gone-there", tap(300, FOOT_2), None),
+            ("sync-place-not-found", OtherDevice("/body/DocFragment[7]/body/div/p[999]/text().0", 0.734), None),
+            ("home-from-there", Press(Key::Home), None),
+            ("sync-not-found", Taps(vec![(150, 1165), (300, TOP + 120 + 60), (300, TOP + 3 * 96 + 48), (300, FOOT_2)]), None),
+            ("sync-approximate", Nothing, None),
+            ("sync-stay", tap(300, FOOT), None),
+            ("sync-stayed", Nothing, None),
+        ],
+    )
+}
+
+/// A picture's name, what leads there, and what becomes of the job its screen
+/// announces, if not what `run` makes of it.
+type Shot = (&'static str, Step, Option<Done>);
+
+fn wifi_and_sync(dir: &Path, storage: DirStorage, steps: Vec<Shot>) -> Result<(), Box<dyn Error>> {
     // 2027-01-01 12:00 UTC.
     const UTC: u64 = 1_798_804_800;
     let mut ui = Ui::new(storage);
-    ui.set_device_key(device_key());
+    introduce(&mut ui);
     ui.set_time(Some(Timestamp(UTC - 946_684_800 + 7 * 3600)));
     let mut fb = Framebuffer::new(kinda_ui::SCREEN_SIZE);
-    let mut n = 0;
-    // Draws, writes the picture, then does the job that screen announced.
-    let mut shoot = |ui: &mut Ui<DirStorage>, name: &str, done: Option<Done>| -> Result<(), Box<dyn Error>> {
-        let Ok(_) = ui.render(&mut fb);
+    let mut ms = 0;
+    for (n, (name, step, done)) in steps.into_iter().enumerate() {
+        let touches = match step {
+            Step::Taps(taps) => taps,
+            Step::Text(text) => {
+                // Over what's there.
+                let mut taps = vec![key(624, 2); 64];
+                taps.extend(typed(text));
+                taps.push(key(600, 3));
+                taps
+            }
+            Step::Press(key) => {
+                ui.handle(Event::Key(key));
+                vec![]
+            }
+            Step::Nothing => vec![],
+            Step::OtherDevice(progress, percentage) => {
+                let path = ui.reader().ok_or("no book is open")?.book().path.clone();
+                let document = docid::of_file(|offset, buf| ui.storage_mut().read_at(&path, offset, buf)).map_err(|_| "can't read the book")?;
+                let place = format!(r#"{{"user":"minh","document":"{document}","progress":"{progress}","percentage":{percentage},"device":"Kobo Libra","device_id":"K"}}"#);
+                let mut mock = TcpStream::connect("127.0.0.1:17200")?;
+                write!(mock, "POST /test/progress HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{place}", place.len())?;
+                mock.read_to_end(&mut vec![])?;
+                vec![]
+            }
+        };
+        for (x, y) in touches {
+            ui.handle(Event::Tap(Point::new(x, y)));
+        }
+        // What's due between inputs: the library, covers, a slow chapter.
+        loop {
+            let Ok(_) = ui.render(&mut fb);
+            if ui.deadline().is_none_or(|due| due > ms) {
+                break;
+            }
+            ui.work();
+            ms += 50;
+            ui.tick(ms);
+        }
         std::fs::write(dir.join(format!("{n:02}-{name}.pgm")), fb.pgm())?;
         println!("{n:02}-{name}: {:?}", ui.screen());
-        n += 1;
+        // Then the job that screen announced.
         if let Some(job) = ui.take_net_job() {
             ui.net_done(done.unwrap_or_else(|| run(&job, Some(UTC))));
             if ui.take_clock_request().is_some() {
                 ui.clock_written(true);
             }
         }
-        Ok(())
-    };
-    const TOP: i32 = 2 + 48 + 96;
-    const FOOT: i32 = 1214 - 32 - 30;
-    let steps: [Step; 21] = [
-        ("settings", &[(150, 1165)], None),
-        ("wifi-start", &[(300, TOP + 4 * 120 + 60)], None),
-        ("wifi-looking", &[(300, FOOT)], None),
-        ("wifi-found", &[], None),
-        // The third nearby network.
-        ("password-empty", &[(300, TOP + 64 + 2 * 96 + 48)], None),
-        ("password-typed", &[letter(1, 5), letter(0, 8), letter(1, 0), key(SHIFT, 2), letter(1, 1)], None),
-        ("password-shown", &[(620, TOP + 32 + 31 + 16 + 30)], None),
-        ("password-symbols", &[key(40, 3)], None),
-        ("password-more", &[key(SHIFT, 2)], None),
-        ("password-too-short", &[key(600, 3)], None),
-        ("password-long", &[letter(0, 1); 30], None),
-        ("joining", &[key(600, 3)], Some(Done::Failed(Failure::Password))),
-        ("password-wrong", &[], None),
-        ("joining-again", &[letter(0, 1), letter(0, 2), letter(0, 3), letter(0, 4), letter(0, 5), letter(0, 6), letter(0, 7), letter(0, 8), key(600, 3)], None),
-        ("online", &[], None),
-        ("wifi-saved", &[(300, FOOT)], None),
-        ("saved", &[(300, TOP + 64 + 48)], None),
-        ("connecting", &[(300, FOOT - 76)], Some(Done::Failed(Failure::OutOfReach))),
-        ("out-of-reach", &[], None),
-        ("unsupported", &[(40, 90), (40, 90), (300, TOP + 64 + 96 + 64 + 3 * 96 + 48)], None),
-        ("home", &[], None),
-    ];
-    for (name, taps, done) in steps {
-        if name == "home" {
-            ui.handle(Event::Key(Key::Home));
-        }
-        for &(x, y) in taps {
-            ui.handle(Event::Tap(Point::new(x, y)));
-        }
-        shoot(&mut ui, name, done)?;
     }
     Ok(())
 }
 
-/// The keyboard's Shift, left of the third row's letters.
-const SHIFT: i32 = 60;
+/// Shift and the symbols' second page, left of the third row.
+const SIDE: i32 = 60;
 
 /// A point on the keyboard at `x` in row `row`.
 const fn key(x: i32, row: i32) -> (i32, i32) {
     (x, 1214 - 410 + 16 + 44 + row * 98)
 }
 
-/// Letter `i` of row `row` (0: ten letters, 1: nine).
+/// Letter `i` of row `row` (0: ten letters, 1: nine, 2: seven).
 const fn letter(row: i32, i: i32) -> (i32, i32) {
-    key(9 + 31 + i * 67 + row * 33, row)
+    key(9 + 31 + i * 67 + [0, 33, 100][row as usize], row)
+}
+
+/// The touches that type `text`, from the small letters and back to them.
+fn typed(text: &str) -> Vec<(i32, i32)> {
+    const LETTERS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+    const SYMBOLS: [&str; 3] = ["1234567890", "@#$%&*-+()", "!?'\":;,"];
+    let find = |rows: [&str; 3], c: char| (0..3).zip(rows).find_map(|(row, keys)| Some((row, i32::try_from(keys.find(c)?).ok()?)));
+    let mut taps = vec![];
+    for c in text.chars() {
+        if c == '.' {
+            taps.push(key(490, 3));
+        } else if let Some((row, i)) = find(LETTERS, c.to_ascii_lowercase()) {
+            taps.extend(c.is_ascii_uppercase().then_some(key(SIDE, 2)));
+            taps.push(letter(row, i));
+        } else if let Some((row, i)) = find(SYMBOLS, c) {
+            // Its second row has ten keys too.
+            let at = if row == 1 { key(9 + 31 + i * 67, 1) } else { letter(row, i) };
+            taps.extend([key(40, 3), at, key(40, 3)]);
+        } else if c == '/' {
+            // On the symbols' second page, the second of four.
+            taps.extend([key(40, 3), key(SIDE, 2), key(308, 1), key(40, 3)]);
+        }
+    }
+    taps
 }

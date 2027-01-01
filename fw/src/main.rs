@@ -241,6 +241,7 @@ async fn main(_spawner: Spawner) {
     // About shows the firmware crate's version: the one release tags carry.
     ui.set_version(env!("CARGO_PKG_VERSION"));
     ui.set_device_key(device_key());
+    ui.set_device_id(kinda_net::kosync::device_id(mac()));
     ui.set_battery(first_reading.ok().map(battery_of));
     if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
         // Too low to boot: save nothing new, sleep before the panel draws.
@@ -699,15 +700,20 @@ impl Drop for UpdateRunning<'_> {
     }
 }
 
+/// The chip's MAC address.
+fn mac() -> [u8; 6] {
+    let mut mac = [0; 6];
+    for (to, from) in mac.iter_mut().zip(esp_hal::efuse::base_mac_address().as_bytes()) {
+        *to = *from;
+    }
+    mac
+}
+
 /// What seals passwords on the SD card: from the chip's factory id, which
 /// never leaves the device. The log says only whether the chip has one.
 fn device_key() -> Option<DeviceKey> {
     use esp_hal::efuse;
-    let mut mac = [0; 6];
-    for (to, from) in mac.iter_mut().zip(efuse::base_mac_address().as_bytes()) {
-        *to = *from;
-    }
-    let key = DeviceKey::from_chip(efuse::read_field_le(efuse::OPTIONAL_UNIQUE_ID), mac);
+    let key = DeviceKey::from_chip(efuse::read_field_le(efuse::OPTIONAL_UNIQUE_ID), mac());
     if key.is_none() {
         log::warn!("the chip has no id of its own: passwords won't be saved");
     }
@@ -1574,9 +1580,10 @@ async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut rad
     let name = match job {
         Job::Look => "look",
         Job::Join(_) => "join",
+        Job::Sync { .. } => "sync",
     };
     let end = match &done {
-        Done::Found(_) | Done::Joined(_) => "done",
+        Done::Found(_) | Done::Joined(_) | Done::Synced { .. } => "done",
         Done::Failed(_) => "failed",
         Done::Stopped => "stopped",
     };

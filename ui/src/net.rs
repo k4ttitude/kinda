@@ -5,7 +5,13 @@
 
 use alloc::{string::String, vec::Vec};
 
-pub use kinda_net::{lockbox::DeviceKey, secret::Secret};
+pub use kinda_net::{
+    docid,
+    kosync::{self, Account, ConnectError, Place, Remote, SyncError, Synced, Task as SyncTask},
+    lockbox::DeviceKey,
+    secret::Secret,
+    server::{BadAddress, Server},
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -81,19 +87,24 @@ pub struct Access {
 }
 
 /// What the firmware is asked to do with the radio.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     /// List the networks nearby.
     Look,
     /// Join a network and ask for the time, to see that it works.
     Join(Access),
+    /// Join one of `networks`, the first that's in reach, and talk to a sync
+    /// server.
+    Sync { networks: Vec<Access>, account: Account, task: SyncTask, utc: Option<u64> },
 }
 
 /// What came of a job.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Done {
     Found(Vec<Network>),
     Joined(Online),
+    /// The server did what was asked. The time as in `Online`.
+    Synced { synced: Synced, utc: Option<u64> },
     Failed(Failure),
     /// The user stopped it, or Kinda goes to sleep.
     Stopped,
@@ -123,6 +134,8 @@ pub enum Failure {
     NoAddress,
     /// No end in sight.
     TimedOut,
+    /// The sync server, or the way there.
+    Sync(SyncError),
 }
 
 /// The network settings on the card: a small JSON file whose private part is
@@ -147,6 +160,32 @@ pub struct Private {
     /// The networks joined, the last one first.
     #[serde(default)]
     pub networks: Vec<Access>,
+    /// The sync account signed in to.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "saved_account")]
+    pub account: Option<Account>,
+}
+
+/// `Account` in the file, its server as the address the user typed.
+mod saved_account {
+    use serde::{Deserializer, Serializer};
+
+    use super::{Account, Deserialize, Secret, Serialize, Server, String};
+
+    #[derive(Serialize, Deserialize)]
+    struct Saved {
+        server: String,
+        user: String,
+        key: Secret,
+    }
+
+    pub fn serialize<S: Serializer>(account: &Option<Account>, s: S) -> Result<S::Ok, S::Error> {
+        account.as_ref().map(|a| Saved { server: alloc::format!("{}", a.server), user: a.user.clone(), key: a.key.clone() }).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Account>, D::Error> {
+        // An address that doesn't read is no account, not a broken file.
+        Ok(Option::<Saved>::deserialize(d)?.and_then(|saved| Some(Account { server: Server::parse(&saved.server).ok()?, user: saved.user, key: saved.key })))
+    }
 }
 
 /// The network settings in memory.
@@ -205,6 +244,7 @@ impl Settings {
             }
             Change::Forgot(ssid) => self.forget(ssid),
             Change::Zone(zone_min) => self.zone_min = *zone_min,
+            Change::Account(account) => self.private.account.clone_from(account),
         }
     }
 
@@ -223,15 +263,17 @@ pub enum Change {
     Forgot(Ssid),
     /// The zone was learned, or `None`: the clock was set by hand since.
     Zone(Option<i16>),
+    /// Signed in to this account, or out.
+    Account(Option<Account>),
 }
 
 impl Change {
     /// Whether making `self` leaves nothing of `older`.
     pub fn replaces(&self, older: &Change) -> bool {
         match (self, older) {
-            (Change::Zone(_), Change::Zone(_)) => true,
-            (Change::Zone(_), _) | (_, Change::Zone(_)) => false,
-            _ => self.ssid() == older.ssid(),
+            (Change::Zone(_), Change::Zone(_)) | (Change::Account(_), Change::Account(_)) => true,
+            (Change::Joined(_) | Change::Forgot(_), Change::Joined(_) | Change::Forgot(_)) => self.ssid() == older.ssid(),
+            (Change::Joined(_) | Change::Forgot(_) | Change::Zone(_) | Change::Account(_), _) => false,
         }
     }
 
@@ -239,7 +281,7 @@ impl Change {
         match self {
             Change::Joined(access) => Some(&access.ssid),
             Change::Forgot(ssid) => Some(ssid),
-            Change::Zone(_) => None,
+            Change::Zone(_) | Change::Account(_) => None,
         }
     }
 }
@@ -279,6 +321,13 @@ pub fn zone_of(local: u64, utc: u64) -> Option<i16> {
     zones().find(|&zone| (ahead - i64::from(zone) * 60).abs() <= SLACK_S)
 }
 
+/// About what time it is in UTC by a clock that shows `local`, for checking
+/// certificates when no time server answers. Without a zone it may be up to
+/// 14 hours off, which matters only on a certificate's first and last day.
+pub fn utc_of(local: u64, zone_min: Option<i16>) -> Option<u64> {
+    local.checked_add(UNIX_2000_S)?.checked_sub_signed(i64::from(zone_min.unwrap_or(0)) * 60)
+}
+
 /// The local time (`Timestamp` seconds) in zone `zone_min` at `utc`.
 pub fn local(utc: u64, zone_min: i16) -> Option<u64> {
     utc.checked_add_signed(i64::from(zone_min) * 60)?.checked_sub(UNIX_2000_S)
@@ -303,11 +352,13 @@ mod tests {
         let mut settings = Settings::load(&mut card, Some(&key(1))).unwrap();
         settings.apply(&Change::Joined(access("Nhà Lan", "hoa-sen-2024")));
         settings.zone_min = Some(420);
+        let account = Account::new(Server::parse("http://nas:17200/sync").unwrap(), "minh", &Secret::from("sen-hong"));
+        settings.apply(&Change::Account(account));
         settings.save(&mut card, Some(&key(1))).unwrap();
         assert_eq!(Settings::load(&mut card, Some(&key(1))).unwrap(), settings);
         // Nothing of it can be read on the card, not even in hex.
         let text = String::from_utf8(card.files[PATH].clone()).unwrap();
-        for private in ["hoa-sen", "Lan", &to_hex(b"hoa-sen"), "networks", &to_hex(b"networks")] {
+        for private in ["nas", "minh", &to_hex(b"minh"), "hoa-sen", "Lan", &to_hex(b"hoa-sen"), "networks", &to_hex(b"networks")] {
             assert!(!text.contains(private), "{private} in {text}");
         }
     }

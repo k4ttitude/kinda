@@ -6,22 +6,32 @@
 //! own tasks run on core 0 above everything of Kinda's, for longer than the
 //! 130 µs a panel scan has to spare, so a phase would start late.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::net::Ipv4Addr;
 
 use embassy_futures::select::{Either3, select3};
 use embassy_net::{
-    Config as NetConfig, Stack, StackResources,
+    Config as NetConfig, IpAddress, Stack, StackResources,
     dns::DnsQueryType,
+    tcp::TcpSocket,
     udp::{PacketMetadata, UdpSocket},
 };
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use esp_hal::{peripherals::WIFI, rng::Rng};
+use esp_hal::{
+    peripherals::WIFI,
+    rng::{Rng, Trng},
+};
 use esp_radio::wifi::{
     AuthenticationMethod, AuthenticationMethodConfig, Config, ConnectionError, ControllerConfig, DisconnectReason, Interface, Password, PowerSaveMode, WifiController, WifiError,
     scan::ScanConfig,
     sta::StationConfig,
 };
-use kinda_net::sntp;
+use kinda_net::{
+    kosync::{self, Account, ConnectError, Task as SyncTask},
+    server::Server,
+    sntp,
+    tls::{Connection, Tls, Trust},
+};
 use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid};
 
 /// The radio's own heap: what the 64 KiB of internal SRAM that the
@@ -54,6 +64,14 @@ const LEAVE_LIMIT: Duration = Duration::from_secs(2);
 /// For a whole job, whatever it's made of. Each part has a limit of its own,
 /// so this is for the one that was forgotten.
 const JOB_LIMIT: Duration = Duration::from_secs(120);
+/// For a server to take a connection, and for it to go on once it's silent.
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+/// For all that's said to a sync server: up to two connections.
+const SYNC_LIMIT: Duration = Duration::from_secs(45);
+/// A socket's buffers, in PSRAM.
+const RECEIVE_BYTES: usize = 8 << 10;
+const SEND_BYTES: usize = 4 << 10;
 /// Sockets at once: the address, names, and two of a job's own.
 const SOCKETS: usize = 4;
 /// 15 dBm in quarters. At full power this board's radio gets thrown out of
@@ -99,6 +117,7 @@ impl Radio {
             match job {
                 Job::Look => self.look().await.map(Done::Found),
                 Job::Join(access) => self.join(access).await.map(Done::Joined),
+                Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc).await,
             }
         };
         with_timeout(JOB_LIMIT, done).await.unwrap_or(Err(Failure::TimedOut)).unwrap_or_else(Done::Failed)
@@ -131,42 +150,143 @@ impl Radio {
 
     async fn look(&mut self) -> Result<Vec<Network>, Failure> {
         let mut radio = self.on()?;
-        let config = ScanConfig::default();
-        let found = with_timeout(SCAN_LIMIT, radio.scan_async(&config)).await.map_err(|_| Failure::TimedOut)?.map_err(radio_error)?;
-        // How many, never which: the names tell where the user is.
-        log::info!("wifi: {} networks found", found.len());
-        Ok(found
-            .into_iter()
-            .filter_map(|ap| Some(Network { ssid: Ssid::new(ap.ssid.as_bytes())?, lock: lock_of(ap.auth_method), dbm: ap.signal_strength }))
-            .collect())
+        scan(&mut radio).await
     }
 
     /// Joins a network, gets an address and asks for the time.
     async fn join(&mut self, access: &Access) -> Result<Online, Failure> {
         let mut radio = self.on()?;
         connect(&mut radio, access).await?;
-        let rng = Rng::new();
-        // Random while the radio is on.
-        let seed = u64::from(rng.random()) << 32 | u64::from(rng.random());
-        let mut resources = Box::new(StackResources::<SOCKETS>::new());
-        let interface = Interface::try_station().ok_or(Failure::Radio)?;
-        let (stack, mut runner) = embassy_net::new(interface, NetConfig::dhcpv4(embassy_net::DhcpConfig::default()), &mut *resources, seed);
-        let work = async {
-            with_timeout(ADDRESS_LIMIT, stack.wait_config_up()).await.map_err(|_| Failure::NoAddress)?;
-            let address = stack.config_v4().ok_or(Failure::NoAddress)?.address.address().octets();
-            log::info!("wifi: the router gave an address");
-            Ok(Online { address, utc: network_time(stack).await })
-        };
-        match select3(runner.run(), work, radio.wait_for_disconnect_async()).await {
-            Either3::First(never) => never,
-            Either3::Second(online) => online,
-            Either3::Third(why) => {
-                log::warn!("wifi: the network dropped Kinda: {:?}", why.map(|info| info.reason));
-                Err(Failure::Refused)
+        online(&radio, async |stack, address| Ok(Online { address, utc: network_time(stack).await })).await
+    }
+
+    /// Joins one of `networks` and does `task` on the account's server. `utc`
+    /// is about what time it is, for when no time server answers.
+    async fn sync(&mut self, networks: &[Access], account: &Account, task: &SyncTask, utc: Option<u64>) -> Result<Done, Failure> {
+        let mut radio = self.on()?;
+        // With one saved, joining it tells as fast whether it's there.
+        let access = match networks {
+            [only] => only,
+            _ => {
+                let found = scan(&mut radio).await?;
+                networks.iter().find(|n| found.iter().any(|f| f.ssid == n.ssid)).ok_or(Failure::OutOfReach)?
             }
+        };
+        connect(&mut radio, access).await?;
+        online(&radio, async |stack, _| {
+            // First of all: a certificate is checked against the time.
+            let asked = network_time(stack).await;
+            // Kinda's clock may be wrong, but it's the best there is.
+            let utc = asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S));
+            let mut dialer = Dialer::new(stack, utc);
+            let synced = with_timeout(SYNC_LIMIT, kosync::run(&mut dialer, account, task)).await.map_err(|_| Failure::TimedOut)?.map_err(Failure::Sync)?;
+            Ok(Done::Synced { synced, utc: asked })
+        })
+        .await
+    }
+}
+
+/// The networks nearby.
+async fn scan(radio: &mut WifiController<'_>) -> Result<Vec<Network>, Failure> {
+    let config = ScanConfig::default();
+    let found = with_timeout(SCAN_LIMIT, radio.scan_async(&config)).await.map_err(|_| Failure::TimedOut)?.map_err(radio_error)?;
+    // How many, never which: the names tell where the user is.
+    log::info!("wifi: {} networks found", found.len());
+    Ok(found.into_iter().filter_map(|ap| Some(Network { ssid: Ssid::new(ap.ssid.as_bytes())?, lock: lock_of(ap.auth_method), dbm: ap.signal_strength })).collect())
+}
+
+/// Gets an address in the network `radio` joined, then does `work` with the
+/// network stack and that address, until it ends or the network drops Kinda.
+async fn online<T>(radio: &WifiController<'_>, work: impl AsyncFnOnce(Stack<'_>, [u8; 4]) -> Result<T, Failure>) -> Result<T, Failure> {
+    let rng = Rng::new();
+    // Random while the radio is on.
+    let seed = u64::from(rng.random()) << 32 | u64::from(rng.random());
+    let mut resources = Box::new(StackResources::<SOCKETS>::new());
+    let interface = Interface::try_station().ok_or(Failure::Radio)?;
+    let (stack, mut runner) = embassy_net::new(interface, NetConfig::dhcpv4(embassy_net::DhcpConfig::default()), &mut *resources, seed);
+    let work = async {
+        with_timeout(ADDRESS_LIMIT, stack.wait_config_up()).await.map_err(|_| Failure::NoAddress)?;
+        let address = stack.config_v4().ok_or(Failure::NoAddress)?.address.address().octets();
+        log::info!("wifi: the router gave an address");
+        work(stack, address).await
+    };
+    match select3(runner.run(), work, radio.wait_for_disconnect_async()).await {
+        Either3::First(never) => never,
+        Either3::Second(done) => done,
+        Either3::Third(why) => {
+            log::warn!("wifi: the network dropped Kinda: {:?}", why.map(|info| info.reason));
+            Err(Failure::Refused)
         }
     }
 }
+
+/// Opens connections for `kosync`.
+struct Dialer<'s> {
+    stack: Stack<'s>,
+    /// What's needed to trust a server: made for the first that needs it.
+    trust: Option<Trust>,
+    utc: Option<u64>,
+    /// For the one connection open at a time.
+    received: Vec<u8>,
+    sent: Vec<u8>,
+}
+
+impl<'s> Dialer<'s> {
+    fn new(stack: Stack<'s>, utc: Option<u64>) -> Self {
+        Self { stack, trust: None, utc, received: vec![0; RECEIVE_BYTES], sent: vec![0; SEND_BYTES] }
+    }
+
+    async fn address(&self, host: &str) -> Result<IpAddress, ConnectError> {
+        if let Ok(address) = host.parse::<Ipv4Addr>() {
+            return Ok(IpAddress::Ipv4(address));
+        }
+        match with_timeout(NAME_LIMIT, self.stack.dns_query(host, DnsQueryType::A)).await {
+            Ok(Ok(found)) => found.first().copied().ok_or(ConnectError::Name),
+            Ok(Err(_)) | Err(_) => Err(ConnectError::Name),
+        }
+    }
+}
+
+impl kosync::Connect for Dialer<'_> {
+    type Connection<'c>
+        = Connection<TcpSocket<'c>>
+    where
+        Self: 'c;
+
+    async fn connect(&mut self, server: &Server) -> Result<Connection<TcpSocket<'_>>, ConnectError> {
+        let address = self.address(&server.host).await?;
+        let trust = match (&self.trust, server.secure) {
+            (_, false) => None,
+            (Some(trust), true) => Some(trust.clone()),
+            (None, true) => {
+                let trust = Trust::public(self.utc.ok_or(ConnectError::NoClock)?)?;
+                self.trust = Some(trust.clone());
+                Some(trust)
+            }
+        };
+        let mut socket = TcpSocket::new(self.stack, &mut self.received, &mut self.sent);
+        socket.set_timeout(Some(SILENCE_LIMIT));
+        with_timeout(CONNECT_LIMIT, socket.connect((address, server.port))).await.map_err(|_| ConnectError::Refused)?.map_err(|e| {
+            log::warn!("wifi: the server didn't take the connection: {e:?}");
+            ConnectError::Refused
+        })?;
+        let Some(trust) = trust else { return Ok(Connection::Plain(socket)) };
+        let started = Instant::now();
+        let secure = Tls::connect(socket, &server.host, &trust).await;
+        log::info!("wifi: secure connection {} in {} ms", if secure.is_ok() { "made" } else { "refused" }, started.elapsed().as_millis());
+        Ok(Connection::Secure(Box::new(secure?)))
+    }
+}
+
+/// Random bytes for TLS, from the chip's true random numbers: it has those
+/// only while the radio is on. Without them there's no TLS, rather than one
+/// with keys that could be guessed.
+fn random_bytes(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    let trng = Trng::try_new().map_err(|_| getrandom::Error::UNSUPPORTED)?;
+    trng.read(buf);
+    Ok(())
+}
+getrandom::register_custom_getrandom!(random_bytes);
 
 /// Joins the network, in a few tries.
 async fn connect(radio: &mut WifiController<'_>, access: &Access) -> Result<(), Failure> {

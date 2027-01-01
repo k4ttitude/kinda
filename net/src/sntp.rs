@@ -13,7 +13,7 @@ const ERA_1_BELOW: u32 = 1 << 31;
 /// 2027-01-01. No true time is earlier: this code didn't exist. Anyone on
 /// the network can fake an answer, so an old date, which could bring an
 /// expired certificate back to life, is refused.
-const EARLIEST_UNIX_S: u64 = 1_798_761_600;
+pub const EARLIEST_UNIX_S: u64 = 1_798_761_600;
 /// 2100-01-01, the end of what the clock chip holds.
 const LATEST_UNIX_S: u64 = 4_102_444_800;
 

@@ -27,7 +27,9 @@ embedded-graphics = "0.8"
 kinda-ui = { path = "../ui" }
 kinda-panel = { path = "../panel" }
 kinda-usb = { path = "../usb" }
-kinda-net = { path = "../net" }
+kinda-net = { path = "../net", features = ["tls"] }
+# RustCrypto asks it for random bytes, `src/radio.rs` gives them.
+getrandom = { version = "0.2", default-features = false, features = ["custom"] }
 # Only with the `remote` feature.
 kinda-remote = { path = "../remote", optional = true }
 # FAT with long names, reading and writing, no_std. 0.4 is only on GitHub;

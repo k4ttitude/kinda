@@ -19,7 +19,10 @@ runner = "espflash flash --chip esp32s31 --flash-freq 80mhz --flash-mode qio --m
 # them per third-party S31 docs, not an Espressif datasheet. Three full runs
 # with them gave the same frame bytes as the plain build, and panel updates got
 # 10% faster.
+#
+# core1.x comes first, and says why itself.
 rustflags = [
+  "-C", "link-arg=-Tcore1.x",
   "-C", "link-arg=-Tlinkall.x",
   "-C", "target-feature=+zba,+zbb,+zbs",
 ]

@@ -8,6 +8,9 @@ license.workspace = true
 
 [dependencies]
 kinda-ui = { path = "../ui" }
+# Reading sync, over the computer's network.
+kinda-net = { path = "../net", features = ["tls"] }
+embedded-io-async = { version = "0.7", features = ["std"] }
 # The firmware's drive choice and panel image, for the update time model.
 kinda-panel = { path = "../panel" }
 embedded-graphics.workspace = true
