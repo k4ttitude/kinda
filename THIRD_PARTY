@@ -20,6 +20,18 @@ ui/fonts/Literata-*.ttf
   License: ui/fonts/Literata-LICENSE.txt
 
 
+Espressif's radio libraries
+---------------------------
+
+The ESP32-S31's Wi-Fi and radio libraries (libnet80211, libpp, libphy and
+others, from ESP-IDF), linked into the firmware through the `esp-wifi-sys-esp32s31`
+crate and driven by `esp-radio`
+  Espressif publishes them as compiled libraries only, without their source.
+  They are the one part of Kinda that can't be built from source.
+  License, as the crate states it: MIT OR Apache-2.0
+  (https://github.com/esp-rs/esp-wifi-sys)
+
+
 Hyphenation patterns
 --------------------
 

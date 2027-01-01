@@ -200,6 +200,8 @@ pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     battery: Option<Battery>,
     /// The time the strip shows, `None` while the clock is unset.
     clock: Option<DateTime>,
+    /// Whether the Wi-Fi radio is on, for the strip.
+    wifi: bool,
 }
 
 impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
@@ -211,7 +213,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     }
 
     fn blank(target: Option<&'t mut D>, tap: Option<Point>) -> Self {
-        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32, battery: None, clock: None }
+        Self { target, error: None, tap, hit: None, top: SAFE.top_left.y, bottom: SAFE.top_left.y + SAFE.size.height as i32, battery: None, clock: None, wifi: false }
     }
 
     /// A pass that draws on `target` over what it shows (an overlay).
@@ -228,6 +230,12 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
     /// Sets the time the strip shows.
     pub fn with_clock(mut self, clock: Option<DateTime>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Sets whether the strip shows Wi-Fi as on.
+    pub fn with_wifi(mut self, on: bool) -> Self {
+        self.wifi = on;
         self
     }
 
@@ -312,7 +320,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
 
     /// The system strip: time left; Wi-Fi and battery right (`strip`).
     /// `note` is centered, for "Preview build" on screens showing placeholders.
-    pub fn strip(&mut self, time: &str, wifi: bool, note: Option<&str>) {
+    pub fn strip(&mut self, time: &str, note: Option<&str>) {
         let area = self.take(STRIP);
         let font = &text::REGULAR_22;
         let top = area.top_left.y + (STRIP as i32 - font.line_height()) / 2;
@@ -333,7 +341,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         let text_gap = if percent.as_str().is_empty() { 0 } else { font.width(percent.as_str()) + gap };
         let battery_x = right - text_gap - IconSize::S as i32;
         self.icon(power::icon(self.battery), IconSize::S, Point::new(battery_x, icon_top), INK);
-        let wifi_icon = if wifi { Icon::Wifi } else { Icon::WifiOff };
+        let wifi_icon = if self.wifi { Icon::Wifi } else { Icon::WifiOff };
         self.icon(wifi_icon, IconSize::S, Point::new(battery_x - gap - IconSize::S as i32, icon_top), INK);
     }
 

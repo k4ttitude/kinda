@@ -66,7 +66,7 @@ const CONTROL_PACKET: usize = 64;
 const EJECT_GRACE: Duration = Duration::from_millis(500);
 /// How long a command that runs when Kinda wants the card back gets to end.
 /// Linux sends 120 KB at a time, which takes about 35 ms to write; 1 MB would
-/// take 300 ms (3.6 MB/s, measured).
+/// take 300 ms (3.6 MB/s, measured with a 32 KB bounce buffer, now 16 KB).
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The peripherals a session takes.
@@ -226,7 +226,7 @@ impl<I: EndpointIn, O: EndpointOut> Pipe for Bulk<I, O> {
 /// 5 MB/s with a 32 KB buffer (measured; not yet with the 16 KB one).
 ///
 /// Each transfer blocks, as every use of the SD driver does: a read for
-/// about 1.5 ms (16 KB at 25 MHz, 4 bits), a write also while the card stores
+/// about 1.7 ms (16 KB at 25 MHz, 4 bits), a write also while the card stores
 /// it, which may take 500 ms, and an error for as long as it takes to
 /// identify the card again, up to 1.5 s.
 struct SharedCard<'a, 'd>(&'a mut sd::Card<'d>);

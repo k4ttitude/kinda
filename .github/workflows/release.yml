@@ -36,6 +36,8 @@ jobs:
           cargo clippy --release -- -D warnings
           # The test build's remote control. The released image is built without it, below.
           cargo clippy --release --features remote -- -D warnings
+          # And the one that logs the memory Wi-Fi takes.
+          cargo clippy --release --features radio-test -- -D warnings
 
   release:
     needs: check

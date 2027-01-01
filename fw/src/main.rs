@@ -22,7 +22,7 @@ mod storage;
 mod tps;
 mod usb;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{cell::Cell, future::Future, ops::Range, pin::pin};
 
 use embassy_executor::Spawner;
@@ -66,6 +66,7 @@ use kinda_ui::{
     light::Light,
     power::Battery,
     nav::{Came, Drive as UsbDrive, Seen},
+    net::{DeviceKey, Done, Job},
     storage::{NoCard, Storage, StorageError},
 };
 use kinda_usb::{session::End, watch::{Found, Slot, Watch, settle}};
@@ -204,7 +205,9 @@ async fn main(_spawner: Spawner) {
         .with_data3(peripherals.GPIO23);
     let storage = mount_card(sd::Card::new(slot, sd::take_bounce()), Slot::new(), None, settled_at);
     // Untouched until the user opens the USB drive.
-    let usb_port = usb::Port { controller: peripherals.USB_HS, switch: peripherals.GPIO36 };
+    let usb = usb::Port { controller: peripherals.USB_HS, switch: peripherals.GPIO36 };
+    // Off until a job needs it.
+    let outside = Outside { usb, radio: radio::Radio::new(peripherals.WIFI) };
 
     // The frontlight: cool on GPIO6, warm on GPIO7, RMT channels 0 and 2
     // (1 is the panel's CKV).
@@ -223,6 +226,7 @@ async fn main(_spawner: Spawner) {
         light: light::Wanted::new(),
         holds: Signal::new(),
         updating: Updating::new(),
+        private: Private::new(),
         drop_presses: Signal::new(),
         #[cfg(feature = "remote")]
         requests: remote::Requests::new(),
@@ -236,6 +240,7 @@ async fn main(_spawner: Spawner) {
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
     // About shows the firmware crate's version: the one release tags carry.
     ui.set_version(env!("CARGO_PKG_VERSION"));
+    ui.set_device_key(device_key());
     ui.set_battery(first_reading.ok().map(battery_of));
     if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
         // Too low to boot: save nothing new, sleep before the panel draws.
@@ -249,7 +254,7 @@ async fn main(_spawner: Spawner) {
     }
     // The saved key holds apply from the first press.
     links.holds.signal(ui.hold_keys());
-    let loops = join3(
+    join3(
         input_loop(
             &board,
             &boot_key,
@@ -257,12 +262,10 @@ async fn main(_spawner: Spawner) {
             #[cfg(feature = "remote")]
             remote,
         ),
-        ui_loop(ui, &mut screen, &mut panel, &board, &links, usb_port, links.power.signaled()),
+        ui_loop(ui, &mut screen, &mut panel, &board, &links, outside, links.power.signaled()),
         light::run(cool, warm, &links.light),
-    );
-    #[cfg(feature = "radio-test")]
-    let loops = embassy_futures::join::join(loops, radio_test::run(peripherals.WIFI));
-    loops.await;
+    )
+    .await;
 }
 
 /// The card's storage, or why there's none (the library then says so).
@@ -621,6 +624,9 @@ struct Links {
     holds: HoldKeys,
     /// UI loop to input loop: a panel update is running.
     updating: Updating,
+    /// UI loop to input loop: the user types a password, so the log mustn't
+    /// say where the taps go.
+    private: Private,
     /// UI loop to input loop: something just ran with no polls in it.
     drop_presses: Signal<NoopRawMutex, Dropped>,
     /// Input loop to UI loop: what the remote control asks for beyond input.
@@ -655,6 +661,36 @@ impl Updating {
     }
 }
 
+/// Whether the user types a password. A `Cell` in a lock, as `Updating` is.
+struct Private(blocking_mutex::Mutex<NoopRawMutex, Cell<bool>>);
+
+impl Private {
+    const fn new() -> Self {
+        Self(blocking_mutex::Mutex::new(Cell::new(false)))
+    }
+
+    /// `event` for the log: without its place while the keyboard is up for a
+    /// password, since the places of the taps are the password.
+    fn hide(&self, event: Event) -> impl core::fmt::Debug {
+        struct Hidden(Event, bool);
+        impl core::fmt::Debug for Hidden {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                let Self(event, private) = self;
+                match event {
+                    Event::Tap(_) | Event::LongPress(_) if *private => f.write_str("a touch, not logged"),
+                    Event::Tap(_) | Event::LongPress(_) | Event::LongPressEnd | Event::Key(_) | Event::KeyHold(_) | Event::Swipe(_) | Event::PullDown | Event::PullUp => event.fmt(f),
+                }
+            }
+        }
+        Hidden(event, self.0.lock(Cell::get))
+    }
+
+    /// Call it with each change of screen, before drawing it.
+    fn follow<S: Storage>(&self, ui: &Ui<S>) {
+        self.0.lock(|private| private.set(ui.types_secret()));
+    }
+}
+
 /// Clears `Updating` when dropped.
 struct UpdateRunning<'a>(&'a Updating);
 
@@ -662,6 +698,21 @@ impl Drop for UpdateRunning<'_> {
     fn drop(&mut self) {
         self.0.0.lock(|c| c.set(false));
     }
+}
+
+/// What seals passwords on the SD card: from the chip's factory id, which
+/// never leaves the device. The log says only whether the chip has one.
+fn device_key() -> Option<DeviceKey> {
+    use esp_hal::efuse;
+    let mut mac = [0; 6];
+    for (to, from) in mac.iter_mut().zip(efuse::base_mac_address().as_bytes()) {
+        *to = *from;
+    }
+    let key = DeviceKey::from_chip(efuse::read_field_le(efuse::OPTIONAL_UNIQUE_ID), mac);
+    if key.is_none() {
+        log::warn!("the chip has no id of its own: passwords won't be saved");
+    }
+    key
 }
 
 /// Logs every I²C address that answers, then the chip ids.
@@ -1126,12 +1177,13 @@ async fn input_loop(
             gestures.set_holds(holds);
         }
         let emit = |event| {
-            log::info!("{event:?}");
+            let shown = links.private.hide(event);
+            log::info!("{shown:?}");
             // Losing a `LongPressEnd` here would let a held - or + step on to
             // the end of its range, or to the next input. It takes 16 events
             // queued during one panel update, so it isn't handled further.
             if events.try_send(event).is_err() {
-                log::warn!("event queue full, dropped {event:?}");
+                log::warn!("event queue full, dropped {shown:?}");
             }
         };
         let now_ms = Instant::now().as_millis();
@@ -1244,6 +1296,7 @@ impl View<'_, '_> {
     /// then goes round again: what was queued has been handled.
     async fn redraw<S: Storage>(&mut self, ui: &mut Ui<S>) -> bool {
         let Self { screen, panel, board, links, drives, missed, light, holds } = self;
+        links.private.follow(ui);
         screen.finish_rails_off(board).await;
         pass_settings(ui, links, light, holds).await;
         let drawn = Instant::now();
@@ -1316,7 +1369,7 @@ impl View<'_, '_> {
     /// an input only has the missed update tried again.
     fn handle<S: Storage>(&mut self, ui: &mut Ui<S>, event: Event) {
         if self.missed.is_behind() && !event.counts_unseen() {
-            log::info!("dropped {event:?}: the panel shows an older screen");
+            log::info!("dropped {:?}: the panel shows an older screen", self.links.private.hide(event));
             self.missed.input();
             return;
         }
@@ -1338,7 +1391,7 @@ impl View<'_, '_> {
             && let Ok(event) = self.links.events.try_receive()
         {
             if let Some(why) = shown.drops(&ui.seen(), event) {
-                log::info!("dropped {event:?}: {why}");
+                log::info!("dropped {:?}: {why}", self.links.private.hide(event));
                 continue;
             }
             self.handle(ui, event);
@@ -1355,6 +1408,12 @@ fn lookup_close() -> Close {
     Close::default()
 }
 
+/// What connects Kinda to other devices.
+struct Outside<'d> {
+    usb: usb::Port<'d>,
+    radio: radio::Radio,
+}
+
 /// Draws the UI and shows it on the panel, then waits for events. Events
 /// that queue up during a panel update are all handled before the next draw.
 async fn ui_loop(
@@ -1363,7 +1422,7 @@ async fn ui_loop(
     panel: &mut Epd<'_>,
     board: &Shared<Board>,
     links: &Links,
-    usb_port: usb::Port<'_>,
+    Outside { usb: usb_port, mut radio }: Outside<'_>,
     // The battery is already too low: power off without the lock screen.
     mut critical: bool,
 ) -> ! {
@@ -1385,6 +1444,12 @@ async fn ui_loop(
         if ui.wants_drive() && !power.signaled() {
             usb_drive(&mut ui, &mut view, &mut usb_port, &mut critical).await;
             // Only without a card, which the screen has to say, or to sleep.
+            continue;
+        }
+        if !power.signaled()
+            && let Some(job) = ui.take_net_job()
+        {
+            net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await;
             continue;
         }
         // The panel took 0.3 s to show a change the user didn't ask for (the
@@ -1448,13 +1513,65 @@ async fn ui_loop(
                 let ms = started.elapsed().as_millis();
                 // Listing the fonts shows here; opening a book is a job.
                 if ms >= 20 {
-                    log::info!("{event:?} took {ms} ms");
+                    log::info!("{:?} took {ms} ms", links.private.hide(event));
                 }
             }
             Either4::First(()) => power_off(&mut ui, view.screen, view.panel, board, links, critical, view.light).await,
         }
         view.handle_queued(&mut ui, shown);
     }
+}
+
+/// Does a job with the radio, which is off again when this returns. Nothing
+/// is drawn meanwhile (see `radio.rs`), so the screen that says what runs is
+/// up already. Inputs are read, for Cancel and POWER.
+async fn net_job(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) {
+    let links = view.links;
+    let started = Instant::now();
+    let done = {
+        // On the heap: inside this function's own future it would take
+        // internal SRAM for good.
+        let work = radio.run(job);
+        #[cfg(feature = "radio-test")]
+        let work = radio_test::measured(work);
+        let mut work = Box::pin(work);
+        loop {
+            // Power-off first, as in `ui_loop`.
+            match select4(links.power.wait(), links.events.receive(), links.battery.wait(), work.as_mut()).await {
+                // `wait` took the signal: `ui_loop` has to see it too.
+                Either4::First(()) => {
+                    links.power.signal(());
+                    break Done::Stopped;
+                }
+                Either4::Second(event) => {
+                    ui.tick(Instant::now().as_millis());
+                    view.handle(ui, event);
+                }
+                Either4::Third(reading) => take_reading(ui, links, reading, critical),
+                Either4::Fourth(done) => break done,
+            }
+            if ui.net_stopping() || links.power.signaled() {
+                break Done::Stopped;
+            }
+        }
+    };
+    // The radio is off: `work` is gone.
+    let name = match job {
+        Job::Look => "look",
+        Job::Join(_) => "join",
+    };
+    let end = match &done {
+        Done::Found(_) | Done::Joined(_) => "done",
+        Done::Failed(_) => "failed",
+        Done::Stopped => "stopped",
+    };
+    log::info!("wifi: {name} {end} in {} ms, radio off", started.elapsed().as_millis());
+    let shown = ui.seen();
+    ui.tick(Instant::now().as_millis());
+    ui.net_done(done);
+    // What's pressed or queued aimed at the job's screen.
+    links.drop_presses.signal(Dropped::AllButPowerHold);
+    view.handle_queued(ui, shown);
 }
 
 /// Notices a card that was taken out or put in, and tells the UI. Only when
@@ -1753,7 +1870,7 @@ fn background_work<S: Storage>(ui: &mut Ui<S>, view: &mut View<'_, '_>, shown: S
     while let Ok(event) = links.events.try_receive() {
         let is_tap = matches!(event, Event::Tap(_) | Event::LongPress(_));
         if is_tap || loading.is_some() && event != Event::KeyHold(Key::Power) {
-            log::info!("dropped {event:?}: the popup came or went");
+            log::info!("dropped {:?}: the popup came or went", links.private.hide(event));
         } else {
             view.handle(ui, event);
         }

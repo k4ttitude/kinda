@@ -29,15 +29,13 @@ pub const RECENT: [Book<'static>; 4] = [
 ];
 
 
-pub const WIFI: bool = true;
-
 /// Settings home's summary lines, but About's, which is the real version.
 pub const SETTINGS_SUMMARIES: [&str; 7] = [
     "Refresh every 8 pages, darkness 70%",
     "Literata 32 px, justified",
     "Tap zones, keys, HOME hold",
     "Sleep after 10 min, lock shows book",
-    "Connected to home-5G",
+    "Networks, and the clock",
     "4 installed",
     "Send books from a browser",
 ];

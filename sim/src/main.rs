@@ -30,6 +30,7 @@
 
 mod framebuffer;
 mod keymap;
+mod net;
 mod panel;
 mod storage;
 
@@ -66,6 +67,7 @@ const POLL_MS: u32 = 20;
 fn main() -> Result<(), Box<dyn Error>> {
     let mut sd = default_sd();
     let mut shots_dir = None;
+    let mut net_shots_dir = None;
     let mut ppi_override = None;
     let mut panel_time = false;
     let mut args = std::env::args().skip(1);
@@ -73,9 +75,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         match arg.as_str() {
             "--sd" => sd = PathBuf::from(args.next().ok_or("--sd needs a folder")?),
             "--shots" => shots_dir = Some(PathBuf::from(args.next().ok_or("--shots needs a folder")?)),
+            "--net-shots" => net_shots_dir = Some(PathBuf::from(args.next().ok_or("--net-shots needs a folder")?)),
             "--ppi" => ppi_override = Some(args.next().and_then(|v| v.parse::<f32>().ok()).ok_or("--ppi needs a number")?),
             "--panel-time" => panel_time = true,
-            other => return Err(format!("unknown argument {other:?}; use --sd DIR, --ppi N, --panel-time and --shots OUT").into()),
+            other => return Err(format!("unknown argument {other:?}; use --sd DIR, --ppi N, --panel-time, --shots OUT and --net-shots OUT").into()),
         }
     }
     std::fs::create_dir_all(&sd)?;
@@ -87,6 +90,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         copy_card(&sd, &card)?;
         return shots(&dir, DirStorage::new(card));
+    }
+
+    if let Some(dir) = net_shots_dir {
+        // An empty card: the network screens need no books.
+        let card = std::env::temp_dir().join("kinda-sim-net-shots-sd");
+        if card.exists() {
+            std::fs::remove_dir_all(&card)?;
+        }
+        std::fs::create_dir_all(&card)?;
+        return net::shots(&dir, DirStorage::new(card));
     }
 
     let sdl = sdl2::init()?;
@@ -126,6 +139,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let mut ui = Ui::new(DirStorage::new(sd.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION"));
+    ui.set_device_key(net::device_key());
     let mut asleep = false;
     let mut rtc = Rtc::new(utc_offset_seconds());
     let mut gestures = Gestures::new();
@@ -156,6 +170,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let written = rtc.set(at);
             println!("clock set to {at:?}: {written}");
             ui.clock_written(written);
+        }
+        if let Some(job) = ui.take_net_job() {
+            println!("network: {job:?}");
+            ui.net_done(net::run(&job, host_seconds().and_then(|s| u64::try_from(s + 946_684_800).ok())));
         }
         // POWER, or the sleep time: the lock screen, then "off" until a key.
         if ui.wants_sleep() && !asleep {

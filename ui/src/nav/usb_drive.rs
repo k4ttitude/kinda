@@ -54,6 +54,7 @@ impl<S: Storage> Ui<S> {
     pub fn start_over(&mut self, storage: S) {
         let mut new = Self::boxed(storage);
         new.version = self.version;
+        new.net = self.net.for_new_card();
         new.power = core::mem::take(&mut self.power);
         (new.now, new.now_set_ms) = (self.now, self.now_set_ms);
         // Putting a card in is an input: the card's own sleep time, perhaps a

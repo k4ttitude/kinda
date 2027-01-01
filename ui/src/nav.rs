@@ -10,6 +10,7 @@ mod clock;
 mod library;
 mod loading;
 pub mod lookup;
+pub mod net;
 mod prerender;
 #[cfg(feature = "remote")]
 mod remote;
@@ -142,6 +143,8 @@ pub enum Screen {
     ControlPick(Setting),
     /// The lock screen, drawn before power-off (`01-lock-*.html`).
     Lock,
+    /// Wi-Fi (`15-wifi*.html`, `16-keyboard-*.html`).
+    Net(net::Page),
     /// A screen that a later milestone builds.
     Stub(Stub),
 }
@@ -189,7 +192,6 @@ pub enum Stub {
     FileTransfer,
     /// A typography setting other than font and size.
     TypographyOption,
-    WiFi,
     Fonts,
 }
 
@@ -206,14 +208,14 @@ impl Screen {
             Screen::StatusBar { .. } => screens::STATUS_BAR_PAGES,
             Screen::Typography { .. } => screens::TYPOGRAPHY_PAGES,
             Screen::Controls { .. } => screens::CONTROLS_PAGES,
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 1,
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => 1,
         }
     }
 
     const fn page(self) -> u8 {
         match self {
             Screen::StatusBar { page } | Screen::Typography { page, .. } | Screen::Controls { page } => page,
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => 0,
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => 0,
         }
     }
 
@@ -222,7 +224,7 @@ impl Screen {
             Screen::StatusBar { .. } => Screen::StatusBar { page },
             Screen::Typography { .. } => Screen::typography(page),
             Screen::Controls { .. } => Screen::Controls { page },
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_)) => other,
         }
     }
 
@@ -328,6 +330,8 @@ pub enum Action {
     LightStep { warmth: bool, delta: i8 },
     /// Pull-down: brightness (or warmth) to this percent, from a tap on the track.
     LightSet { warmth: bool, value: u8 },
+    /// A tap on a network screen.
+    Net(net::Do),
 }
 
 /// What shows over the screen, whatever the screen is.
@@ -674,6 +678,8 @@ pub struct Ui<S: Storage> {
     style: u32,
     /// What `prerender` last drew on its target, if that's still there.
     prerendered: Option<prerender::PageKey>,
+    /// Wi-Fi and what runs over it (`nav/net.rs`).
+    net: net::Net,
 }
 
 /// Which device settings changed since the last save, so a late first read
@@ -887,6 +893,7 @@ impl<S: Storage> Ui<S> {
             lookups: 0,
             looked_up: false,
             clean_lookups: false,
+            net: net::Net::default(),
         })
     }
 
@@ -1216,8 +1223,9 @@ impl<S: Storage> Ui<S> {
 
     /// When Kinda sleeps if nothing happens, unless it never does.
     fn sleep_at(&self) -> Option<u64> {
-        // Not while a PC has the card: sleep would cut a copy short.
-        if self.screen() == Screen::UsbDrive(Drive::Connected) {
+        // Not while a PC has the card: sleep would cut a copy short. Nor
+        // while the radio works: its jobs end by themselves.
+        if self.screen() == Screen::UsbDrive(Drive::Connected) || self.net_busy() {
             return None;
         }
         let minutes = self.device.power.sleep_after_min;
@@ -1485,6 +1493,7 @@ impl<S: Storage> Ui<S> {
             lookup: self.lookup.as_ref(),
             light: self.device.light,
             lock: self.lock.as_ref(),
+            net: &self.net,
         }
     }
 
@@ -1514,6 +1523,9 @@ impl<S: Storage> Ui<S> {
             self.mark(Refresh::Screen);
             self.wait_for_restyle();
             return;
+        }
+        if self.net_busy() {
+            return self.handle_net_busy(event);
         }
         // Not on a layout from the old font or size either.
         self.wait_for_restyle();
@@ -1677,7 +1689,7 @@ impl<S: Storage> Ui<S> {
                     match closing {
                         Screen::GoTo { .. } => self.mark_chrome(),
                         Screen::LibraryPick(_) | Screen::DeleteBook { .. } => self.mark(Refresh::Partial),
-                        Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => self.mark(Refresh::Screen),
+                        Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Toc { .. } | Screen::Library { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => self.mark(Refresh::Screen),
                     }
                 }
             }
@@ -1707,6 +1719,7 @@ impl<S: Storage> Ui<S> {
             Action::EditBar(edit) => self.edit_bar(edit),
             Action::StepClock(field, delta) => self.step_clock(field, delta),
             Action::SetClock => self.request_clock(),
+            Action::Net(action) => self.act_net(action),
             Action::PullDown => self.show(Overlay::Frontlight, None),
             Action::LightToggle => self.set_light(Light { on: !self.device.light.on, ..self.device.light }),
             // Changing a value turns the light on: that's what the user wants to see.
@@ -1930,7 +1943,7 @@ impl<S: Storage> Ui<S> {
                 let current = self.reader.as_ref().and_then(Reader::toc_index).unwrap_or(0);
                 Screen::Toc { page: (current / TOC_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_)) => other,
         };
         match screen {
             Screen::Library { .. } => {
@@ -1948,7 +1961,7 @@ impl<S: Storage> Ui<S> {
                 self.mark(Refresh::Partial);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Book { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => {}
         }
         if screen == Screen::DateTime {
             self.start_clock_draft();
@@ -1973,9 +1986,12 @@ impl<S: Storage> Ui<S> {
                 let at = self.families.iter().position(|f| f.name == current).unwrap_or(0);
                 Screen::Fonts { page: (at / FONT_ROWS) as u16 }
             }
-            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlKey(_) | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_)) => other,
+            other @ (Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlKey(_) | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_)) => other,
         };
         self.push(screen);
+        if matches!(screen, Screen::Net(_)) {
+            self.open_net();
+        }
         if let Screen::Library { page } = screen {
             self.fill_library_page(page);
         }
@@ -2050,7 +2066,7 @@ impl<S: Storage> Ui<S> {
                 self.flush();
                 self.details = self.details_of(book);
             }
-            Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::Reader | Screen::ReaderMenu | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::LibraryPick(_) | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => {}
         }
     }
 
@@ -2091,7 +2107,7 @@ impl<S: Storage> Ui<S> {
             Command::ReaderMenu => match self.screen() {
                 Screen::Reader => self.act(Action::Menu(true)),
                 Screen::ReaderMenu => self.act(Action::Menu(false)),
-                Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+                Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::Dictionary { .. } | Screen::Lookup { .. } | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::StatusAdd { .. } | Screen::Typography { .. } | Screen::Fonts { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::Stats { .. } | Screen::StatsGoal | Screen::GoTo { .. } | Screen::Toc { .. } | Screen::Library { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => {}
             },
             Command::Frontlight => self.show(Overlay::Frontlight, None),
             Command::Sleep => self.sleep_wanted = true,
@@ -2193,6 +2209,7 @@ impl<S: Storage> Ui<S> {
                 }
                 return;
             }
+            Screen::Net(net::Page::Wifi { page }) => return self.turn_net(page, delta),
             Screen::Toc { page } => {
                 let entries = self.reader.as_ref().map_or(0, |r| r.book().toc().len());
                 let pages = entries.div_ceil(TOC_ROWS).max(1) as u16;
@@ -2237,7 +2254,7 @@ impl<S: Storage> Ui<S> {
                 self.turn(delta);
                 return;
             }
-            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::StatsGoal | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Stub(_) => {}
+            Screen::Home | Screen::Files | Screen::UsbDrive(_) | Screen::Settings | Screen::About | Screen::ReaderDefaults | Screen::StatusBar { .. } | Screen::StatusSlot(_) | Screen::StatusItem { .. } | Screen::StatusWidth { .. } | Screen::Typography { .. } | Screen::ControlKey(_) | Screen::RuledLines | Screen::StatsGoal | Screen::GoTo { .. } | Screen::LibraryPick(_) | Screen::Book { .. } | Screen::DeleteBook { .. } | Screen::Notice | Screen::Power | Screen::SleepAfter | Screen::Display | Screen::RefreshEvery | Screen::DateTime | Screen::Controls { .. } | Screen::ControlPick(_) | Screen::Lock | Screen::Net(_) | Screen::Stub(_) => {}
         }
         self.show_tab(screen.page().saturating_add_signed(delta));
     }
@@ -2371,7 +2388,7 @@ impl<S: Storage> Ui<S> {
             frame.finish()?;
         } else {
             let clock = self.now().and_then(DateTime::from_timestamp);
-            let mut frame = Frame::draw(target).with_battery(battery).with_clock(clock);
+            let mut frame = Frame::draw(target).with_battery(battery).with_clock(clock).with_wifi(self.net.radio_on());
             screens::build(screen, &self.ctx(), &mut frame);
             frame.finish()?;
         }
@@ -3812,7 +3829,7 @@ pub(super) mod tests {
             Screen::StatusAdd { slot: TOP_LEFT, page: 0 },
             Screen::About,
             Screen::DateTime,
-            Screen::Stub(Stub::WiFi),
+            Screen::Net(net::Page::Wifi { page: 0 }),
             Screen::Controls { page: 1 },
             Screen::ControlKey(Key::Next),
             Screen::ControlKey(Key::Power),

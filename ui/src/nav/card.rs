@@ -141,6 +141,7 @@ impl<S: Storage> Ui<S> {
         self.shelf = new.shelf;
         self.library_page = LibraryPage::default();
         self.details = None;
+        self.reread_net();
         if new.device_loaded {
             self.device = self.device_unsaved.merged(&self.device, new.device);
         }

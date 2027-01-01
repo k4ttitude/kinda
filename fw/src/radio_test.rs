@@ -1,21 +1,13 @@
-//! The first device test of the radio (the `radio-test` feature), before
-//! anything is built on it: every `EVERY` it turns the radio on, looks for
-//! networks and turns it off again, and logs the memory that took. Turn
-//! pages meanwhile: the update lines in the log then say whether the radio
-//! holds a phase back ("a phase started N us late") or moves the gate clock.
-//! It names no network in the log, only how many it found.
+//! Figures for the device tests of the radio (the `radio-test` feature): how
+//! much of the radio's heap and of the main stack was ever used. They go to
+//! the log after each job. The stack figure counts from the boot, so first do
+//! what goes deepest: delete `/.kinda/covers/`, then open a library with a PNG
+//! cover and a progressive JPEG one.
 
 use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Timer};
 use esp_alloc::MemoryCapability;
-use esp_hal::peripherals::WIFI;
-use esp_radio::wifi::{WifiController, scan::ScanConfig};
 
-use crate::radio::config;
-
-const EVERY: Duration = Duration::from_secs(15);
-/// A scan of all channels takes about 2 s.
-const SCAN_LIMIT: Duration = Duration::from_secs(10);
 /// What the unused stack is filled with.
 const PAINT: u32 = 0xA5C3_5A3C;
 /// Left unpainted under the caller's frame.
@@ -55,49 +47,30 @@ fn stack_used() -> (usize, usize) {
     (start.addr() - at.addr(), start.addr() - end.addr())
 }
 
-fn internal_free() -> usize {
+fn radio_heap_free() -> usize {
     esp_alloc::HEAP.free_caps(MemoryCapability::Internal.into())
 }
 
-/// Runs for ever beside Kinda's own loops.
-pub async fn run(mut wifi: WIFI<'static>) -> ! {
-    for round in 1u32.. {
-        Timer::after(EVERY).await;
-        let before = internal_free();
-        let mut least = before;
-        let started = Instant::now();
-        match WifiController::new(wifi.reborrow(), config()) {
-            Ok(mut controller) => {
-                let on = started.elapsed().as_millis();
-                least = least.min(internal_free());
-                // Samples the free heap while the scan waits for the radio.
-                let watch = async {
-                    loop {
-                        least = least.min(internal_free());
-                        Timer::after(Duration::from_millis(1)).await;
-                    }
-                };
-                let config = ScanConfig::default();
-                let scan = with_timeout(SCAN_LIMIT, controller.scan_async(&config));
-                let found = match select(scan, watch).await {
-                    Either::First(found) => found,
-                    Either::Second(never) => never,
-                };
-                let scanned = started.elapsed().as_millis();
-                // How many, not which.
-                let found = found.map(|r| r.map(|networks| networks.len()));
-                drop(controller);
-                let off = started.elapsed().as_millis();
-                log::info!("radio test {round}: on in {on} ms, networks {found:?} by {scanned} ms, off by {off} ms");
-            }
-            Err(e) => log::error!("radio test {round}: the radio didn't start: {e:?}"),
+/// Runs `job` and logs what it took. The radio heap's low point is sampled
+/// each ms and while no Kinda code holds the core, so one inside the driver's
+/// start is missed.
+pub async fn measured<T>(job: impl Future<Output = T>) -> T {
+    let before = radio_heap_free();
+    let mut least = before;
+    let watch = async {
+        loop {
+            least = least.min(radio_heap_free());
+            Timer::after(Duration::from_millis(1)).await;
         }
-        let (used, size) = stack_used();
-        log::info!(
-            "radio test {round}: radio heap {before} bytes free before, {least} at the least, {} after; \
-             main stack used up to {used} of {size} bytes",
-            internal_free()
-        );
-    }
-    unreachable!("the rounds don't run out")
+    };
+    let out = match select(job, watch).await {
+        Either::First(out) => out,
+        Either::Second(never) => never,
+    };
+    let (used, size) = stack_used();
+    log::info!(
+        "radio test: radio heap {before} bytes free before, {least} in the lowest sample, {} after; main stack used up to {used} of {size} bytes",
+        radio_heap_free()
+    );
+    out
 }

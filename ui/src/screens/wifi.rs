@@ -1,0 +1,235 @@
+//! Wi-Fi (`15-wifi*.html`): the networks, one network, joining, and what
+//! came of it. The mockups have a switch for the radio; here it's on only
+//! while a job runs, so there's none.
+
+use alloc::string::String;
+
+use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
+
+use super::{foot_note, keyboard, library::button, strip};
+use crate::{
+    gfx::{
+        self, INK, Icon, IconSize,
+        text::{self, Align, Buf},
+    },
+    nav::{
+        Action,
+        net::{ClockNote, Do, Failed, Net, Page, Task, WIFI_ROWS},
+    },
+    net::{Failure, Lock, Network},
+    strings as s,
+    view::{CONTENT_WIDTH, Frame, LEFT},
+};
+
+const BUTTON: u32 = 60;
+/// Above and below the buttons at the foot, and between them.
+const PAD: u32 = 32;
+const BETWEEN: u32 = 16;
+const ROW: u32 = 96;
+
+pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, page: Page) {
+    strip(frame, false);
+    match page {
+        Page::Wifi { page } => networks(frame, net, page),
+        Page::Saved(i) => saved(frame, net, i),
+        Page::Password => password(frame, net),
+        Page::Busy(task) => busy(frame, net, task),
+        Page::Online => online(frame, net),
+        Page::Failed => failed(frame, net),
+    }
+}
+
+/// The saved networks, then those found, `WIFI_ROWS` a page.
+fn networks<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, page: u8) {
+    frame.header(s::WIFI, true);
+    let pages = net.wifi_pages();
+    if pages > 1 {
+        frame.pager(page.into(), pages.into());
+    }
+    let look = if net.found().is_some() { s::WIFI_LOOK_AGAIN } else { s::WIFI_LOOK };
+    buttons(frame, &[(look, None, true, Action::Net(Do::Look))]);
+    let saved = net.networks();
+    let nearby = net.nearby();
+    if saved.is_empty() && nearby.is_empty() {
+        let (title, body) = if net.found().is_some() { (s::WIFI_NONE, s::WIFI_NONE_BODY) } else { (s::WIFI_START, s::WIFI_START_BODY) };
+        frame.empty(Icon::Wifi, title, body);
+        return;
+    }
+    let first = usize::from(page) * WIFI_ROWS;
+    let shown = first..first + WIFI_ROWS;
+    let (mut in_saved, mut in_nearby) = (false, false);
+    for (i, row) in (0..saved.len() + nearby.len()).enumerate().filter(|(i, _)| shown.contains(i)) {
+        let divider = i + 1 < shown.end && i + 1 != saved.len() && i + 1 < saved.len() + nearby.len();
+        if let Some(access) = saved.get(row) {
+            if !core::mem::replace(&mut in_saved, true) {
+                frame.group(s::WIFI_SAVED, None);
+            }
+            // Fits: at most `MAX_SAVED`.
+            network(frame, &access.ssid.name(), None, access.password.is_some(), divider, Do::OpenSaved(i as u8));
+        } else if let Some(&(at, found)) = nearby.get(row - saved.len()) {
+            if !core::mem::replace(&mut in_nearby, true) {
+                frame.group(s::WIFI_NEARBY, None);
+            }
+            network(frame, &found.ssid.name(), Some(found), found.lock != Lock::Open, divider, Do::Pick(at));
+        }
+    }
+}
+
+/// A network's row: its name, then a lock and its signal (`net`).
+fn network<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, name: &str, found: Option<&Network>, locked: bool, divider: bool, does: Do) {
+    let area = frame.take(ROW);
+    let (y, h) = (area.top_left.y, ROW as i32);
+    let mut right = LEFT + CONTENT_WIDTH as i32;
+    if let Some(found) = found {
+        let icon = match found.bars() {
+            3.. => Icon::Signal3,
+            2 => Icon::Signal2,
+            0..=1 => Icon::Signal1,
+        };
+        right -= IconSize::M as i32;
+        frame.icon(icon, IconSize::M, Point::new(right, y + (h - IconSize::M as i32) / 2), INK);
+        right -= 16;
+    }
+    if locked {
+        right -= IconSize::S as i32;
+        frame.icon(Icon::Lock, IconSize::S, Point::new(right, y + (h - IconSize::S as i32) / 2), INK);
+        right -= 16;
+    }
+    let font = &text::REGULAR_30;
+    // Positive: two icons and their gaps are far narrower than the row.
+    frame.text(font, name, Point::new(LEFT, y + (h - font.line_height()) / 2), (right - LEFT) as u32, Align::Left, INK);
+    if divider {
+        frame.paint(|t| gfx::dotted_line(t, LEFT, y + h - 1, CONTENT_WIDTH, INK));
+    }
+    frame.tappable(area, Action::Net(does));
+}
+
+fn saved<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, i: u8) {
+    let Some(access) = net.networks().get(usize::from(i)) else {
+        frame.header(s::WIFI, true);
+        return;
+    };
+    frame.header(&access.ssid.name(), true);
+    frame.facts(&[(s::WIFI_SECURITY, if access.password.is_some() { s::WIFI_WITH_PASSWORD } else { s::WIFI_OPEN }), (s::WIFI_PASSWORD, stored(net, access.password.is_some()))]);
+    buttons(frame, &[(s::WIFI_CONNECT, None, true, Action::Net(Do::Connect(i))), (s::WIFI_FORGET, Some(Icon::Trash), false, Action::Net(Do::Forget(i)))]);
+    foot_note(frame, s::WIFI_CONNECT_NOTE);
+}
+
+/// Where a saved password is.
+fn stored(net: &Net, has_password: bool) -> &'static str {
+    match (has_password, net.can_seal()) {
+        (false, _) => s::WIFI_PASSWORD_NONE,
+        (true, true) => s::WIFI_PASSWORD_SEALED,
+        (true, false) => s::WIFI_PASSWORD_IN_MEMORY,
+    }
+}
+
+/// `Join "Nhà Lan"`.
+fn join_title(net: &Net) -> String {
+    alloc::format!("{} \u{201C}{}\u{201D}", s::WIFI_JOIN, net.joining_name())
+}
+
+fn password<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
+    frame.header(&join_title(net), true);
+    let typed = if net.typed_shown() { keyboard::Typed::Shown } else { keyboard::Typed::Hidden };
+    let message = net.message().unwrap_or(if net.can_seal() { s::PASSWORD_KEPT } else { s::PASSWORD_NOT_KEPT });
+    keyboard::field(frame, s::WIFI_PASSWORD, net.typed(), Some(typed), message);
+    keyboard::keyboard(frame, net.layer(), s::WIFI_JOIN);
+}
+
+fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task: Task) {
+    frame.header(s::WIFI, false);
+    buttons(frame, &[(s::CANCEL, None, true, Action::Net(Do::Cancel))]);
+    match task {
+        Task::Look => frame.empty(Icon::Wifi, s::WIFI_LOOKING, s::WIFI_LOOKING_BODY),
+        Task::Join => {
+            let title = alloc::format!("{} {}", s::WIFI_JOINING, net.joining_name());
+            frame.empty(Icon::Wifi, &title, s::WIFI_JOINING_BODY);
+        }
+    }
+}
+
+fn online<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
+    frame.header(&net.joining_name(), true);
+    let mut address = Buf::<20>::new();
+    if let Some(online) = net.online() {
+        let [a, b, c, d] = online.address;
+        // Fits: at most 15 characters.
+        address.write_cut(format_args!("{a}.{b}.{c}.{d}"));
+    }
+    let (clock, note) = match net.clock_note() {
+        ClockNote::Set => (s::CLOCK_SET, s::WIFI_ONLINE_NOTE),
+        ClockNote::NotSet => (s::CLOCK_NOT_SET, s::CLOCK_SET_FIRST),
+        ClockNote::Odd => (s::CLOCK_LEFT, s::CLOCK_ODD),
+        ClockNote::NoAnswer => (s::CLOCK_LEFT, s::CLOCK_NO_ANSWER),
+        ClockNote::Failed => (s::CLOCK_LEFT, s::CLOCK_FAILED),
+    };
+    frame.facts(&[(s::WIFI_STATUS, s::WIFI_WORKS), (s::WIFI_ADDRESS, address.as_str()), (s::CLOCK, clock)]);
+    buttons(frame, &[(s::DONE, None, true, Action::Back)]);
+    foot_note(frame, note);
+}
+
+fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
+    frame.header(s::WIFI, true);
+    let Some(failed) = net.failed() else { return };
+    // Another try can't change what kind of network it is.
+    if failed != Failed::Unsupported {
+        buttons(frame, &[(s::TRY_AGAIN, None, true, Action::Net(Do::Again))]);
+    }
+    let (title, body) = failure_text(failed);
+    frame.empty(Icon::WifiOff, title, body);
+}
+
+/// A failure's title and what to do about it.
+fn failure_text(failed: Failed) -> (&'static str, &'static str) {
+    match failed {
+        Failed::Unsupported => (s::WIFI_UNSUPPORTED, s::WIFI_UNSUPPORTED_BODY),
+        Failed::Job(why) => match why {
+            Failure::Radio => (s::WIFI_RADIO, s::WIFI_RADIO_BODY),
+            Failure::OutOfReach => (s::WIFI_OUT_OF_REACH, s::WIFI_OUT_OF_REACH_BODY),
+            Failure::Password => (s::WIFI_REFUSED, s::WRONG_PASSWORD),
+            Failure::Refused => (s::WIFI_REFUSED, s::WIFI_REFUSED_BODY),
+            Failure::NoAddress => (s::WIFI_NO_ADDRESS, s::WIFI_NO_ADDRESS_BODY),
+            Failure::TimedOut => (s::WIFI_TIMED_OUT, s::WIFI_TIMED_OUT_BODY),
+        },
+    }
+}
+
+/// Buttons at the foot, one under the other (`actions(col, page)`).
+fn buttons<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, buttons: &[(&str, Option<Icon>, bool, Action)]) {
+    // Fits: two or three buttons.
+    let count = buttons.len() as u32;
+    let area = frame.take_bottom(2 * PAD + count * BUTTON + count.saturating_sub(1) * BETWEEN);
+    let mut y = area.top_left.y + PAD as i32;
+    for &(label, icon, primary, action) in buttons {
+        button(frame, Rectangle::new(Point::new(LEFT, y), Size::new(CONTENT_WIDTH, BUTTON)), label, icon, primary, action);
+        y += (BUTTON + BETWEEN) as i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::view::{EMPTY_LINES, EMPTY_WIDTH};
+
+    #[test]
+    fn every_failure_fits_its_screen() {
+        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut].into_iter().map(Failed::Job).chain([Failed::Unsupported]).collect();
+        for failed in all {
+            let (title, body) = failure_text(failed);
+            assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{failed:?}");
+            assert!(text::BOLD_38.wrap(title, EMPTY_WIDTH as i32, usize::MAX).count() <= 2, "{failed:?}");
+        }
+        for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY] {
+            assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{body}");
+        }
+        for note in [s::WIFI_ONLINE_NOTE, s::CLOCK_SET_FIRST, s::CLOCK_ODD, s::CLOCK_NO_ANSWER, s::CLOCK_FAILED, s::WIFI_CONNECT_NOTE] {
+            assert!(text::REGULAR_26.wrap(note, CONTENT_WIDTH as i32, usize::MAX).count() <= 4, "{note}");
+        }
+        for message in [s::PASSWORD_KEPT, s::PASSWORD_NOT_KEPT, s::WRONG_PASSWORD, s::PASSWORD_LENGTH] {
+            assert!(text::REGULAR_22.wrap(message, CONTENT_WIDTH as i32, usize::MAX).count() <= 3, "{message}");
+        }
+    }
+}

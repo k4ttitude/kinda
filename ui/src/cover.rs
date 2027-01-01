@@ -562,9 +562,10 @@ fn make_boxes(storage: &mut impl Storage, source: &str, hash: u64, boxes: &[(u16
 
 /// The compressed picture of `source`, refusing one over `MAX_SOURCE_BYTES`.
 ///
-/// Never inlined, nor is `decode`: the compiler merged the unzipper's and both
-/// picture decoders' buffers into one 29.6 KB frame in `make_boxes`, under
-/// which the PNG decoder needs 36 KB more. The firmware's stack has about 62 KB.
+/// Never inlined, nor are `decode_jpeg` and `decode_png`: the compiler merged
+/// the unzipper's and both picture decoders' buffers into one 29.6 KB frame in
+/// `make_boxes`, under which the PNG decoder needs 36 KB more. The firmware's
+/// stack has under 70 KB. `tools/stack_use.py` shows how deep it goes.
 #[inline(never)]
 fn read_source(storage: &mut impl Storage, source: &str) -> Result<Vec<u8>, CoverError> {
     if is_image(source) {

@@ -17,6 +17,7 @@ embedded-graphics.workspace = true
 # its own hasher. 0.15 is the copy `fontdue` (build.rs) already puts in the
 # lock files, so the firmware links one hashbrown for it, not two.
 hashbrown = { version = "0.15", default-features = false }
+kinda-net = { path = "../net" }
 libm = "0.2"
 # English hyphenation patterns (hyph-en-us, see THIRD_PARTY) as a compiled
 # trie, about 27 KB of flash; no_std, and no allocation for words up to 45
@@ -33,6 +34,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # Reads glyph outlines and hints them (FreeType's auto-hinter, in Rust).
 skrifa = { version = "0.49", default-features = false, features = ["libm", "autohint_shaping"] }
 # Decode EPUB covers and lock screen images (JPEG, PNG), no_std.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 zune-core = { version = "0.5", default-features = false }
 zune-jpeg = { version = "0.5", default-features = false }
 zune-png = { version = "0.5", default-features = false }

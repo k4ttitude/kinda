@@ -17,6 +17,7 @@ pub mod input;
 pub mod library;
 pub mod light;
 pub mod nav;
+pub mod net;
 mod placeholder;
 pub mod power;
 pub mod reader;

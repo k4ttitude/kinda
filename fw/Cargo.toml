@@ -15,7 +15,8 @@ esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0af
 esp-log = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "log-04"] }
 esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", default-features = false, features = ["esp32s31", "global-allocator", "compat"] }
 # The Wi-Fi driver. `compat` above gives it `malloc` and `free`.
-esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "wifi", "unstable", "log-04"], optional = true }
+esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["esp32s31", "wifi", "unstable", "log-04"] }
+embassy-net = { version = "0.9", default-features = false, features = ["dhcpv4", "dns", "medium-ethernet", "tcp", "udp"] }
 embassy-executor = "0.10"
 embassy-time = "0.5"
 embassy-sync = "0.8"
@@ -26,6 +27,7 @@ embedded-graphics = "0.8"
 kinda-ui = { path = "../ui" }
 kinda-panel = { path = "../panel" }
 kinda-usb = { path = "../usb" }
+kinda-net = { path = "../net" }
 # Only with the `remote` feature.
 kinda-remote = { path = "../remote", optional = true }
 # FAT with long names, reading and writing, no_std. 0.4 is only on GitHub;
@@ -41,8 +43,8 @@ esp32s31 = "=0.4.0"
 [features]
 # A remote control for tests over the serial port, see `src/remote.rs`.
 remote = ["dep:kinda-remote", "kinda-ui/remote", "kinda-usb/write-protect"]
-# The first device test of the Wi-Fi radio, see `src/radio_test.rs`.
-radio-test = ["dep:esp-radio"]
+# Logs the memory each Wi-Fi job took, see `src/radio_test.rs`.
+radio-test = []
 
 [profile.dev]
 opt-level = "s"

@@ -1,0 +1,341 @@
+//! The network as the UI sees it. The UI asks for one `Job` at a time; the
+//! firmware turns the radio on for it, does it, turns the radio off and says
+//! what came of it (`Done`). Passwords are in the jobs, so neither may be
+//! logged beyond its name: `Debug` hides them.
+
+use alloc::{string::String, vec::Vec};
+
+pub use kinda_net::{lockbox::DeviceKey, secret::Secret};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::storage::{Storage, StorageError};
+
+/// The longest network name, in bytes (802.11).
+const MAX_SSID: usize = 32;
+/// WPA passwords: 8 to 63 characters.
+pub const PASSWORD_CHARS: core::ops::RangeInclusive<usize> = 8..=63;
+/// The most networks a look around lists, the strongest first.
+pub const MAX_FOUND: usize = 30;
+/// The most networks kept: joining another forgets the one used longest ago.
+pub const MAX_SAVED: usize = 8;
+
+/// A network's name: bytes, usually UTF-8.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ssid(Vec<u8>);
+
+impl Ssid {
+    /// `None` for a hidden network's empty name, or one too long to be real.
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        (1..=MAX_SSID).contains(&bytes.len()).then(|| Self(bytes.to_vec()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The name to show: what isn't text shows as `?`.
+    pub fn name(&self) -> String {
+        String::from_utf8_lossy(&self.0).chars().map(|c| if c.is_control() || c == char::REPLACEMENT_CHARACTER { '?' } else { c }).collect()
+    }
+}
+
+/// How a network lets devices in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    Open,
+    /// WPA2 or WPA3 with a password.
+    Password,
+    /// WEP or the first WPA, which anyone nearby can break, or a company
+    /// network with user names. Kinda doesn't join these.
+    Unsupported,
+}
+
+/// A network found nearby.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub ssid: Ssid,
+    pub lock: Lock,
+    /// The signal in dBm, as received.
+    pub dbm: i8,
+}
+
+impl Network {
+    /// 1 to 3 bars.
+    pub fn bars(&self) -> u8 {
+        match self.dbm {
+            -60.. => 3,
+            -72.. => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// What it takes to join a network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    pub ssid: Ssid,
+    /// `None` for an open network.
+    pub password: Option<Secret>,
+}
+
+/// What the firmware is asked to do with the radio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// List the networks nearby.
+    Look,
+    /// Join a network and ask for the time, to see that it works.
+    Join(Access),
+}
+
+/// What came of a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Done {
+    Found(Vec<Network>),
+    Joined(Online),
+    Failed(Failure),
+    /// The user stopped it, or Kinda goes to sleep.
+    Stopped,
+}
+
+/// What a network gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Online {
+    /// Kinda's address there (IPv4).
+    pub address: [u8; 4],
+    /// The time in seconds since 1970, UTC, if a time server answered.
+    pub utc: Option<u64>,
+}
+
+/// Why a job didn't work out, as far as the user can do something about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The radio didn't start.
+    Radio,
+    /// The network isn't in reach.
+    OutOfReach,
+    /// The network says no: most likely a wrong password.
+    Password,
+    /// The network didn't let Kinda in for another reason, or dropped it.
+    Refused,
+    /// The network gave no address.
+    NoAddress,
+    /// No end in sight.
+    TimedOut,
+}
+
+/// The network settings on the card: a small JSON file whose private part is
+/// sealed for this device (see `kinda_net::lockbox`).
+const PATH: &str = "/.kinda/network.json";
+/// A file over this isn't Kinda's. Full, it has about 6 KB.
+const MAX_FILE: u64 = 32 << 10;
+
+#[derive(Default, Serialize, Deserialize)]
+struct File {
+    /// See `Settings::zone_min`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zone_min: Option<i16>,
+    /// `Private` as JSON, sealed, in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<String>,
+}
+
+/// What nobody else may read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Private {
+    /// The networks joined, the last one first.
+    #[serde(default)]
+    pub networks: Vec<Access>,
+}
+
+/// The network settings in memory.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// What local time is ahead of UTC, in minutes, learned from the clock
+    /// the user set (`zone_of`).
+    pub zone_min: Option<i16>,
+    pub private: Private,
+    /// The card holds a private part this device can't open: another Kinda's,
+    /// or damaged. Kept until something is saved over it.
+    pub locked: Option<String>,
+}
+
+impl Settings {
+    /// Reads the card. No file, or a damaged one, is empty settings; a card
+    /// error is an error, so nothing gets written over what it hides.
+    pub fn load(storage: &mut impl Storage, key: Option<&DeviceKey>) -> Result<Self, StorageError> {
+        let data = match storage.size(PATH) {
+            Ok(size) if size > MAX_FILE => return Ok(Self::default()),
+            Ok(_) => storage.read(PATH)?,
+            Err(StorageError::NotFound) => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let file: File = serde_json::from_slice(&data).unwrap_or_default();
+        let opened = file.sealed.as_deref().and_then(from_hex).zip(key).and_then(|(sealed, key)| key.open(&sealed)).map(Zeroizing::new);
+        let private = opened.and_then(|json| serde_json::from_slice::<Private>(&json).ok());
+        let locked = if private.is_some() { None } else { file.sealed };
+        Ok(Self { zone_min: file.zone_min, private: private.unwrap_or_default(), locked })
+    }
+
+    /// Writes the card. Without a `key` the private part isn't written: it
+    /// stays in memory until Kinda goes off.
+    pub fn save(&self, storage: &mut impl Storage, key: Option<&DeviceKey>) -> Result<(), StorageError> {
+        let sealed = match key {
+            Some(_) if self.private == Private::default() => self.locked.clone(),
+            Some(key) => {
+                let json = Zeroizing::new(serde_json::to_vec(&self.private).map_err(|_| StorageError::Io)?);
+                Some(to_hex(&key.seal(&json).ok_or(StorageError::Io)?))
+            }
+            None => self.locked.clone(),
+        };
+        let json = serde_json::to_vec(&File { zone_min: self.zone_min, sealed }).map_err(|_| StorageError::Io)?;
+        storage.write(PATH, &json)
+    }
+
+    /// Puts `access` first, in place of what was known of that network.
+    pub fn remember(&mut self, access: Access) {
+        self.forget(&access.ssid);
+        self.private.networks.insert(0, access);
+        self.private.networks.truncate(MAX_SAVED);
+    }
+
+    pub fn forget(&mut self, ssid: &Ssid) {
+        self.private.networks.retain(|n| n.ssid != *ssid);
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let digit = |n: u8| char::from_digit(u32::from(n), 16).unwrap_or('0');
+    bytes.iter().flat_map(|&b| [digit(b >> 4), digit(b & 0xF)]).collect()
+}
+
+fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| char::from(b).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs.iter().map(|&[high, low]| Some(digit(high)? << 4 | digit(low)?)).collect()
+}
+
+/// From 1970 to 2000, where `Timestamp` starts.
+const UNIX_2000_S: u64 = 946_684_800;
+/// Zones are whole quarters of an hour, from 12 hours behind UTC to 14 ahead.
+const QUARTER_S: i64 = 15 * 60;
+const ZONES_S: core::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
+/// How far a clock set by hand may be off and still tell its zone.
+const SLACK_S: i64 = 5 * 60;
+
+/// The zone of a clock that shows `local` (`Timestamp` seconds) while it's
+/// `utc` (seconds since 1970), in minutes. `None` if no zone explains it
+/// within `SLACK_S`: then the clock is wrong, and its zone unknown.
+pub fn zone_of(local: u64, utc: u64) -> Option<i16> {
+    let ahead = i64::try_from(local.checked_add(UNIX_2000_S)?).ok()? - i64::try_from(utc).ok()?;
+    let zone = (ahead + QUARTER_S / 2).div_euclid(QUARTER_S) * QUARTER_S;
+    let fits = ZONES_S.contains(&zone) && (ahead - zone).abs() <= SLACK_S;
+    fits.then(|| i16::try_from(zone / 60).ok()).flatten()
+}
+
+/// The local time (`Timestamp` seconds) in zone `zone_min` at `utc`.
+pub fn local(utc: u64, zone_min: i16) -> Option<u64> {
+    utc.checked_add_signed(i64::from(zone_min) * 60)?.checked_sub(UNIX_2000_S)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::MemStorage;
+
+    fn key(id: u8) -> DeviceKey {
+        DeviceKey::from_chip([id, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [1; 6]).unwrap()
+    }
+
+    fn access(name: &str, password: &str) -> Access {
+        Access { ssid: Ssid::new(name.as_bytes()).unwrap(), password: Some(Secret::from(password)) }
+    }
+
+    #[test]
+    fn settings_come_back_sealed() {
+        let mut card = MemStorage::default();
+        let mut settings = Settings::load(&mut card, Some(&key(1))).unwrap();
+        settings.remember(access("Nhà Lan", "hoa-sen-2024"));
+        settings.zone_min = Some(420);
+        settings.save(&mut card, Some(&key(1))).unwrap();
+        assert_eq!(Settings::load(&mut card, Some(&key(1))).unwrap(), settings);
+        // Nothing of it can be read on the card, not even in hex.
+        let text = String::from_utf8(card.files[PATH].clone()).unwrap();
+        for private in ["hoa-sen", "Lan", &to_hex(b"hoa-sen"), "networks", &to_hex(b"networks")] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
+
+    #[test]
+    fn another_devices_settings_stay_until_something_is_saved_over_them() {
+        let mut card = MemStorage::default();
+        let mut theirs = Settings::default();
+        theirs.remember(access("a", "password1"));
+        theirs.save(&mut card, Some(&key(1))).unwrap();
+        // Read and saved by another Kinda, then by one without a key.
+        for reader in [Some(key(2)), None] {
+            let mut ours = Settings::load(&mut card, reader.as_ref()).unwrap();
+            assert!(ours.private.networks.is_empty() && ours.locked.is_some());
+            ours.zone_min = Some(60);
+            ours.save(&mut card, reader.as_ref()).unwrap();
+            assert_eq!(Settings::load(&mut card, Some(&key(1))).unwrap().private, theirs.private);
+        }
+        // Without a key, a password never reaches the card.
+        let mut ours = Settings::default();
+        ours.remember(access("b", "password2"));
+        let mut empty = MemStorage::default();
+        ours.save(&mut empty, None).unwrap();
+        assert_eq!(empty.files[PATH], b"{}");
+    }
+
+    #[test]
+    fn bad_files_are_empty_settings_and_a_card_error_is_an_error() {
+        let long = alloc::vec![b' '; 40 << 10];
+        for bad in [&b"{"[..], b"[]", b"{\"sealed\":5}", b"{\"sealed\":\"zz\"}", b"{\"sealed\":\"abc\"}", b"{\"zone_min\":99999}", &long] {
+            let settings = Settings::load(&mut MemStorage::with(&[(PATH, bad)]), Some(&key(1))).unwrap();
+            assert_eq!(settings.private, Private::default());
+        }
+        assert_eq!(Settings::load(&mut MemStorage::no_card(), Some(&key(1))), Err(StorageError::NoCard));
+    }
+
+    #[test]
+    fn the_last_network_joined_comes_first_and_old_ones_go() {
+        let mut s = Settings::default();
+        for i in 0..MAX_SAVED + 2 {
+            s.remember(access(&alloc::format!("net {i}"), "password"));
+        }
+        s.remember(access("net 5", "another1"));
+        let names: Vec<String> = s.private.networks.iter().map(|n| n.ssid.name()).collect();
+        assert_eq!(names, ["net 5", "net 9", "net 8", "net 7", "net 6", "net 4", "net 3", "net 2"]);
+        assert_eq!(s.private.networks[0], access("net 5", "another1"));
+        s.forget(&Ssid::new(b"net 9").unwrap());
+        assert_eq!(s.private.networks.len(), MAX_SAVED - 1);
+    }
+
+    #[test]
+    fn names_show_whatever_bytes_they_hold() {
+        assert_eq!(Ssid::new("Nhà Lan".as_bytes()).unwrap().name(), "Nhà Lan");
+        assert_eq!(Ssid::new(b"a\xFFb\nc").unwrap().name(), "a?b?c");
+        assert!(Ssid::new(b"").is_none() && Ssid::new(&[b'a'; 33]).is_none());
+    }
+
+    #[test]
+    fn a_clock_set_by_hand_tells_its_zone() {
+        const UTC: u64 = 1_798_804_800;
+        let at = |ahead: i64| (UTC - UNIX_2000_S).checked_add_signed(ahead).unwrap();
+        for (ahead, zone) in [(7 * 3600, 420), (7 * 3600 + 299, 420), (7 * 3600 - 299, 420), (0, 0), (-9 * 3600 - 1800, -570), (5 * 3600 + 2700 + 60, 345), (14 * 3600, 840), (-12 * 3600, -720)] {
+            assert_eq!(zone_of(at(ahead), UTC), Some(zone), "{ahead}");
+            let back = local(UTC, zone).unwrap();
+            assert!(back.abs_diff(at(ahead)) <= 299);
+        }
+        // Between two quarters, a day off, and years off.
+        for ahead in [7 * 3600 + 450, 24 * 3600, -13 * 3600, 400 * 86_400] {
+            assert_eq!(zone_of(at(ahead), UTC), None, "{ahead}");
+        }
+        assert_eq!((zone_of(u64::MAX, UTC), zone_of(0, u64::MAX), local(5, -1)), (None, None, None));
+    }
+}

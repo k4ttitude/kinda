@@ -5,6 +5,7 @@ mod controls;
 mod datetime;
 mod display;
 mod home;
+mod keyboard;
 mod library;
 pub(crate) mod lookup;
 mod menu;
@@ -17,6 +18,7 @@ mod stats;
 mod statusbar;
 mod typography;
 mod usb_drive;
+mod wifi;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
 
@@ -37,7 +39,7 @@ use crate::{
     gfx::{Icon, INK, text::{self, Align}},
     light::Light,
     library::Library,
-    nav::{Action, Screen, Stub},
+    nav::{Action, Screen, Stub, net::Page as NetPage},
     stats::{Pace, Timestamp, Tracker},
     placeholder as sample,
     fonts,
@@ -96,6 +98,7 @@ pub struct Ctx<'a> {
     pub light: Light,
     /// What the lock screen shows, once worked out.
     pub lock: Option<&'a Lock>,
+    pub net: &'a crate::nav::net::Net,
 }
 
 /// How a screen over the reader's page treats the page.
@@ -246,6 +249,7 @@ pub fn build<D: DrawTarget<Color = Gray4>>(screen: Screen, ctx: &Ctx<'_>, frame:
         Screen::ControlKey(key) => controls::key(frame, ctx.controls, key),
         Screen::ControlPick(setting) => controls::pick(frame, ctx.controls, setting),
         Screen::Lock => power::lock(frame, ctx.lock),
+        Screen::Net(page) => wifi::screen(frame, ctx.net, page),
         Screen::Stub(stub) => self::stub(frame, stub),
     }
 }
@@ -263,7 +267,7 @@ fn notice<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, title: &str, b
 /// would cost a panel update a minute.
 fn strip<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, sample: bool) {
     let time = frame.clock().map(datetime::time_text);
-    frame.strip(time.as_ref().map_or("", text::Buf::as_str), sample::WIFI, sample.then_some(s::PREVIEW_BUILD));
+    frame.strip(time.as_ref().map_or("", text::Buf::as_str), sample.then_some(s::PREVIEW_BUILD));
 }
 
 /// "Kinda 0.1.1", or "Kinda" before the version is set.
@@ -321,7 +325,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
         (s::READER_DEFAULTS, open(Screen::ReaderDefaults)),
         (s::CONTROLS, open(Screen::Controls { page: 0 })),
         (s::POWER, open(Screen::Power)),
-        (s::WIFI, open(Screen::Stub(Stub::WiFi))),
+        (s::WIFI, open(Screen::Net(NetPage::Wifi { page: 0 }))),
         (s::FONTS, open(Screen::Stub(Stub::Fonts))),
         (s::FILE_TRANSFER, open(Screen::Stub(Stub::FileTransfer))),
         (s::ABOUT, open(Screen::About)),
@@ -360,7 +364,6 @@ fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::FileTransfer => (s::FILE_TRANSFER, Icon::Transfer, s::STUB_FILE_TRANSFER),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
-        Stub::WiFi => (s::WIFI, Icon::Wifi, s::STUB_WIFI),
         Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
     }
 }
@@ -376,7 +379,6 @@ mod tests {
             Stub::FileBrowser,
             Stub::FileTransfer,
             Stub::TypographyOption,
-            Stub::WiFi,
             Stub::Fonts,
         ];
         // The empty state's body font (`Frame::empty`).

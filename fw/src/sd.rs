@@ -27,7 +27,8 @@ pub const BLOCK: usize = 512;
 /// Blocks per transfer through the bounce buffer: 16 KiB of internal SRAM, in
 /// the 64 KiB the bootloader leaves. It was 32 KiB among the other statics
 /// until Wi-Fi, whose own statics take 34 KiB, would have left the main stack
-/// half its size.
+/// half its size. Each transfer has about 0.36 ms of its own (worked out from
+/// 11 MB/s at 32 KiB), so a large read may be some 11% slower; not measured.
 pub const BOUNCE_BLOCKS: usize = 32;
 /// The bounce buffer's size.
 pub const BOUNCE_BYTES: usize = BOUNCE_BLOCKS * BLOCK;
@@ -41,7 +42,8 @@ pub fn take_bounce() -> &'static mut Bounce {
     static TAKEN: AtomicBool = AtomicBool::new(false);
     #[esp_hal::ram(reclaimed)]
     static mut BOUNCE: MaybeUninit<Bounce> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Ordering::Relaxed), "the bounce buffer is taken once, at boot");
+    let taken = TAKEN.swap(true, Ordering::Relaxed);
+    assert!(!taken, "the bounce buffer is taken once, at boot");
     let bounce = (&raw mut BOUNCE).cast::<Bounce>();
     // SAFETY: the swap above lets one caller through, ever, so this is the
     // only reference. Zeroed in place (not built on the stack), and a byte

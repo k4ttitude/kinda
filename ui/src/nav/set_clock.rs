@@ -45,8 +45,15 @@ impl<S: Storage> Ui<S> {
     /// says so.
     pub fn clock_written(&mut self, written: bool) {
         let Request::Taken(at) = core::mem::take(&mut self.clock_request) else { return };
+        let from_network = self.network_time_written(written);
         if written {
             self.set_time(Some(at));
+        }
+        if from_network {
+            return;
+        }
+        if written {
+            self.forget_zone();
             if self.screen() == Screen::DateTime {
                 self.act(super::Action::Back);
             }

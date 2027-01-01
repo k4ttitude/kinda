@@ -1,5 +1,9 @@
 //! Every UI string in one place, so a Vietnamese table can be added later.
 
+mod net;
+
+pub use net::*;
+
 pub const SETTINGS: &str = "Settings";
 pub const PAGE: &str = "Page";
 pub const OF: &str = "of";
@@ -199,7 +203,6 @@ pub const USB_FAILED_BODY: &str = "The SD card gave an error or was taken out. P
 pub const STUB_FILE_BROWSER: &str = "The file browser will list every file and folder on the SD card.";
 pub const STUB_FILE_TRANSFER: &str = "File transfer will let you send books to Kinda from a browser on the same Wi-Fi.";
 pub const STUB_TYPOGRAPHY_OPTION: &str = "Focus reading will be a setting on this panel.";
-pub const STUB_WIFI: &str = "Wi-Fi will connect Kinda to your network, to send books and get fonts.";
 pub const STUB_FONTS: &str = "Fonts will let you add and remove reading fonts. To change the font now, open Reader defaults, then Typography.";
 pub const RULED_LINES: &str = "Ruled Lines";
 pub const RULE_STYLE: &str = "Style";
@@ -389,7 +392,7 @@ mod tests {
     #[test]
     fn no_text_users_see_names_a_milestone_or_an_exercise() {
         assert!(names_a_milestone("comes with M4.") && names_a_milestone("exercise 3") && !names_a_milestone("S, M, L"));
-        let shown = [include_str!("strings.rs"), include_str!("placeholder.rs")];
+        let shown = [include_str!("strings.rs"), include_str!("strings/net.rs"), include_str!("placeholder.rs")];
         // Up to the tests, which name what they look for.
         let texts: Vec<String> = shown.iter().filter_map(|source| source.split("#[cfg(test)]").next()).flat_map(literals).collect();
         assert!(texts.iter().any(|t| t == super::COMING_SOON), "the scan finds the strings");
@@ -397,4 +400,3 @@ mod tests {
         assert!(named.is_empty(), "{named:?}");
     }
 }
-
