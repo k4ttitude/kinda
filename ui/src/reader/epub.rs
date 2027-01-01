@@ -10,12 +10,13 @@
 use alloc::{string::String, vec::Vec};
 
 use super::{
-    OpenError, TocEntry,
+    OpenError, Position, TocEntry,
     css::{FontFace, Sheet},
     doc::{Block, BlockKind, Doc, DocBuilder, Face, TextAlign},
     embed::{self, Scheme},
     engine::BookFace,
     nfc,
+    xpointer::{Pointer, Walk},
     xml::{self, Token, Tokenizer, local},
     zip::{Zip, ZipError},
 };
@@ -50,6 +51,9 @@ struct Chapter {
     /// Path in the zip.
     path: String,
     size: u32,
+    /// Its place in the whole spine, from 1: KOReader counts items there that
+    /// Kinda leaves out (`linear="no"`, pictures).
+    fragment: u32,
 }
 
 /// An open EPUB.
@@ -229,7 +233,8 @@ impl Epub {
         let mut title = String::new();
         let mut author = String::new();
         let mut manifest: Vec<ManifestItem> = Vec::new();
-        let mut spine_ids: Vec<String> = Vec::new();
+        // With whether it's part of the book's reading order.
+        let mut spine_ids: Vec<(String, bool)> = Vec::new();
         let mut ncx_id = None;
         // The identifier the package names unique, else the first.
         let (mut uid_id, mut uid, mut first_id) = (None, None, None);
@@ -266,9 +271,9 @@ impl Epub {
                     }
                 }
                 "spine" => ncx_id = attrs.get("toc").map(xml::decoded),
-                "itemref" if attrs.get("linear") != Some("no") => {
+                "itemref" => {
                     if let Some(id) = attrs.get("idref") {
-                        spine_ids.push(xml::decoded(id));
+                        spine_ids.push((xml::decoded(id), attrs.get("linear") != Some("no")));
                     }
                 }
                 _ => {}
@@ -277,9 +282,10 @@ impl Epub {
         let item = |id: &str| manifest.iter().find(|m| m.id == id);
         let chapters: Vec<Chapter> = spine_ids
             .iter()
-            .filter_map(|id| item(id))
-            .filter(|m| m.media.contains("html") || m.media.is_empty())
-            .filter_map(|m| zip.entry(&m.path).map(|e| Chapter { path: m.path.clone(), size: e.size }))
+            .filter_map(|(id, linear)| Some((item(id)?, linear)))
+            .zip(1u32..)
+            .filter(|((m, linear), _)| **linear && (m.media.contains("html") || m.media.is_empty()))
+            .filter_map(|((m, _), fragment)| zip.entry(&m.path).map(|e| Chapter { path: m.path.clone(), size: e.size, fragment }))
             .collect();
         if chapters.is_empty() {
             return Err(OpenError::Format("This EPUB has no chapters."));
@@ -386,15 +392,38 @@ impl Epub {
     /// its compressed and inflated bytes, its text and runs at once.
     pub fn chapter(&self, storage: &mut impl Storage, index: usize) -> Result<Doc, OpenError> {
         let Some(chapter) = self.chapters.get(index) else { return Ok(Doc::default()) };
-        if chapter.size > MAX_CHAPTER {
-            return Err(OpenError::Format("This chapter is too large for Kinda."));
-        }
-        let html = utf8(self.zip.read(storage, &chapter.path)?);
+        let html = self.html(storage, chapter)?;
         let wanted: Vec<&str> =
             self.toc.iter().zip(&self.anchors).filter(|(e, _)| e.chapter as usize == index).filter_map(|(_, a)| a.as_deref()).collect();
         let mut doc = xhtml_doc(&html, &self.sheet, &wanted);
         doc.english = self.english;
         Ok(doc)
+    }
+
+    fn html(&self, storage: &mut impl Storage, chapter: &Chapter) -> Result<String, OpenError> {
+        if chapter.size > MAX_CHAPTER {
+            return Err(OpenError::Format("This chapter is too large for Kinda."));
+        }
+        Ok(utf8(self.zip.read(storage, &chapter.path)?))
+    }
+
+    /// The XPointer KOReader has for `at` (see `xpointer`). Parses the chapter.
+    pub fn pointer(&self, storage: &mut impl Storage, at: Position) -> Result<Option<String>, OpenError> {
+        let Some(chapter) = self.chapters.get(at.chapter as usize) else { return Ok(None) };
+        let mut walk = Walk::to_pointer(at.offset, chapter.fragment);
+        xhtml_doc_with(&self.html(storage, chapter)?, &self.sheet, &[], Some(&mut walk));
+        Ok(walk.pointer())
+    }
+
+    /// Where KOReader's `pointer` is. `None` if this book has no such place,
+    /// or Kinda leaves that part of it out.
+    pub fn find_pointer(&self, storage: &mut impl Storage, pointer: &str) -> Result<Option<Position>, OpenError> {
+        let Some(pointer) = Pointer::parse(pointer) else { return Ok(None) };
+        let Some((index, chapter)) = self.chapters.iter().enumerate().find(|(_, c)| c.fragment == pointer.fragment) else { return Ok(None) };
+        let mut walk = Walk::to_offset(pointer);
+        xhtml_doc_with(&self.html(storage, chapter)?, &self.sheet, &[], Some(&mut walk));
+        // Fits: a spine has far fewer items.
+        Ok(walk.offset().map(|offset| Position { chapter: index as u32, offset }))
     }
 }
 
@@ -598,8 +627,13 @@ fn em16_to_line16(v: u16) -> u16 {
 
 /// Parses XHTML into a `Doc`. `wanted` lists the element ids whose text
 /// offsets the contents need; they land in `Doc::anchors`.
-#[expect(clippy::too_many_lines, reason = "one pass over the tokens with shared state; splitting it is a change of its own")]
 pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
+    xhtml_doc_with(html, sheet, wanted, None)
+}
+
+/// `xhtml_doc`, with a `walk` that goes along to find a place.
+#[expect(clippy::too_many_lines, reason = "one pass over the tokens with shared state; splitting it is a change of its own")]
+pub(super) fn xhtml_doc_with(html: &str, sheet: &Sheet, wanted: &[&str], mut walk: Option<&mut Walk>) -> Doc {
     let mut b = DocBuilder::new();
     let mut stack: Vec<Open> = Vec::with_capacity(32);
     let mut top = ROOT;
@@ -626,13 +660,22 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                     b.push_raw(m.as_str());
                     marker = None;
                 }
-                push_text(&mut b, text, top.pre);
+                match walk.as_deref_mut() {
+                    Some(walk) => walk.text(&mut b, text, top.pre, raw),
+                    None => push_text(&mut b, text, top.pre),
+                }
             }
             Token::Start { name, attrs, empty } => {
                 let tag = Tag::new(name);
                 let tag_str = tag.as_str();
+                if let Some(walk) = walk.as_deref_mut() {
+                    walk.start(name, is_block(tag_str) || tag_str == "hr", empty);
+                }
                 if matches!(tag_str, "head" | "script" | "style" | "title") && !empty {
                     tokens.skip_element(name);
+                    if let Some(walk) = walk.as_deref_mut() {
+                        walk.end(name);
+                    }
                     continue;
                 }
                 for key in ["id", "name"] {
@@ -653,6 +696,9 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
                 if decl.hidden == Some(true) {
                     if !empty {
                         tokens.skip_element(name);
+                        if let Some(walk) = walk.as_deref_mut() {
+                            walk.end(name);
+                        }
                     }
                     continue;
                 }
@@ -750,6 +796,9 @@ pub fn xhtml_doc(html: &str, sheet: &Sheet, wanted: &[&str]) -> Doc {
             }
             Token::End { name } => {
                 let tag = Tag::new(name);
+                if let Some(walk) = walk.as_deref_mut() {
+                    walk.end(name);
+                }
                 // Close up to the matching open element; ignore stray ends.
                 let Some(i) = stack.iter().rposition(|o| o.tag == tag) else { continue };
                 let mut ended_block = false;

@@ -19,6 +19,7 @@ pub(crate) mod nfc;
 pub mod progress;
 pub mod txt;
 mod word;
+mod xpointer;
 pub(crate) mod xml;
 pub(crate) mod zip;
 
@@ -225,6 +226,24 @@ impl Book {
         match &self.format {
             Format::Txt(t) => Ok(t.chapter(index)),
             Format::Epub(e) => e.chapter(storage, index),
+        }
+    }
+
+    /// The XPointer KOReader has for `at` (see `xpointer`). Parses the
+    /// chapter again. `None` for a TXT: KOReader makes up markup for those.
+    pub fn pointer(&self, storage: &mut impl Storage, at: Position) -> Result<Option<String>, OpenError> {
+        match &self.format {
+            Format::Txt(_) => Ok(None),
+            Format::Epub(e) => e.pointer(storage, at),
+        }
+    }
+
+    /// Where KOReader's `pointer` is in this book, `None` if it can't be
+    /// told. Parses that chapter.
+    pub fn find_pointer(&self, storage: &mut impl Storage, pointer: &str) -> Result<Option<Position>, OpenError> {
+        match &self.format {
+            Format::Txt(_) => Ok(None),
+            Format::Epub(e) => e.find_pointer(storage, pointer),
         }
     }
 

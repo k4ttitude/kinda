@@ -256,6 +256,12 @@ impl DocBuilder {
         }
     }
 
+    /// How long the chapter's text is so far, in bytes.
+    pub fn text_len(&self) -> u32 {
+        // Fits: a chapter is a few MB at most (`MAX_CHAPTER`).
+        self.doc.text.len() as u32
+    }
+
     /// Ends the open block. Empty blocks are dropped, but the space they
     /// asked for carries over to the next block.
     pub fn end_block(&mut self) {

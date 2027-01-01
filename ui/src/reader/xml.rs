@@ -126,7 +126,9 @@ impl<'a> Iterator for Tokenizer<'a> {
             // anything else ("a < b", "<3") is text.
             if !rest.as_bytes().get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?' | b'_')) {
                 self.pos += 1;
-                return Some(Token::Text("<"));
+                // A part of `s`, as all text is: `xpointer::Walk` tells by
+                // its place whether it goes on from the text before.
+                return Some(Token::Text(&rest[..1]));
             }
             // Comments, CDATA, doctypes and processing instructions.
             for (open, close, keep) in [("<!--", "-->", false), ("<![CDATA[", "]]>", true), ("<!", ">", false), ("<?", "?>", false)] {

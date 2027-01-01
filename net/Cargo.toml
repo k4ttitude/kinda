@@ -16,5 +16,21 @@ hmac = { version = "0.12", default-features = false }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
+# HTTPS, with the `tls` feature.
+log = { version = "0.4", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["tls12"], optional = true }
+# Alpha, but what it adds is thin: it hands `rustls` the RustCrypto project's
+# own AES, ChaCha20, SHA-2, elliptic curves and RSA.
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[features]
+# The firmware and the emulator turn it on. `kinda-ui` does without.
+tls = ["dep:log", "dep:rustls", "dep:rustls-rustcrypto", "dep:webpki-roots"]
+
+[dev-dependencies]
+# The tests have a TLS server in them, which needs `std`.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+
 [lints]
 workspace = true
