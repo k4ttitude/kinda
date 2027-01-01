@@ -15,7 +15,7 @@ use crate::{
     },
     nav::{
         Action, Screen,
-        get_fonts::{GET_ROWS, is_installed},
+        get_fonts::{GET_ROWS, is_installed, lacks_vietnamese},
         net::{Do, Net, Page},
     },
     net::{ConnectError, Failure, FontError, net_fonts::OFFERS},
@@ -35,14 +35,20 @@ const BUTTON: u32 = 60;
 const SAMPLE: Size = Size::new(400, 40);
 
 /// A line in each font, as ink: two pixels a byte, 15 is black.
-static SAMPLES: [(&str, &[u8]); 7] = [
+static SAMPLES: [(&str, &[u8]); 13] = [
+    ("Atkinson Hyperlegible", include_bytes!("../../fonts/samples/AtkinsonHyperlegible.bin")),
     ("Crimson Pro", include_bytes!("../../fonts/samples/CrimsonPro.bin")),
     ("EB Garamond", include_bytes!("../../fonts/samples/EBGaramond.bin")),
+    ("IBM Plex Serif", include_bytes!("../../fonts/samples/IBMPlexSerif.bin")),
     ("Literata", include_bytes!("../../fonts/samples/Literata.bin")),
     ("Lora", include_bytes!("../../fonts/samples/Lora.bin")),
     ("Merriweather", include_bytes!("../../fonts/samples/Merriweather.bin")),
+    ("Noto Sans", include_bytes!("../../fonts/samples/NotoSans.bin")),
     ("Noto Serif", include_bytes!("../../fonts/samples/NotoSerif.bin")),
+    ("Source Sans 3", include_bytes!("../../fonts/samples/SourceSans3.bin")),
     ("Source Serif 4", include_bytes!("../../fonts/samples/SourceSerif4.bin")),
+    ("Spectral", include_bytes!("../../fonts/samples/Spectral.bin")),
+    ("Vollkorn", include_bytes!("../../fonts/samples/Vollkorn.bin")),
 ];
 
 pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<'_>, get: bool, page: u8) {
@@ -89,7 +95,10 @@ fn tabs<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, get: bool) {
 fn installed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle, families: &[Family], at: usize) {
     let Some(family) = families.get(at) else { return };
     let builtin = matches!(family.faces[0], Some(Source::Builtin(_)));
-    let what = if builtin { format!("{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES) } else { format!("{} {}", family.styles(), s::STYLES) };
+    let mut what = if builtin { format!("{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES) } else { format!("{} {}", family.styles(), s::STYLES) };
+    if lacks_vietnamese(&family.name) {
+        what += s::FONT_NO_VIETNAMESE;
+    }
     lines(frame, area, CONTENT_WIDTH, &family.name, &what);
     sample(frame, area, &family.name);
 }
@@ -100,7 +109,10 @@ fn offer<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, area: Rectangle
     let failed = net.font_failed().filter(|&(failed, _)| usize::from(failed) == at).map(|(_, why)| why);
     let what = match failed {
         Some(_) => String::from(s::FONT_NOT_GOT),
-        None => format!("{} {} · {}", offer.files.len(), s::STYLES, megabytes(offer.size())),
+        None => {
+            let vietnamese = if offer.vietnamese { "" } else { s::FONT_NO_VIETNAMESE };
+            format!("{} {} · {}{vietnamese}", offer.files.len(), s::STYLES, megabytes(offer.size()))
+        }
     };
     lines(frame, area, CONTENT_WIDTH - SIDE - 16, offer.name, &what);
     match failed {
@@ -182,6 +194,19 @@ mod tests {
     fn a_busy_server_isnt_taken_for_another_file() {
         for (status, text) in [(429, s::FONT_BUSY), (500, s::FONT_BUSY), (503, s::FONT_BUSY), (404, s::FONT_MISSING), (302, s::FONT_MISSING)] {
             assert_eq!(reason(Failure::Font(FontError::Status(status))), text, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_vietnamese_says_so_in_its_row() {
+        let lacking: alloc::vec::Vec<&str> = OFFERS.iter().filter(|o| !o.vietnamese).map(|o| o.name).collect();
+        assert_eq!(lacking, ["Atkinson Hyperlegible"]);
+        assert!(lacks_vietnamese("Atkinson Hyperlegible") && !lacks_vietnamese("Lora") && !lacks_vietnamese("My own font"));
+        // The longest line beside the button, and the longest name.
+        let room = (CONTENT_WIDTH - SIDE - 16) as i32;
+        assert!(text::REGULAR_26.width(&format!("4 {} · 9.9 MB{}", s::STYLES, s::FONT_NO_VIETNAMESE)) <= room);
+        for offer in OFFERS {
+            assert!(text::BOLD_30.width(offer.name) <= room, "{}", offer.name);
         }
     }
 

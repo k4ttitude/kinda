@@ -29,6 +29,9 @@ pub struct Offer {
     pub name: &'static str,
     /// Regular, italic, bold, bold italic.
     pub files: [File; 4],
+    /// It has every Vietnamese letter. Without one, a Vietnamese book shows
+    /// '?' in its place.
+    pub vietnamese: bool,
 }
 
 pub struct File {

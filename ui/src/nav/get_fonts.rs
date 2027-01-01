@@ -15,6 +15,12 @@ use crate::{
     storage::{Storage, StorageError},
 };
 
+/// Whether `family` is one of Kinda's downloads that has no Vietnamese
+/// letters. Other fonts on the card aren't looked at.
+pub fn lacks_vietnamese(family: &str) -> bool {
+    OFFERS.iter().any(|offer| offer.name == family && !offer.vietnamese)
+}
+
 /// Families a page (150 px rows).
 pub const GET_ROWS: usize = 5;
 /// The styles of a whole family.
@@ -186,7 +192,7 @@ mod tests {
         ui.net_done(Done::Failed(Failure::TimedOut));
         assert_eq!((ui.screen(), ui.net.font_failed), (Screen::Net(Page::Fonts { get: true, page: 0 }), Some((0, Failure::TimedOut))));
         let files: Vec<&str> = ui.storage.files.keys().map(String::as_str).filter(|p| !p.ends_with(".json")).collect();
-        assert_eq!(files, [format!("{FONT_DIR}/CrimsonPro/CrimsonPro-Regular.ttf")]);
+        assert_eq!(files, [format!("{FONT_DIR}/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf")]);
         press(&mut ui, Action::Net(Do::GetFont(0)));
         assert_eq!((missing(&mut ui), ui.net.font_failed), ([false, true, true, true], None));
         ui.net_done(Done::Stopped);
@@ -240,9 +246,9 @@ mod tests {
     #[test]
     fn a_retry_finds_what_came_under_another_name() {
         let mut ui = opened(true);
-        let file = |name: &str| format!("{FONT_DIR}/CrimsonPro/{name}");
-        ui.storage.files.insert(file("CrimsonPro-Regular.ttf"), b"another version".to_vec());
-        ui.storage.files.insert(file("CrimsonPro-Regular (2).ttf"), alloc::vec![0; OFFERS[0].files[0].size as usize]);
+        let file = |name: &str| format!("{FONT_DIR}/AtkinsonHyperlegible/{name}");
+        ui.storage.files.insert(file("AtkinsonHyperlegible-Regular.ttf"), b"another version".to_vec());
+        ui.storage.files.insert(file("AtkinsonHyperlegible-Regular (2).ttf"), alloc::vec![0; OFFERS[0].files[0].size as usize]);
         press(&mut ui, Action::Net(Do::GetFont(0)));
         assert_eq!(missing(&mut ui), [false, true, true, true]);
     }
@@ -250,7 +256,7 @@ mod tests {
     #[test]
     fn nothing_of_the_users_is_replaced() {
         let mut ui = opened(true);
-        let path = format!("{FONT_DIR}/CrimsonPro/CrimsonPro-Regular.ttf");
+        let path = format!("{FONT_DIR}/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf");
         ui.storage.files.insert(path.clone(), b"mine".to_vec());
         press(&mut ui, Action::Net(Do::GetFont(0)));
         assert_eq!(missing(&mut ui), [true; 4]);

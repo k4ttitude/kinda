@@ -420,6 +420,8 @@ mod tests {
         let families = kinda_ui::fonts::families(ui.storage_mut());
         for offer in net_fonts::OFFERS {
             assert!(kinda_ui::nav::get_fonts::is_installed(offer, &families), "{}", offer.name);
+            let family = families.iter().find(|f| f.name == offer.name).expect("just seen");
+            assert!(kinda_ui::reader::engine::FontEngine::load(ui.storage_mut(), family).is_ok(), "{} doesn't load", offer.name);
         }
         std::fs::remove_dir_all(&dir).expect("removed");
     }

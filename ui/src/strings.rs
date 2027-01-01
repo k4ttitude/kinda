@@ -132,6 +132,8 @@ pub const PREVIEW_PARAGRAPHS: [&str; 2] = [
 pub const LINES: &str = "lines";
 pub const STYLES: &str = "styles";
 pub const BUILT_IN: &str = "Built in";
+/// After a font's other facts.
+pub const FONT_NO_VIETNAMESE: &str = " · No Vietnamese";
 pub const FONT_FAILED: &str = "This font didn't load. The file may be damaged, too large, or not a TTF or OTF font.";
 pub const CANT_LOAD_FONT: &str = "Can't load this font";
 

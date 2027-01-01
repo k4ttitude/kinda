@@ -12,7 +12,7 @@ use crate::{
     SCREEN_SIZE,
     fonts::{self, Family},
     gfx::text::Buf,
-    nav::{Action, FONT_ROWS, Screen, Stepped, Stub},
+    nav::{Action, FONT_ROWS, Screen, Stepped, Stub, get_fonts::lacks_vietnamese},
     reader::{
         doc::{Block, DocBuilder},
         engine::{DARKNESS_STEP, FontEngine, Hinting, Render},
@@ -128,7 +128,8 @@ pub fn font_list<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, familie
         if builtin {
             sub.write_cut(format_args!("{} · {} {}", s::BUILT_IN, family.styles(), s::STYLES))
         } else {
-            sub.write_cut(format_args!("{} {}", family.styles(), s::STYLES))
+            let vietnamese = if lacks_vietnamese(&family.name) { s::FONT_NO_VIETNAMESE } else { "" };
+            sub.write_cut(format_args!("{} {}{vietnamese}", family.styles(), s::STYLES))
         }
         let row = Row::choice(&family.name, Action::PickFont((first + i) as u16), family.name == current).sub(sub.as_str());
         frame.row(&row, i + 1 < shown.len());
