@@ -117,6 +117,7 @@ impl<S: Storage> Ui<S> {
                 }
             }
         }
+        self.drop_old_part();
         true
     }
 

@@ -62,7 +62,9 @@ impl Trust {
             .map_err(|_| ConnectError::Secure)?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        // A job makes two connections at most.
+        // A sync makes two connections at most, and a font four. Whether the
+        // full handshakes take long enough to be worth resuming isn't known:
+        // it needs the device.
         config.resumption = Resumption::disabled();
         Ok(Self(Arc::new(config)))
     }

@@ -116,11 +116,20 @@ impl<S: Storage> Ui<S> {
         }
     }
 
-    /// Whether a file is arriving, so the screen isn't drawn: the radio works
-    /// hardest then. An answer to the user's own input doesn't wait. A change
-    /// of the battery does, and may be drawn between two files.
+    /// Whether the screen isn't drawn for now, as the radio is on.
+    ///
+    /// While a font downloads, all of the time: nothing on its screen changes,
+    /// and what else does (the battery) is drawn after it. File transfer has
+    /// to show its address, so there it's until that's known, and while a file
+    /// arrives, when the radio works hardest. An answer to the user's own
+    /// input doesn't wait for the file. A change of the battery does, and may
+    /// be drawn between two files.
     pub fn holds_draws(&self) -> bool {
-        self.net.transfer.coming.is_some() && !self.net.transfer.answering
+        if !self.net.job_runs() {
+            return false;
+        }
+        let transfer = &self.net.transfer;
+        self.is_getting_font() || transfer.url.is_empty() || transfer.coming.is_some() && !transfer.answering
     }
 
     /// An input is answered on the transfer screen, if it changed anything.
@@ -221,8 +230,8 @@ impl<S: Storage> Ui<S> {
         self.storage.remove(PART).unwrap_or(());
     }
 
-    /// Deletes what a power cut left of a file. Call it at the start, unless
-    /// the battery is too low to write.
+    /// Deletes what a power cut, or a card pulled out, left of a file. Call it
+    /// at the start, unless the battery is too low to write.
     pub fn drop_old_part(&mut self) {
         if self.storage.size(PART).is_ok() {
             self.drop_part();
@@ -240,12 +249,24 @@ impl<S: Storage> Ui<S> {
         }
     }
 
+    /// Whether `dir` has a file of `size` bytes called `name`, or that with a
+    /// number, as `free_path` gives it.
+    pub(super) fn has_file(&mut self, dir: &str, name: &str, size: u64) -> bool {
+        for n in 1..=MAX_SAME {
+            match self.storage.size(&numbered(dir, name, n)) {
+                Ok(found) if found == size => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     /// A path in `dir` for a file called `name`, with a number if there's one
     /// of that name already.
     pub(super) fn free_path(&mut self, dir: &str, name: &str) -> Result<String, StorageError> {
-        let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
         for n in 1..=MAX_SAME {
-            let path = if n == 1 { format!("{dir}/{name}") } else { format!("{dir}/{stem} ({n}).{extension}") };
+            let path = numbered(dir, name, n);
             match self.storage.size(&path) {
                 Err(StorageError::NotFound) => return Ok(path),
                 Ok(_) | Err(StorageError::TooBig) => {}
@@ -254,6 +275,12 @@ impl<S: Storage> Ui<S> {
         }
         Err(StorageError::Io)
     }
+}
+
+/// "/Books/Dune.epub", or "/Books/Dune (2).epub" for the second of that name.
+fn numbered(dir: &str, name: &str, n: u32) -> String {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    if n == 1 { format!("{dir}/{name}") } else { format!("{dir}/{stem} ({n}).{extension}") }
 }
 
 /// `name`, from a browser, as one a FAT card takes and Kinda lists. `None` if
@@ -320,6 +347,22 @@ mod tests {
             ui.upload_piece(piece)?;
         }
         ui.upload_end()
+    }
+
+    #[test]
+    fn a_card_put_back_keeps_no_half_file() {
+        let mut ui = running(MemStorage::default());
+        ui.upload_begin("a.epub", 9).unwrap();
+        ui.upload_piece(b"half").unwrap();
+        ui.storage.out = true;
+        assert_eq!(ui.upload_piece(b"more"), Err(Refusal::Card));
+        ui.net_done(Done::Stopped);
+        ui.card_gone();
+        let mut card = core::mem::take(&mut ui.storage);
+        card.out = false;
+        assert!(card.files.contains_key(PART));
+        assert!(ui.card_came(card, super::super::Came::Same));
+        assert!(!ui.storage.files.contains_key(PART));
     }
 
     #[test]

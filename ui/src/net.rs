@@ -3,7 +3,7 @@
 //! what came of it (`Done`). Passwords are in the jobs, so neither may be
 //! logged beyond its name: `Debug` hides them.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 pub use kinda_net::{
     fonts::{self as net_fonts, FontError},
@@ -104,7 +104,7 @@ pub enum Job {
     Serve { networks: Vec<Access> },
     /// Join one of `networks` and get the `missing` files of family `offer`
     /// (`net_fonts::OFFERS`). The `upload_` calls take them.
-    Fonts { networks: Vec<Access>, offer: u8, missing: Box<[bool; 4]>, utc: Option<u64> },
+    Fonts { networks: Vec<Access>, offer: u8, missing: [bool; 4], utc: Option<u64> },
 }
 
 /// What came of a job.

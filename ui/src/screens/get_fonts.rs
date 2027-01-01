@@ -153,6 +153,8 @@ fn reason(why: Failure) -> &'static str {
         Failure::Font(FontError::Connect(ConnectError::Certificate | ConnectError::Secure)) => s::FONT_NO_TRUST,
         Failure::Font(FontError::Connect(ConnectError::Date | ConnectError::NoClock)) => s::FONT_CLOCK,
         Failure::Font(FontError::Http(_)) => s::FONT_DROPPED,
+        // Too many downloads from this address, or trouble of its own.
+        Failure::Font(FontError::Status(429 | 500..)) => s::FONT_BUSY,
         Failure::Font(FontError::Status(_) | FontError::Changed) => s::FONT_CHANGED,
         Failure::Font(FontError::Card) => s::FONT_CARD,
         Failure::Radio | Failure::Sync(_) | Failure::Idle | Failure::Guessed => s::FONT_RADIO,
@@ -179,7 +181,7 @@ mod tests {
         assert_eq!((megabytes(600_148).as_str(), megabytes(2_995_620).as_str()), ("0.6 MB", "2.9 MB"));
         use ConnectError as C;
         let font = [C::Name, C::Refused, C::Certificate, C::Date, C::Secure, C::NoClock].map(FontError::Connect);
-        let font = font.into_iter().chain([FontError::Http(HttpError::Lost), FontError::Status(404), FontError::Changed, FontError::Card]).map(Failure::Font);
+        let font = font.into_iter().chain([FontError::Http(HttpError::Lost), FontError::Status(404), FontError::Status(429), FontError::Changed, FontError::Card]).map(Failure::Font);
         for why in font.chain([Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut]) {
             assert!(text::REGULAR_26.width(reason(why)) <= CONTENT_WIDTH as i32, "{}", reason(why));
         }

@@ -56,6 +56,7 @@ def check(family, style, data):
         font["OS/2"].fsType & 2 and "it may not be embedded",
         missing and f"it lacks {''.join(sorted(missing))}",
         "fvar" in font and "it's a variable font",
+        bool(font["OS/2"].fsSelection & 1) != ("It" in style) and "it has another slant",
         font["OS/2"].usWeightClass != (700 if "Bold" in style else 400) and "it has another weight",
     ]
     if problems := [p for p in problems if p]:

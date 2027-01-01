@@ -3,7 +3,7 @@
 //! way uploads do (`transfer`): written aside first, and named only once
 //! they're whole and checked.
 
-use alloc::{boxed::Box, format, string::String};
+use alloc::{format, string::String};
 
 use super::{
     Refresh, Screen, Ui,
@@ -25,9 +25,13 @@ pub fn is_installed(offer: &Offer, families: &[Family]) -> bool {
     families.iter().any(|f| f.name == offer.name && f.styles() == STYLES)
 }
 
-/// How many pages a tab has.
-fn pages(get: bool, families: &[Family]) -> u8 {
-    let rows = if get { OFFERS.len() } else { families.len() };
+/// How many pages a tab has. Without a network there's nothing to get.
+fn pages(get: bool, online: bool, families: &[Family]) -> u8 {
+    let rows = match (get, online) {
+        (false, _) => families.len(),
+        (true, true) => OFFERS.len(),
+        (true, false) => 0,
+    };
     // Saturates: nobody has 1,000 font families.
     u8::try_from(rows.div_ceil(GET_ROWS).max(1)).unwrap_or(u8::MAX)
 }
@@ -45,7 +49,7 @@ impl<S: Storage> Ui<S> {
 
     /// Shows page `page` of the installed fonts, or of those to get.
     pub(super) fn show_fonts(&mut self, get: bool, page: u8) {
-        let page = page.min(pages(get, &self.families) - 1);
+        let page = page.min(pages(get, !self.net.networks().is_empty(), &self.families) - 1);
         if self.screen() != Screen::Net(Page::Fonts { get, page }) {
             self.replace_net(Page::Fonts { get, page });
             self.mark(Refresh::Screen);
@@ -53,7 +57,11 @@ impl<S: Storage> Ui<S> {
     }
 
     pub(super) fn get_font(&mut self, at: u8) {
+        // Afresh: a card that gave an error once lists nothing, and everything
+        // would be downloaded again.
+        self.list_fonts();
         if OFFERS.get(usize::from(at)).is_none_or(|offer| is_installed(offer, &self.families)) {
+            self.mark(Refresh::Screen);
             return;
         }
         self.net.font_failed = None;
@@ -71,14 +79,14 @@ impl<S: Storage> Ui<S> {
         let folder = folder(offer);
         let mut missing = [false; STYLES];
         for (missing, file) in missing.iter_mut().zip(&offer.files) {
-            *missing = self.storage.size(&format!("{folder}/{}", file.name())) != Ok(file.size.into());
+            *missing = !self.has_file(&folder, file.name(), file.size.into());
         }
         if missing == [false; STYLES] {
             // All there, and still Kinda can't read them: once more.
             missing = [true; STYLES];
         }
         let utc = self.now().and_then(|now| utc_of(now.0, self.net.zone_min()));
-        Ok(Job::Fonts { networks, offer: at, missing: Box::new(missing), utc })
+        Ok(Job::Fonts { networks, offer: at, missing, utc })
     }
 
     /// Where the file called `name` goes, if a font job runs.
@@ -100,7 +108,11 @@ impl<S: Storage> Ui<S> {
             self.net.font_failed = why.map(|why| (at, why));
         }
         self.net.forget_ask();
-        self.list_fonts();
+        // Not on the way to sleep: it reads from every font file. The next
+        // opening lists them.
+        if !self.sleep_wanted {
+            self.list_fonts();
+        }
     }
 }
 
@@ -117,7 +129,10 @@ mod tests {
         *,
     };
     use crate::{
+        Event, Key,
+        input::Swipe,
         net::{Access, Change, Done, Ssid},
+        statusbar::Battery,
         storage::MemStorage,
     };
 
@@ -139,7 +154,7 @@ mod tests {
         rendered(ui);
         let Some(Job::Fonts { networks, offer: 0, missing, .. }) = ui.take_net_job() else { panic!("a font job") };
         assert_eq!(networks.len(), 1);
-        *missing
+        missing
     }
 
     /// A file of the first family arrives: Literata's data under its name.
@@ -159,7 +174,7 @@ mod tests {
         arrives(&mut ui, 0, &alloc::vec![0; OFFERS[0].files[0].size as usize]);
         // No panel update while the radio is on, however long it takes.
         ui.tick(60_000);
-        assert_eq!(rendered(&mut ui), None);
+        assert!(ui.holds_draws());
         ui.upload_begin(OFFERS[0].files[1].name(), 9).unwrap();
         ui.upload_piece(b"half").unwrap();
         ui.net_done(Done::Failed(Failure::TimedOut));
@@ -170,6 +185,36 @@ mod tests {
         assert_eq!((missing(&mut ui), ui.net.font_failed), ([false, true, true, true], None));
         ui.net_done(Done::Stopped);
         assert_eq!((ui.screen(), ui.net.font_failed), (Screen::Net(Page::Fonts { get: true, page: 0 }), None));
+    }
+
+    /// The screen shows nothing of it, so all else can wait.
+    #[test]
+    fn nothing_is_drawn_while_a_font_downloads() {
+        let mut ui = opened(true);
+        press(&mut ui, Action::Net(Do::GetFont(0)));
+        assert!(!ui.holds_draws(), "the screen that says so comes first");
+        missing(&mut ui);
+        let battery = |ui: &mut Ui, percent, charging| ui.set_battery(Some(Battery { percent, charging }));
+        battery(&mut ui, 5, false);
+        assert!(ui.holds_draws(), "joining");
+        arrives(&mut ui, 0, b"a font");
+        battery(&mut ui, 5, true);
+        ui.handle(Event::Swipe(Swipe::Left));
+        assert!(ui.holds_draws(), "between two files");
+        ui.handle(Event::Key(Key::Home));
+        assert!(ui.net_stopping() && ui.holds_draws());
+        ui.net_done(Done::Stopped);
+        assert!(!ui.holds_draws() && rendered(&mut ui).is_some());
+    }
+
+    #[test]
+    fn a_retry_finds_what_came_under_another_name() {
+        let mut ui = opened(true);
+        let file = |name: &str| format!("{FONT_DIR}/CrimsonPro/{name}");
+        ui.storage.files.insert(file("CrimsonPro-Regular.ttf"), b"another version".to_vec());
+        ui.storage.files.insert(file("CrimsonPro-Regular (2).ttf"), alloc::vec![0; OFFERS[0].files[0].size as usize]);
+        press(&mut ui, Action::Net(Do::GetFont(0)));
+        assert_eq!(missing(&mut ui), [false, true, true, true]);
     }
 
     #[test]
@@ -191,6 +236,9 @@ mod tests {
     fn without_a_network_there_is_no_list() {
         let mut ui = opened(false);
         assert!((0..1216).step_by(20).all(|y| !matches!(ui.action_at(embedded_graphics::prelude::Point::new(620, y)), Some(Action::Net(Do::GetFont(_))))));
+        // Nor pages of it.
+        ui.handle(Event::Key(Key::Next));
+        assert_eq!(ui.screen(), Screen::Net(Page::Fonts { get: true, page: 0 }));
         press(&mut ui, Action::Open(Screen::Net(Page::Wifi { page: 0 })));
     }
 

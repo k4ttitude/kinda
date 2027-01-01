@@ -262,6 +262,11 @@ impl Net {
         &self.sync
     }
 
+    /// Whether the firmware has a job in hand.
+    pub(super) fn job_runs(&self) -> bool {
+        matches!(self.work, Work::Running | Work::Stopping)
+    }
+
     pub fn font_failed(&self) -> Option<(u8, Failure)> {
         self.font_failed
     }

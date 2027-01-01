@@ -168,6 +168,7 @@ pub const FONT_NO_TRUST: &str = "The server can't be trusted.";
 pub const FONT_CLOCK: &str = "Kinda's clock is wrong or not set.";
 pub const FONT_DROPPED: &str = "The connection dropped.";
 pub const FONT_CHANGED: &str = "The server has another file than Kinda expects.";
+pub const FONT_BUSY: &str = "The server is busy. Try again later.";
 pub const FONT_CARD: &str = "The SD card is full or gave an error.";
 pub const FONT_RADIO: &str = "Wi-Fi didn't start.";
 pub const FONT_TIMED_OUT: &str = "It took too long.";
