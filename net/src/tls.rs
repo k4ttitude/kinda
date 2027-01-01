@@ -62,9 +62,9 @@ impl Trust {
             .map_err(|_| ConnectError::Secure)?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        // A sync makes two connections at most, and a font four. Whether the
-        // full handshakes take long enough to be worth resuming isn't known:
-        // it needs the device.
+        // A sync makes two connections at most, and a font four. A handshake
+        // computes for some 0.2 s (see `Tls::advance`), so resuming would save
+        // little of the time a font takes.
         config.resumption = Resumption::disabled();
         Ok(Self(Arc::new(config)))
     }
@@ -151,10 +151,13 @@ impl<S: Read + Write> Tls<S> {
     /// session waits for something. Takes `text` and sends it encrypted once
     /// the session can.
     ///
-    /// A step of the handshake computes without a pause: the key exchange,
-    /// or the whole check of the certificates. How long that takes on the
-    /// device isn't measured yet. No panel update runs meanwhile, but inputs
-    /// wait, so they get their turn between the steps.
+    /// A step of the handshake computes without a pause. On the device
+    /// (2027-01-01) the key exchange takes 15 ms with X25519, which is offered
+    /// first, 24 with P-256 and 131 with P-384. Checking one P-256 signature
+    /// takes 49 ms, and a server's certificates have two or three, all in one
+    /// step. So that's some 150 ms, worked out, and longer with P-384. No
+    /// panel update runs meanwhile, but inputs wait, so they get their turn
+    /// between the steps.
     async fn advance(&mut self, text: &mut Option<&[u8]>) -> Result<Advanced, Failed> {
         loop {
             if self.session.is_handshaking() {

@@ -57,9 +57,17 @@ use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid, net
 const HEAP_BYTES: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE - crate::sd::BOUNCE_BYTES - ALIGNING;
 /// Lost at most to the bounce buffer's 64-byte alignment.
 const ALIGNING: usize = 64;
-/// The radio doesn't start with less. Each start gets the whole heap, so this
-/// only catches a driver that kept some of it.
-const HEAP_NEEDED: usize = HEAP_BYTES - 4096;
+/// The radio doesn't start with less: what looking for networks took at most,
+/// 32,792 bytes (device, 2027-01-01), and a little more. A stack for one of
+/// the driver's threads that doesn't fit is a panic, not an error.
+const HEAP_NEEDED: usize = 33 << 10;
+/// What the driver keeps from its first start on, until Kinda restarts: its
+/// timer task, whose 8 KB stack is never given back ("the timer queue cannot
+/// be stopped", `esp-radio-rtos-driver/src/timer.rs`). 8,648 bytes on the
+/// device, no more after six starts.
+const HEAP_KEPT: usize = 8704;
+// Or the radio would start only once.
+const _: () = assert!(HEAP_BYTES - HEAP_KEPT >= HEAP_NEEDED);
 
 /// A scan of all channels takes about 2 s.
 const SCAN_LIMIT: Duration = Duration::from_secs(10);
@@ -116,9 +124,12 @@ pub fn add_heap() {
 /// How the driver shares out its buffers. Its defaults are for throughput and
 /// may take more than `HEAP_BYTES` at once: 10 receive buffers of 1.6 KB for
 /// good, and up to 32 frames each way. Kinda sends and reads a few KB at a
-/// time. 6 + 8 + 8 buffers are 35 KB at the very most, all at once. That
-/// leaves about 14 KB for the driver's stacks, its management frames and the
-/// rest. Whether it's enough hasn't been measured on the device yet.
+/// time. The 6 fixed ones are 10 KB. The 8 + 8 others, 26 KB, come and go with
+/// the frames, and don't all fit at once: looking for networks left 7,624
+/// bytes at its lowest (device, 2027-01-01). A frame to send that finds no
+/// room is dropped with a warning (`send_data_locked` in esp-radio), and TCP
+/// sends it again. How the closed part of the driver takes it when receiving
+/// isn't known, nor how much is left with a network joined.
 fn buffers() -> ControllerConfig {
     ControllerConfig::default()
         .with_static_rx_buf_num(6)
@@ -171,12 +182,14 @@ impl Radio {
     /// block Kinda's other loops for as long as the log line says: no panel
     /// update runs, and an input made meanwhile is only read late.
     fn on(&mut self) -> Result<WifiController<'_>, Failure> {
-        // A stack for one of the driver's threads that doesn't fit is a
-        // panic, not an error. All of the heap is free when nothing leaked.
         let free = esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into());
         if free < HEAP_NEEDED {
             log::error!("wifi: only {free} bytes of the radio's heap are free");
             return Err(Failure::Radio);
+        }
+        if free < HEAP_BYTES - HEAP_KEPT {
+            // It still starts, but not for ever if this goes on.
+            log::warn!("wifi: the driver kept more than its timer task: {free} bytes of its heap are free");
         }
         let started = Instant::now();
         let mut radio = WifiController::new(self.wifi.reborrow(), buffers()).map_err(radio_error)?;

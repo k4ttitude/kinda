@@ -27,8 +27,8 @@ pub const BLOCK: usize = 512;
 /// Blocks per transfer through the bounce buffer: 16 KiB of internal SRAM, in
 /// the 64 KiB the bootloader leaves. It was 32 KiB among the other statics
 /// until Wi-Fi, whose own statics take 34 KiB, would have left the main stack
-/// half its size. Each transfer has about 0.36 ms of its own (worked out from
-/// 11 MB/s at 32 KiB), so a large read may be some 11% slower; not measured.
+/// half its size. 16 MB then read in 1,926 ms instead of 1,778, 8% slower
+/// (device, 2027-01-01). Opening a book reads for about 10 ms, so that's 1 ms.
 pub const BOUNCE_BLOCKS: usize = 32;
 /// The bounce buffer's size.
 pub const BOUNCE_BYTES: usize = BOUNCE_BLOCKS * BLOCK;
