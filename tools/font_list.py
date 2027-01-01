@@ -7,9 +7,9 @@ For each family in FAMILIES it downloads the four files from the font's own
 repository, at a fixed commit, and checks that Kinda may offer them: the SIL
 Open Font License, embedding allowed, the letters and punctuation of English and
 its neighbours, and no variable font (Kinda reads none yet). A font may lack
-Vietnamese letters: the list then says so, and so does Kinda. Then it writes their sizes and SHA-256 to
-`net/src/fonts/list.rs`, which the firmware checks each download against, and
-a line in each font to `ui/fonts/samples/`. Needs fontTools and Pillow.
+Vietnamese letters: the list then says so, and so does Kinda. Then it writes
+their sizes and SHA-256 to `net/src/fonts/list.rs`, which the firmware checks
+each download against, and a line in each font to `ui/fonts/samples/`. Needs fontTools and Pillow.
 """
 
 import hashlib
@@ -40,7 +40,8 @@ FAMILIES = [
     ("Vollkorn", "FAlthausen/Vollkorn-Typeface/38ab7a896bd6b163ac7f834ec696d6c68e5dedd6", "fonts/ttf/Vollkorn-{}.ttf", STYLES),
 ]
 LICENSE = "This Font Software is licensed under the SIL Open Font License, Version 1.1"
-NEEDED = set(map(chr, range(0x20, 0x7F))) | set("‘’“”–—…«»£€©°·×àâäçèéêëîïñóôöùûüÀÉÖÜßæœ")
+# ASCII, Latin-1 but for the soft hyphen and the raised digits, and punctuation.
+NEEDED = set(map(chr, [*range(0x20, 0x7F), *range(0xA1, 0xAD), *range(0xAE, 0x100)])) - set("¹²³") | set("‘’“”–—…€œŒ")
 VIETNAMESE = set("ăâđêôơưĂÂĐÊÔƠƯàáãèéìíòóõùúýÀÁÃÈÉÌÍÒÓÕÙÚÝĩũĨŨ") | {chr(c) for c in range(0x1EA0, 0x1EFA)}
 # `fonts::FAMILY_BUDGET` in ui/src/fonts/mod.rs.
 BUDGET = 6 << 20

@@ -200,6 +200,8 @@ fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
     let (title, icon, next) = match failed {
         Failed::Job(Failure::Sync(_)) => (s::SYNC, Icon::Alert, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
         Failed::Job(Failure::Idle | Failure::Guessed) => (s::FILE_TRANSFER, Icon::Transfer, Some((s::TRANSFER_AGAIN, Action::Net(Do::Again)))),
+        // Another try has the same password: where to type the new one.
+        Failed::Job(Failure::Password) => (s::WIFI, Icon::WifiOff, Some((s::FONTS_WIFI, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
         Failed::Job(_) => (s::WIFI, Icon::WifiOff, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),
         Failed::NoNetwork => (s::WIFI, Icon::WifiOff, Some((s::FONTS_WIFI, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
         Failed::Clock(ClockError::NoAnswer | ClockError::Chip) => (s::DATE_AND_TIME, Icon::Alert, Some((s::TRY_AGAIN, Action::Net(Do::Again)))),

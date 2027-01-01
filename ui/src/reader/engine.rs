@@ -345,6 +345,15 @@ enum Ligatures {
     Apart,
 }
 
+/// What's drawn for `c` in a font that lacks it. Many fonts have only the
+/// plain hyphen, and books use the other two inside words ("well\u{2010}known").
+const fn stand_in(c: char) -> char {
+    match c {
+        '\u{2010}' | '\u{2011}' => '-',
+        _ => '?',
+    }
+}
+
 /// What a word was shaped in: its font family, face and pixel size, and
 /// whether with ligatures. Not the letter spacing: that comes after.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1020,7 +1029,6 @@ impl FontEngine {
                 };
                 rustybuzz::shape_with_plan(face, &plans[at].3, buffer)
             };
-            let fallback = self.glyph_for(family, style.face, '?', px);
             out.reserve(shaped.len());
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 let c = text[info.cluster as usize..].chars().next().unwrap_or(' ');
@@ -1029,8 +1037,8 @@ impl FontEngine {
                     // Line breaks, other controls and invisible characters.
                     Glyph { id: NONE, advance16: 0, cluster, x_offset16: 0, y_offset16: 0, family }
                 } else if info.glyph_id == u32::from(NOTDEF) && family == 0 {
-                    // Not in the font: '?' rather than the font's empty box.
-                    Glyph { cluster, ..fallback }
+                    // Not in the font, whose own stand-in is an empty box.
+                    Glyph { cluster, ..self.glyph_for(family, style.face, stand_in(c), px) }
                 } else {
                     let offset = |units| Self::to16(units, px, upem).clamp(i16::MIN.into(), i16::MAX.into()) as i16;
                     let advance16 = Self::to16(pos.x_advance, px, upem);
@@ -1099,6 +1107,12 @@ mod tests {
         // ♥ isn't in Literata: '?' instead.
         assert_eq!(out[5].id, e.glyph_for(0, Face::Italic, '?', 32).id);
         assert!(out[5].advance16 > 0);
+    }
+
+    /// A font may lack the typographic hyphens: then they look like '-'.
+    #[test]
+    fn a_hyphen_the_font_lacks_is_a_plain_one() {
+        assert_eq!(['\u{2010}', '\u{2011}', '-', '\u{2665}'].map(stand_in), ['-', '-', '?', '?']);
     }
 
     #[test]

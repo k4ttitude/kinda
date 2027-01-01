@@ -119,7 +119,7 @@ Both are under the SIL Open Font License 1.1 and cover Vietnamese.
 | UI | Inter 4.1 | `Inter-Regular.ttf`, `Inter-SemiBold.ttf` (static TTFs in the release zip from github.com/rsms/inter) |
 | Reading default | Literata 3 | `Literata-Regular.ttf`, `Literata-SemiBold.ttf`, `Literata-Italic.ttf` (static TTFs from github.com/googlefonts/literata) |
 
-The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and Source Serif 4 as registry examples. All five are OFL and cover Vietnamese.
+The fonts screen also shows Bitter, EB Garamond, Merriweather, Noto Serif and Source Serif 4 as registry examples. All five are OFL and cover Vietnamese. The real list is in `tools/font_list.py`: a font there may lack Vietnamese, and its row then says "No Vietnamese".
 
 ## Screens
 

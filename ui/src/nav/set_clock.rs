@@ -1,7 +1,7 @@
 //! The "Date and time" screen's side of the clock. The UI can't reach the
-//! RTC: "Set", or the time from "Update over Wi-Fi", leaves a request, the firmware (or the sim) takes it before
-//! the next draw, writes the time and says whether that worked. Only then
-//! does the UI take the time over.
+//! RTC: "Set", or the time from "Update over Wi-Fi", leaves a request. The
+//! firmware (or the sim) takes it before the next draw, writes the time and
+//! says whether that worked. Only then does the UI take the time over.
 
 use alloc::string::String;
 

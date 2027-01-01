@@ -16,7 +16,8 @@ use crate::{
 };
 
 /// Whether `family` is one of Kinda's downloads that has no Vietnamese
-/// letters. Other fonts on the card aren't looked at.
+/// letters. It goes by the name: a file of the user's with the same name
+/// counts as it, and other fonts on the card aren't looked at.
 pub fn lacks_vietnamese(family: &str) -> bool {
     OFFERS.iter().any(|offer| offer.name == family && !offer.vietnamese)
 }
