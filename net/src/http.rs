@@ -58,7 +58,7 @@ pub enum HttpError {
 /// Sends `request` and reads the whole answer, at most `max` bytes of it.
 pub async fn exchange<S: Read + Write>(stream: &mut S, server: &Server, request: &Request<'_>, max: usize) -> Result<Response, HttpError> {
     let mut body = Vec::new();
-    let status = fetch(stream, server, request, max as u64, |_, _, piece| {
+    let status = fetch(stream, server, request, max as u64, async |_, _, piece| {
         body.extend_from_slice(piece);
         true
     })
@@ -76,7 +76,7 @@ pub async fn fetch<S: Read + Write>(
     server: &Server,
     request: &Request<'_>,
     max: u64,
-    mut take: impl FnMut(u16, Option<u64>, &[u8]) -> bool,
+    mut take: impl AsyncFnMut(u16, Option<u64>, &[u8]) -> bool,
 ) -> Result<u16, HttpError> {
     let head = head_of(server, request)?;
     stream.write_all(head.as_bytes()).await.map_err(|_| HttpError::Lost)?;
@@ -114,17 +114,18 @@ pub async fn fetch<S: Read + Write>(
         return Err(HttpError::TooBig);
     }
     let mut got = 0u64;
+    let mut plain = Vec::with_capacity(PIECE);
     loop {
-        let mut refused = false;
+        plain.clear();
         let done = body.decode(&rest, &mut |data: &[u8]| {
             got = got.saturating_add(data.len() as u64);
             if got > max {
                 return Err(HttpError::TooBig);
             }
-            refused = refused || !take(status, size, data);
+            plain.extend_from_slice(data);
             Ok(())
         })?;
-        if refused {
+        if !plain.is_empty() && !take(status, size, &plain).await {
             return Err(HttpError::Refused);
         }
         if done {
@@ -463,7 +464,7 @@ mod tests {
     fn a_taker_that_stops_ends_the_download() {
         let mut stream = Script::new(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789", 45);
         let mut seen = vec![];
-        let stopped = block_on(fetch(&mut stream, &server(), &GET, 99, |status, size, piece| {
+        let stopped = block_on(fetch(&mut stream, &server(), &GET, 99, async |status, size, piece: &[u8]| {
             seen.push((status, size, piece.len()));
             false
         }));

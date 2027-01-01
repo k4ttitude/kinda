@@ -43,7 +43,7 @@ pub struct Received {
     pub size: u64,
 }
 
-/// What the transfer screen shows.
+/// What the transfer screen shows. Downloaded fonts go through it too.
 #[derive(Debug, Default)]
 pub struct Transfer {
     /// Where the browser goes, once there is a network.
@@ -117,14 +117,15 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Whether a file is arriving, so the screen isn't drawn: the radio works
-    /// hardest then. An answer to the user's own input doesn't wait.
+    /// hardest then. An answer to the user's own input doesn't wait. A change
+    /// of the battery does, and may be drawn between two files.
     pub fn holds_draws(&self) -> bool {
         self.net.transfer.coming.is_some() && !self.net.transfer.answering
     }
 
-    /// An input is answered on the transfer screen.
+    /// An input is answered on the transfer screen, if it changed anything.
     pub(super) fn answer_now(&mut self) {
-        self.net.transfer.answering = true;
+        self.net.transfer.answering = self.dirty.is_some();
     }
 
     /// The screen was drawn.
@@ -133,6 +134,10 @@ impl<S: Storage> Ui<S> {
     }
 
     fn show_transfer_soon(&mut self) {
+        // Its screen says nothing of single files.
+        if self.is_getting_font() {
+            return;
+        }
         self.net.transfer.show_at = Some(self.clock_ms.saturating_add(QUIET_MS));
     }
 
@@ -154,8 +159,11 @@ impl<S: Storage> Ui<S> {
         if size > MAX_FILE {
             return Err(Refusal::TooBig);
         }
-        let dir = if is_font(&name) { FONT_DIR } else { BOOK_DIR };
-        let path = self.free_path(dir, &name).map_err(|_| Refusal::Card)?;
+        let path = match self.font_place(&name) {
+            Some(place) => place,
+            None => self.free_path(if is_font(&name) { FONT_DIR } else { BOOK_DIR }, &name),
+        };
+        let path = path.map_err(|_| Refusal::Card)?;
         self.storage.append(PART, 0, &[]).map_err(|_| Refusal::Card)?;
         let transfer = &mut self.net.transfer;
         transfer.coming = Some((Received { name, size }, path, 0));
@@ -193,7 +201,7 @@ impl<S: Storage> Ui<S> {
             return Err(Refusal::Card);
         }
         let transfer = &mut self.net.transfer;
-        transfer.fresh = true;
+        transfer.fresh |= is_book(&path);
         transfer.count = transfer.count.saturating_add(1);
         transfer.received.insert(0, file);
         transfer.received.truncate(LISTED);
@@ -213,8 +221,9 @@ impl<S: Storage> Ui<S> {
         self.storage.remove(PART).unwrap_or(());
     }
 
-    /// Deletes what a power cut left of a file, at the start.
-    pub(super) fn drop_old_part(&mut self) {
+    /// Deletes what a power cut left of a file. Call it at the start, unless
+    /// the battery is too low to write.
+    pub fn drop_old_part(&mut self) {
         if self.storage.size(PART).is_ok() {
             self.drop_part();
         }
@@ -233,7 +242,7 @@ impl<S: Storage> Ui<S> {
 
     /// A path in `dir` for a file called `name`, with a number if there's one
     /// of that name already.
-    fn free_path(&mut self, dir: &str, name: &str) -> Result<String, StorageError> {
+    pub(super) fn free_path(&mut self, dir: &str, name: &str) -> Result<String, StorageError> {
         let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
         for n in 1..=MAX_SAME {
             let path = if n == 1 { format!("{dir}/{name}") } else { format!("{dir}/{stem} ({n}).{extension}") };
@@ -485,6 +494,7 @@ mod tests {
     #[test]
     fn what_a_power_cut_left_goes_and_the_library_lists_once() {
         let mut ui = Ui::new(MemStorage::with(&[(PART, b"half a book")]));
+        ui.drop_old_part();
         assert!(!ui.storage.files.contains_key(PART));
         ui = running(ui.storage);
         send(&mut ui, "a.epub", b"book").unwrap();

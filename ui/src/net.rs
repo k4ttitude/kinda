@@ -3,9 +3,11 @@
 //! what came of it (`Done`). Passwords are in the jobs, so neither may be
 //! logged beyond its name: `Debug` hides them.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub use kinda_net::{
+    fonts::{self as net_fonts, FontError},
+    http::HttpError,
     docid,
     kosync::{self, Account, ConnectError, Place, Remote, SyncError, Synced, Task as SyncTask},
     lockbox::DeviceKey,
@@ -100,6 +102,9 @@ pub enum Job {
     /// Join one of `networks` and take files from browsers there, until the
     /// user stops it. `Ui::serving` and the `upload_` calls go with it.
     Serve { networks: Vec<Access> },
+    /// Join one of `networks` and get the `missing` files of family `offer`
+    /// (`net_fonts::OFFERS`). The `upload_` calls take them.
+    Fonts { networks: Vec<Access>, offer: u8, missing: Box<[bool; 4]>, utc: Option<u64> },
 }
 
 /// What came of a job.
@@ -109,6 +114,8 @@ pub enum Done {
     Joined(Online),
     /// The server did what was asked. The time as in `Online`.
     Synced { synced: Synced, utc: Option<u64> },
+    /// All files of the font came.
+    Fonts { utc: Option<u64> },
     Failed(Failure),
     /// The user stopped it, or Kinda goes to sleep.
     Stopped,
@@ -140,6 +147,8 @@ pub enum Failure {
     TimedOut,
     /// The sync server, or the way there.
     Sync(SyncError),
+    /// A font, or the way to it.
+    Font(FontError),
     /// File transfer: nobody sent anything for a while.
     Idle,
     /// File transfer: someone tried many addresses with a wrong number.

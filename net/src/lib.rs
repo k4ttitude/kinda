@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod docid;
+pub mod fonts;
 pub mod http;
 pub mod kosync;
 pub mod lockbox;

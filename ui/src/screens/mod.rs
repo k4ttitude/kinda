@@ -17,6 +17,7 @@ pub(crate) use reader::state as reader_state;
 mod stats;
 mod statusbar;
 mod sync;
+mod get_fonts;
 pub(crate) mod transfer;
 mod typography;
 mod usb_drive;
@@ -328,7 +329,7 @@ fn settings<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, version: Opt
         (s::CONTROLS, open(Screen::Controls { page: 0 })),
         (s::POWER, open(Screen::Power)),
         (s::WIFI, open(Screen::Net(NetPage::Wifi { page: 0 }))),
-        (s::FONTS, open(Screen::Stub(Stub::Fonts))),
+        (s::FONTS, open(Screen::Net(NetPage::Fonts { get: false, page: 0 }))),
         (s::FILE_TRANSFER, Action::Net(NetDo::Transfer)),
         (s::ABOUT, open(Screen::About)),
     ];
@@ -366,7 +367,6 @@ fn stub_text(stub: Stub) -> (&'static str, Icon, &'static str) {
     match stub {
         Stub::FileBrowser => (s::FILE_BROWSER, Icon::Folder, s::STUB_FILE_BROWSER),
         Stub::TypographyOption => (s::TYPOGRAPHY, Icon::Type, s::STUB_TYPOGRAPHY_OPTION),
-        Stub::Fonts => (s::FONTS, Icon::Font, s::STUB_FONTS),
     }
 }
 
@@ -380,7 +380,6 @@ mod tests {
         let all = [
             Stub::FileBrowser,
             Stub::TypographyOption,
-            Stub::Fonts,
         ];
         // The empty state's body font (`Frame::empty`).
         let p = &text::REGULAR_30;

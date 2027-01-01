@@ -6,7 +6,7 @@ use alloc::string::String;
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
-use super::{Ctx, foot_note, keyboard, library::button, strip, sync, transfer};
+use super::{Ctx, foot_note, get_fonts, keyboard, library::button, strip, sync, transfer};
 use crate::{
     gfx::{
         self, INK, Icon, IconSize,
@@ -17,7 +17,7 @@ use crate::{
         net::{ClockNote, Do, Failed, Net, Page, Task, WIFI_ROWS},
         sync::error_text,
     },
-    net::{Failure, Lock, Network},
+    net::{Failure, Lock, Network, net_fonts::OFFERS},
     strings as s,
     view::{CONTENT_WIDTH, Frame, LEFT},
 };
@@ -43,6 +43,7 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, ctx: &Ctx<
         Page::Choose => sync::choose(frame, net),
         Page::Agreed => sync::agreed(frame, net),
         Page::Transfer => transfer::screen(frame, net),
+        Page::Fonts { get, page } => get_fonts::screen(frame, ctx, get, page),
     }
 }
 
@@ -149,6 +150,7 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
         Task::Look | Task::Join => s::WIFI,
         Task::SignIn | Task::Register | Task::Sync => s::SYNC,
         Task::Serve => s::FILE_TRANSFER,
+        Task::Font(_) => s::FONTS,
     };
     frame.header(title, false);
     buttons(frame, &[(s::CANCEL, None, true, Action::Net(Do::Cancel))]);
@@ -162,6 +164,10 @@ fn busy<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net, task:
         Task::Register => frame.empty(Icon::Wifi, s::SYNC_REGISTERING, s::SYNC_RUNNING_BODY),
         Task::Sync => frame.empty(Icon::Wifi, s::SYNC_RUNNING, s::SYNC_RUNNING_BODY),
         Task::Serve => frame.empty(Icon::Wifi, s::TRANSFER_STARTING, s::TRANSFER_STARTING_BODY),
+        Task::Font(at) => {
+            let name = OFFERS.get(usize::from(at)).map_or("", |offer| offer.name);
+            frame.empty(Icon::Font, &alloc::format!("{} {name}", s::FONT_GETTING), s::FONT_GETTING_BODY);
+        }
     }
 }
 
@@ -216,6 +222,8 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
             Failure::NoAddress => (s::WIFI_NO_ADDRESS, s::WIFI_NO_ADDRESS_BODY),
             Failure::TimedOut => (s::WIFI_TIMED_OUT, s::WIFI_TIMED_OUT_BODY),
             Failure::Sync(e) => error_text(e),
+            // The list of fonts shows those.
+            Failure::Font(_) => (s::FONT_NOT_GOT, s::FONT_CHANGED),
             Failure::Idle => (s::TRANSFER_IDLE, s::TRANSFER_IDLE_BODY),
             Failure::Guessed => (s::TRANSFER_GUESSED, s::TRANSFER_GUESSED_BODY),
         },
@@ -260,7 +268,7 @@ mod tests {
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{failed:?}");
             assert!(text::BOLD_38.wrap(title, EMPTY_WIDTH as i32, usize::MAX).count() <= 2, "{failed:?}");
         }
-        for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY, s::SYNC_RUNNING_BODY, s::TRANSFER_STARTING_BODY] {
+        for body in [s::WIFI_START_BODY, s::WIFI_NONE_BODY, s::WIFI_LOOKING_BODY, s::WIFI_JOINING_BODY, s::SYNC_RUNNING_BODY, s::TRANSFER_STARTING_BODY, s::FONTS_OFFLINE_BODY, s::FONT_GETTING_BODY] {
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{body}");
         }
         for note in [s::WIFI_ONLINE_NOTE, s::CLOCK_SET_FIRST, s::CLOCK_ODD, s::CLOCK_NO_ANSWER, s::CLOCK_FAILED, s::WIFI_CONNECT_NOTE, s::SYNC_ABOUT, s::SYNC_NOTE, s::SYNC_PLAIN, s::SYNC_FILL_IN, s::SYNC_ABOUT_THERE] {

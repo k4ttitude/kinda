@@ -173,6 +173,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if let Some(job) = ui.take_net_job() {
             if let kinda_ui::net::Job::Serve { .. } = job {
                 net::serve(&mut ui);
+            } else if let kinda_ui::net::Job::Fonts { offer, missing, utc, .. } = &job {
+                let done = net::fonts(&mut ui, *offer, missing, *utc);
+                ui.net_done(done);
             } else {
                 ui.net_done(net::run(&job, host_seconds().and_then(|s| u64::try_from(s + 946_684_800).ok())));
             }

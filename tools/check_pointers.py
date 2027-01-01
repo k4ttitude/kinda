@@ -50,8 +50,11 @@ class Tree(HTMLParser):
         """KOReader cuts a long text after the last space or line end in each 8,192 characters of the file."""
         raw, self.raw = self.raw, ""
         pre = self.open[-1][0] == "pre"
-        if pre and not self.open[-1][1]:
-            raw = re.sub("^\r?\n", "", raw)
+        # KOReader counts a line end as the first column of the next line, also
+        # the one it leaves out after `<pre>`.
+        column = 0
+        if pre and not self.open[-1][1] and (start := re.match("\r?\n", raw)):
+            raw, column = raw[start.end() :], 1
         while raw:
             head = raw[:SPLIT]
             if len(head) == SPLIT:
@@ -59,7 +62,8 @@ class Tree(HTMLParser):
                 head = raw[: ends[-1]] if ends else head
             raw = raw[len(head) :]
             text = html.unescape(head)
-            self.open[-1][1].append("".join(listing(text)) if pre else text)
+            self.open[-1][1].append("".join(listing(text, column)) if pre else text)
+            column = 0
 
     def handle_starttag(self, tag, attrs):
         self.end_text()
@@ -93,12 +97,11 @@ class Tree(HTMLParser):
         self.raw += f"&#{name};"
 
 
-def listing(text):
+def listing(text, column):
     """A `<pre>`'s characters: one for each line end, and tabs as spaces to the next eighth column."""
-    column = 0
     for c in re.sub("\r\n?", "\n", text):
         c = " " * (8 - column % 8) if c == "\t" else c
-        column = 0 if c == "\n" else column + len(c)
+        column = 1 if c == "\n" else column + len(c)
         yield c
 
 

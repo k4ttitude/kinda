@@ -150,6 +150,28 @@ pub const TRANSFER_IDLE_BODY: &str = "Nothing came in for 10 minutes, so Kinda t
 pub const TRANSFER_GUESSED: &str = "File transfer stopped";
 pub const TRANSFER_GUESSED_BODY: &str = "Something on your network tried many wrong addresses, perhaps to guess the number. Files that arrived are in the library.";
 
+// Fonts
+pub const FONTS_INSTALLED: &str = "Installed";
+pub const FONTS_GET: &str = "Get fonts";
+pub const FONTS_OFFLINE: &str = "No Wi-Fi";
+pub const FONTS_OFFLINE_BODY: &str = "Connect to Wi-Fi to get fonts.";
+pub const FONTS_WIFI: &str = "Wi-Fi settings";
+pub const FONT_GET: &str = "Get";
+pub const FONT_RETRY: &str = "Retry";
+pub const FONT_GETTING: &str = "Getting";
+pub const FONT_GETTING_BODY: &str = "This may take a minute or two. The screen changes once it's done.";
+pub const FONT_NOT_GOT: &str = "Download failed";
+pub const FONT_OUT_OF_REACH: &str = "None of your networks is in reach.";
+pub const FONT_REFUSED: &str = "Your network didn't let Kinda in.";
+pub const FONT_NO_SERVER: &str = "The server can't be reached.";
+pub const FONT_NO_TRUST: &str = "The server can't be trusted.";
+pub const FONT_CLOCK: &str = "Kinda's clock is wrong or not set.";
+pub const FONT_DROPPED: &str = "The connection dropped.";
+pub const FONT_CHANGED: &str = "The server has another file than Kinda expects.";
+pub const FONT_CARD: &str = "The SD card is full or gave an error.";
+pub const FONT_RADIO: &str = "Wi-Fi didn't start.";
+pub const FONT_TIMED_OUT: &str = "It took too long.";
+
 #[cfg(test)]
 mod tests {
     use crate::gfx::text::{BOLD_26, BOLD_38, REGULAR_22, REGULAR_26, REGULAR_30};

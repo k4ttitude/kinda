@@ -248,6 +248,8 @@ async fn main(_spawner: Spawner) {
         // Too low to boot: save nothing new, sleep before the panel draws.
         log::warn!("battery critical at boot: {first_reading:?}");
         links.power.signal(());
+    } else {
+        ui.drop_old_part();
     }
     // The saved light comes on before the first draw.
     // Not when the battery is too low to boot: it powers off at once.
@@ -1484,7 +1486,7 @@ async fn ui_loop(
             && let Some(job) = ui.take_net_job()
         {
             before = Some(match &job {
-                Job::Serve { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
+                Job::Serve { .. } | Job::Fonts { .. } => serve_files(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
                 Job::Look | Job::Join(_) | Job::Sync { .. } => net_job(&mut ui, &mut view, &mut radio, &job, &mut critical).await,
             });
             continue;
@@ -1609,9 +1611,10 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
         Job::Join(_) => "join",
         Job::Sync { .. } => "sync",
         Job::Serve { .. } => "file transfer",
+        Job::Fonts { .. } => "fonts",
     };
     let end = match &done {
-        Done::Found(_) | Done::Joined(_) | Done::Synced { .. } => "done",
+        Done::Found(_) | Done::Joined(_) | Done::Synced { .. } | Done::Fonts { .. } => "done",
         Done::Failed(_) => "failed",
         Done::Stopped => "stopped",
     };
@@ -1624,8 +1627,8 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
     shown
 }
 
-/// File transfer, from the radio's start until the user stops it. The server
-/// runs only while `lap` waits: not during one of the few panel updates, and not while a
+/// File transfer, from the radio's start until the user stops it, or a font's
+/// download. The server runs only while `lap` waits: not during one of the few panel updates, and not while a
 /// piece of a file is written to the card, which blocks for up to 500 ms. The
 /// radio itself stays on through both. Returns what was shown last.
 async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
@@ -1903,12 +1906,18 @@ async fn share_card(
 /// input, a battery reading, the UI's deadline or `news`. Returns the
 /// reading, if that came.
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
-    if !ui.holds_draws() && view.redraw(ui).await {
+    let held = ui.holds_draws();
+    if held {
+        // The panel's high voltage doesn't wait for a file.
+        view.screen.finish_rails_off(view.board).await;
+    } else if view.redraw(ui).await {
         return None;
     }
     let links = view.links;
     let shown = ui.seen();
-    let retry_at = view.retry_at();
+    // An update that was missed isn't tried while draws are held: its time,
+    // once past, would only keep the loop from waiting.
+    let retry_at = if held { view.screen.rails_off_at } else { view.retry_at() };
     let deadline = async {
         match ui.deadline().map(Instant::from_millis).into_iter().chain(retry_at).min() {
             Some(at) => Timer::at(at).await,

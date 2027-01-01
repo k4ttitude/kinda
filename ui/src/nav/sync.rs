@@ -174,6 +174,7 @@ impl<S: Storage> Ui<S> {
             Ask::Job(job) => return Ok(job.clone()),
             Ask::Serve if networks.is_empty() => return Err(Failed::NoNetwork),
             Ask::Serve => return Ok(Job::Serve { networks }),
+            Ask::Font(at) => return self.font_job(*at),
             Ask::Account { account, new } => (account.clone(), if *new { SyncTask::Register } else { SyncTask::SignIn }),
             Ask::Sync { over } => {
                 let account = self.net.account().cloned().ok_or(Failed::Job(Failure::Sync(SyncError::SignIn)))?;
@@ -215,7 +216,7 @@ impl<S: Storage> Ui<S> {
         }
         let account = match self.net.last_ask() {
             Some(Ask::Account { account, .. }) => Some(account.clone()),
-            Some(Ask::Job(_) | Ask::Sync { .. } | Ask::Serve) | None => None,
+            Some(Ask::Job(_) | Ask::Sync { .. } | Ask::Serve | Ask::Font(_)) | None => None,
         };
         self.net.forget_ask();
         if account.is_some() {
@@ -334,7 +335,7 @@ impl<S: Storage> Ui<S> {
             Do::Sync => self.start_net(Ask::Sync { over: None }),
             Do::TakeTheirs => self.take_theirs(),
             Do::SendOurs => self.send_ours(),
-            Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer => {}
+            Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer | Do::FontTab(_) | Do::GetFont(_) => {}
         }
     }
 }

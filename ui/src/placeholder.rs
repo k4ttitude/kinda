@@ -36,7 +36,7 @@ pub const SETTINGS_SUMMARIES: [&str; 7] = [
     "Tap zones, keys, HOME hold",
     "Sleep after 10 min, lock shows book",
     "Networks, and the clock",
-    "4 installed",
+    "Installed, and more to get",
     "Send books from a browser",
 ];
 

@@ -48,7 +48,7 @@ use kinda_net::{
     tls::{Connection, Tls, Trust},
     upload::{self, Door, Refusal, Served, Shelf},
 };
-use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid};
+use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid, net_fonts};
 
 /// The radio's own heap: what the 64 KiB of internal SRAM that the
 /// bootloader leaves has over after the SD card's bounce buffer. Wi-Fi
@@ -83,6 +83,8 @@ const JOB_LIMIT: Duration = Duration::from_secs(120);
 /// For a server to take a connection, and for it to go on once it's silent.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+/// For a font: up to 3 MB in four files. The user can stop it sooner.
+const FONTS_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// For all that's said to a sync server: up to two connections.
 const SYNC_LIMIT: Duration = Duration::from_secs(45);
 /// A socket's buffers, in PSRAM.
@@ -138,7 +140,8 @@ impl Radio {
     /// Does `job`, from the radio's start to its end. Every wait in it has a
     /// limit, and so has all of it. Dropping the future stops the job and the
     /// radio.
-    /// `desk` is for `Job::Serve`: whoever runs the job has to answer it.
+    /// `desk` is for `Job::Serve` and `Job::Fonts`: whoever runs the job has to
+    /// answer it.
     pub async fn run(&mut self, job: &Job, desk: &Desk) -> Done {
         let done = async {
             match job {
@@ -146,12 +149,21 @@ impl Radio {
                 Job::Join(access) => self.join(access).await.map(Done::Joined),
                 Job::Sync { networks, account, task, utc } => self.sync(networks, account, task, *utc).await,
                 Job::Serve { networks } => self.serve(networks, desk).await,
+                Job::Fonts { networks, offer, missing, utc } => self.fonts(networks, usize::from(*offer), missing, *utc, desk).await,
             }
         };
         // File transfer runs until someone stops it: `serve` sees to that. No
         // timer for it: one of `Duration::MAX` panics, as it ends past the
         // last `Instant`.
-        let done = if matches!(job, Job::Serve { .. }) { done.await } else { with_timeout(JOB_LIMIT, done).await.unwrap_or(Err(Failure::TimedOut)) };
+        let limit = match job {
+            Job::Serve { .. } => None,
+            Job::Fonts { .. } => Some(FONTS_LIMIT),
+            Job::Look | Job::Join(_) | Job::Sync { .. } => Some(JOB_LIMIT),
+        };
+        let done = match limit {
+            None => done.await,
+            Some(limit) => with_timeout(limit, done).await.unwrap_or(Err(Failure::TimedOut)),
+        };
         done.unwrap_or_else(Done::Failed)
     }
 
@@ -198,17 +210,7 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            // First of all: a certificate is checked against the time.
-            let asked = network_time(stack).await.filter(|&asked| {
-                let likely = sntp::is_likely(asked, utc);
-                if !likely {
-                    log::warn!("wifi: the time server's answer is far behind Kinda's clock, and isn't used");
-                }
-                likely
-            });
-            // Kinda's clock may be wrong, but it's the best there is.
-            let utc = asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S));
-            let mut dialer = Dialer::new(stack, utc);
+            let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
             let synced = with_timeout(SYNC_LIMIT, kosync::run(&mut dialer, account, task)).await.map_err(|_| Failure::TimedOut)?.map_err(Failure::Sync)?;
             Ok(Done::Synced { synced, utc: asked })
         })
@@ -217,6 +219,20 @@ impl Radio {
 }
 
 impl Radio {
+    /// Joins one of `networks` and gets the `missing` files of a font.
+    async fn fonts(&mut self, networks: &[Access], offer: usize, missing: &[bool; 4], utc: Option<u64>, desk: &Desk) -> Result<Done, Failure> {
+        let offer = net_fonts::OFFERS.get(offer).ok_or(Failure::Radio)?;
+        let files = offer.files.iter().zip(missing).filter(|(_, missing)| **missing).map(|(file, _)| file);
+        let mut radio = self.on()?;
+        connect_any(&mut radio, networks).await?;
+        online(&radio, async |stack, _| {
+            let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
+            net_fonts::download(&mut dialer, files.clone(), &mut ToCard(desk)).await.map_err(Failure::Font)?;
+            Ok(Done::Fonts { utc: asked })
+        })
+        .await
+    }
+
     /// Joins one of `networks` and takes files from browsers there. Ends with
     /// an error only, or when it's dropped.
     async fn serve(&mut self, networks: &[Access], desk: &Desk) -> Result<Done, Failure> {
@@ -324,12 +340,12 @@ impl Session<'_> {
                 Served::WrongCode | Served::Nothing => {}
             }
             // The answer has to leave before the socket goes. A browser still
-            // sending a file that was refused has to get that far too: cut
-            // off, some never read the answer.
+            // sending a file that was refused, or sent with an old code, has
+            // to get that far too: cut off, some never read the answer.
             socket.close();
             let goodbye = async {
                 let mut rest = [0; 256];
-                while served == Served::NoFile && matches!(socket.read(&mut rest).await, Ok(1..)) {}
+                while matches!(served, Served::NoFile | Served::WrongCode) && matches!(socket.read(&mut rest).await, Ok(1..)) {}
                 socket.flush().await
             };
             if !matches!(with_timeout(GOODBYE_LIMIT, goodbye).await, Ok(Ok(()))) {
@@ -368,6 +384,10 @@ impl Shelf for ToDesk<'_> {
         self.session.desk.ask(Said::Begin { name: String::from(name), size }).await.map(drop)
     }
 
+    fn is_busy(&self) -> bool {
+        self.session.one_file.try_lock().is_err()
+    }
+
     async fn piece(&mut self, piece: Vec<u8>) -> Result<Vec<u8>, Refusal> {
         self.session.last.set(Instant::now());
         self.session.desk.ask(Said::Piece(piece)).await
@@ -383,6 +403,28 @@ impl Shelf for ToDesk<'_> {
         #[expect(clippy::let_underscore_must_use, reason = "the file is given up either way")]
         let _ = self.session.desk.ask(Said::Abort).await;
         self.turn = None;
+    }
+}
+
+/// Hands a downloaded file to the UI loop.
+struct ToCard<'a>(&'a Desk);
+
+impl Shelf for ToCard<'_> {
+    async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
+        self.0.ask(Said::Begin { name: String::from(name), size }).await.map(drop)
+    }
+
+    async fn piece(&mut self, piece: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+        self.0.ask(Said::Piece(piece)).await
+    }
+
+    async fn end(&mut self) -> Result<(), Refusal> {
+        self.0.ask(Said::End).await.map(drop)
+    }
+
+    async fn abort(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the file is given up either way")]
+        let _ = self.0.ask(Said::Abort).await;
     }
 }
 
@@ -451,6 +493,20 @@ struct Dialer<'s> {
 impl<'s> Dialer<'s> {
     fn new(stack: Stack<'s>, utc: Option<u64>) -> Self {
         Self { stack, trust: None, utc, received: vec![0; RECEIVE_BYTES], sent: vec![0; SEND_BYTES] }
+    }
+
+    /// One that knows the time, as certificates are checked against it, and
+    /// what a time server said it is. `utc` is Kinda's own, if it has any: it
+    /// may be wrong, but it's the best there is when no server answers.
+    async fn with_time(stack: Stack<'s>, utc: Option<u64>) -> (Self, Option<u64>) {
+        let asked = network_time(stack).await.filter(|&asked| {
+            let likely = sntp::is_likely(asked, utc);
+            if !likely {
+                log::warn!("wifi: the time server's answer is far behind Kinda's clock, and isn't used");
+            }
+            likely
+        });
+        (Self::new(stack, asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S))), asked)
     }
 
     async fn address(&self, host: &str) -> Result<IpAddress, ConnectError> {

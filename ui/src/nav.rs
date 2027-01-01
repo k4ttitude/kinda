@@ -19,6 +19,7 @@ mod set_clock;
 mod stats;
 mod status_bar;
 pub mod sync;
+pub mod get_fonts;
 pub mod transfer;
 mod usb_drive;
 
@@ -193,7 +194,6 @@ pub enum Stub {
     FileBrowser,
     /// A typography setting other than font and size.
     TypographyOption,
-    Fonts,
 }
 
 impl Screen {
@@ -822,7 +822,6 @@ impl<S: Storage> Ui<S> {
     fn boxed(storage: S) -> Box<Self> {
         let mut ui = Self::unread(storage);
         ui.read_card();
-        ui.drop_old_part();
         ui
     }
 
@@ -1999,6 +1998,10 @@ impl<S: Storage> Ui<S> {
         };
         self.push(screen);
         if matches!(screen, Screen::Net(_)) {
+            if let Screen::Net(net::Page::Fonts { .. }) = screen {
+                self.net.font_failed = None;
+                self.list_fonts();
+            }
             self.open_net();
         }
         if let Screen::Library { page } = screen {
@@ -2219,6 +2222,7 @@ impl<S: Storage> Ui<S> {
                 return;
             }
             Screen::Net(net::Page::Wifi { page }) => return self.turn_net(page, delta),
+            Screen::Net(net::Page::Fonts { get, page }) => return self.show_fonts(get, page.saturating_add_signed(delta)),
             Screen::Toc { page } => {
                 let entries = self.reader.as_ref().map_or(0, |r| r.book().toc().len());
                 let pages = entries.div_ceil(TOC_ROWS).max(1) as u16;

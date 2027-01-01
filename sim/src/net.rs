@@ -20,11 +20,11 @@ use kinda_net::{
     kosync::{self, ConnectError},
     server::Server,
     tls::{Connection, Tls, Trust},
-    upload::Refusal,
+    upload::{Refusal, Shelf},
 };
 use kinda_ui::{
     Event, Key, Ui,
-    net::{DeviceKey, Done, Failure, Job, Lock, Network, Online, Ssid},
+    net::{DeviceKey, Done, Failure, FontError, HttpError, Job, Lock, Network, Online, Ssid, net_fonts},
     stats::Timestamp,
     storage::Storage as _,
 };
@@ -57,8 +57,39 @@ pub fn run(job: &Job, utc: Option<u64>) -> Done {
             Ok(synced) => Done::Synced { synced, utc },
             Err(e) => Done::Failed(Failure::Sync(e)),
         },
-        // `serve` plays this one.
-        Job::Serve { .. } => Done::Stopped,
+        // `serve` and `fonts` do these.
+        Job::Serve { .. } | Job::Fonts { .. } => Done::Stopped,
+    }
+}
+
+/// Gets a font, as the firmware would, over the computer's own network.
+pub fn fonts(ui: &mut Ui<DirStorage>, offer: u8, missing: &[bool; 4], utc: Option<u64>) -> Done {
+    let Some(offer) = net_fonts::OFFERS.get(usize::from(offer)) else { return Done::Failed(Failure::Radio) };
+    let files = offer.files.iter().zip(missing).filter(|(_, missing)| **missing).map(|(file, _)| file);
+    match block_on(net_fonts::download(&mut Host { utc }, files, &mut ToCard(ui))) {
+        Ok(()) => Done::Fonts { utc },
+        Err(e) => Done::Failed(Failure::Font(e)),
+    }
+}
+
+/// Hands a downloaded file to the UI.
+struct ToCard<'a>(&'a mut Ui<DirStorage>);
+
+impl Shelf for ToCard<'_> {
+    async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
+        self.0.upload_begin(name, size)
+    }
+
+    async fn piece(&mut self, piece: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+        self.0.upload_piece(&piece).map(|()| piece)
+    }
+
+    async fn end(&mut self) -> Result<(), Refusal> {
+        self.0.upload_end()
+    }
+
+    async fn abort(&mut self) {
+        self.0.upload_abort();
     }
 }
 
@@ -234,6 +265,11 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("transfer-received", Files(&[("Lục Vân Tiên.txt", 96), ("Walden.epub", 420), ("The Count of Monte Cristo, unabridged.epub", 1843)]), None),
             ("transfer-stopped", tap(300, FOOT), None),
             ("home-with-new-books", Press(Key::Home), None),
+            ("fonts-installed", Taps(vec![(150, 1165), (300, TOP + 5 * 120 + 60)]), None),
+            ("fonts-get", tap(500, TOP + 40), None),
+            ("fonts-getting", tap(600, TOP + 80 + 50), failed(Failure::Font(FontError::Http(HttpError::Lost)))),
+            ("fonts-failed", Nothing, None),
+            ("fonts-get-2", Press(Key::Next), None),
         ],
     )
 }
@@ -353,4 +389,27 @@ fn typed(text: &str) -> Vec<(i32, i32)> {
         }
     }
     taps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every font, from the real server.
+    #[test]
+    #[ignore = "needs the internet: cargo test -p kinda-sim -- --ignored"]
+    fn every_font_comes_as_it_should_be() {
+        let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_secs();
+        let dir = std::env::temp_dir().join(format!("kinda-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let mut ui = Ui::new(DirStorage::new(dir.clone()));
+        for (i, offer) in (0u8..).zip(net_fonts::OFFERS) {
+            assert_eq!(fonts(&mut ui, i, &[true; 4], Some(utc)), Done::Fonts { utc: Some(utc) }, "{}", offer.name);
+        }
+        let families = kinda_ui::fonts::families(ui.storage_mut());
+        for offer in net_fonts::OFFERS {
+            assert!(kinda_ui::nav::get_fonts::is_installed(offer, &families), "{}", offer.name);
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 }

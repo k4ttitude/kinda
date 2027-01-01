@@ -83,6 +83,10 @@ impl Door {
 
 /// Where the files go.
 pub trait Shelf {
+    /// Whether another file is arriving.
+    fn is_busy(&self) -> bool {
+        false
+    }
     /// A file called `name` comes, `size` bytes long.
     fn begin(&mut self, name: &str, size: u64) -> impl Future<Output = Result<(), Refusal>>;
     /// Its next bytes. The buffer comes back to be filled again.
@@ -158,6 +162,13 @@ pub async fn serve<S: Read + Write>(stream: &mut S, head: Head, door: &Door, she
         ("GET", "" | "/") => {
             answer(stream, 200, "text/html; charset=utf-8", PAGE).await;
             Served::Page
+        }
+        // The page asks before it sends a file: one that's refused halfway
+        // may never hear why.
+        ("GET", "/free") => {
+            let (status, text) = if shelf.is_busy() { (503, Refusal::Busy.text()) } else { (200, "Free") };
+            answer(stream, status, "text/plain", text).await;
+            Served::Nothing
         }
         ("PUT", path) => {
             let name = path.strip_prefix('/').and_then(percent_decoded);
@@ -318,9 +329,14 @@ mod tests {
         /// Refuse from this many bytes on.
         full_at: Option<usize>,
         pieces: Vec<usize>,
+        busy: bool,
     }
 
     impl Shelf for Box_ {
+        fn is_busy(&self) -> bool {
+            self.busy
+        }
+
         async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
             if name == "busy.epub" {
                 return Err(Refusal::Busy);
@@ -425,6 +441,10 @@ mod tests {
         assert!(served_ == Served::NoFile && answer.ends_with(Refusal::Kind.text()));
         let (served_, answer) = served(&put("busy.epub", "3", b"abc"), 999, &mut Box_::default());
         assert!(served_ == Served::NoFile && answer.starts_with("HTTP/1.1 503"));
+        for (busy, status) in [(false, "HTTP/1.1 200"), (true, "HTTP/1.1 503")] {
+            let (served_, answer) = served(b"GET /4821/free HTTP/1.1\r\n\r\n", 99, &mut Box_ { busy, ..Box_::default() });
+            assert!(served_ == Served::Nothing && answer.starts_with(status), "{answer}");
+        }
     }
 
     #[test]

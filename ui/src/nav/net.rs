@@ -46,6 +46,8 @@ pub enum Page {
     /// File transfer, running: the address for a browser
     /// (`17-transfer.html`).
     Transfer,
+    /// The installed fonts, or those to `get` (`14-fonts*.html`).
+    Fonts { get: bool, page: u8 },
 }
 
 /// A running job, for its screen.
@@ -57,6 +59,8 @@ pub enum Task {
     Register,
     Sync,
     Serve,
+    /// Getting this family.
+    Font(u8),
 }
 
 /// What a tap on a network screen does.
@@ -91,6 +95,10 @@ pub enum Do {
     SendOurs,
     /// Start file transfer.
     Transfer,
+    /// Show the installed fonts, or those to get.
+    FontTab(bool),
+    /// Get this family.
+    GetFont(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +149,8 @@ pub(super) enum Ask {
     Sync { over: Option<Place> },
     /// Take files from a browser.
     Serve,
+    /// Get this family.
+    Font(u8),
 }
 
 /// What the network's time did to the clock.
@@ -203,6 +213,8 @@ pub struct Net {
     device_id: String,
     pub(super) sync: Sync,
     pub(super) transfer: Transfer,
+    /// The family that didn't come the last time, and why.
+    pub(super) font_failed: Option<(u8, Failure)>,
     online: Option<Online>,
     failed: Option<Failed>,
     clock_note: ClockNote,
@@ -248,6 +260,10 @@ impl Net {
 
     pub fn sync(&self) -> &Sync {
         &self.sync
+    }
+
+    pub fn font_failed(&self) -> Option<(u8, Failure)> {
+        self.font_failed
     }
 
     pub fn transfer(&self) -> &Transfer {
@@ -356,7 +372,8 @@ impl<S: Storage> Ui<S> {
 
     /// What this device is called on a sync server, beside its name. Call it
     /// once after `new`.
-    /// `id` is for a chip that has none of its own, so no key either.
+    /// From `DeviceKey::device_id`, or `kosync::device_id` for a chip without
+    /// a key.
     pub fn set_device_id(&mut self, id: String) {
         self.net.device_id = id;
     }
@@ -408,8 +425,16 @@ impl<S: Storage> Ui<S> {
         }
         self.mark(Refresh::Screen);
         self.transfer_over();
+        if self.is_getting_font() {
+            self.font_done(if let Done::Failed(why) = done { Some(why) } else { None });
+            if let Done::Fonts { utc: Some(utc) } = done {
+                self.net.clock_note = self.take_network_time(utc);
+            }
+            return;
+        }
         match done {
-            Done::Stopped => {}
+            // Fonts are done above.
+            Done::Stopped | Done::Fonts { .. } => {}
             Done::Found(mut networks) => {
                 sort_found(&mut networks);
                 self.net.found = Some(networks);
@@ -539,11 +564,17 @@ impl<S: Storage> Ui<S> {
             Do::Again => {
                 if let Some(ask) = self.net.last.clone() {
                     self.act(Action::Back);
-                    self.start_net(ask);
+                    match ask {
+                        // From the start: nobody opened the new address yet.
+                        Ask::Serve => self.start_transfer(),
+                        Ask::Job(_) | Ask::Account { .. } | Ask::Sync { .. } | Ask::Font(_) => self.start_net(ask),
+                    }
                 }
             }
             Do::Edit(_) | Do::SignIn | Do::Register | Do::SignOut | Do::Sync | Do::TakeTheirs | Do::SendOurs => self.act_sync(action),
             Do::Transfer => self.start_transfer(),
+            Do::FontTab(get) => self.show_fonts(get, 0),
+            Do::GetFont(at) => self.get_font(at),
         }
     }
 
@@ -618,6 +649,8 @@ impl<S: Storage> Ui<S> {
             Ask::Account { new: true, .. } => Task::Register,
             Ask::Sync { .. } | Ask::Job(Job::Sync { .. }) => Task::Sync,
             Ask::Serve | Ask::Job(Job::Serve { .. }) => Task::Serve,
+            Ask::Font(at) => Task::Font(*at),
+            Ask::Job(Job::Fonts { offer, .. }) => Task::Font(*offer),
         };
         self.net.message = None;
         self.net.last = Some(ask.clone());
@@ -655,7 +688,7 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Shows `page` in place of the network screen on top.
-    fn replace_net(&mut self, page: Page) {
+    pub(super) fn replace_net(&mut self, page: Page) {
         if let Some(top) = self.stack.last_mut().filter(|s| matches!(s, Screen::Net(_))) {
             *top = Screen::Net(page);
         }

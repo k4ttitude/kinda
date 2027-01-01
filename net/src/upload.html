@@ -29,17 +29,29 @@
       queue = queue.then(() => send(file, state));
     }
   }
-  function send(file, state) {
-    return new Promise(done => {
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  async function send(file, state) {
+    // Asked first: a browser that's refused while it sends may not hear why.
+    for (;;) {
+      const answer = over ? null : await fetch(base + "/free").catch(() => null);
       // Kinda shows a new address each time: no use asking at the old one.
-      if (over) { state.textContent = "Not sent. Open the address Kinda shows now."; return done(); }
+      over = over || answer?.status === 404;
+      if (over) { state.textContent = "Not sent. Open the address Kinda shows now."; return; }
+      if (answer?.status !== 503) break;
+      // It's taking a file from another browser.
+      await wait(3000);
+    }
+    await put(file, state);
+  }
+  function put(file, state) {
+    return new Promise(done => {
       const request = new XMLHttpRequest();
       request.open("PUT", base + "/" + encodeURIComponent(file.name));
       request.upload.onprogress = e => state.textContent = Math.round(100 * e.loaded / (e.total || 1)) + "%";
       request.onload = () => {
         over = request.status === 404;
         // It's taking a file from another browser.
-        if (request.status === 503) { state.textContent = "Waiting"; setTimeout(() => send(file, state).then(done), 3000); return; }
+        if (request.status === 503) { state.textContent = "Waiting"; wait(3000).then(() => send(file, state)).then(done); return; }
         state.textContent = request.status === 200 ? "On Kinda" : request.responseText; done();
       };
       request.onerror = () => { state.textContent = "Kinda didn't answer. Is File transfer still open there?"; done(); };

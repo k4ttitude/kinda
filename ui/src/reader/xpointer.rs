@@ -41,6 +41,8 @@ const MAX_PATH: usize = MAX_LENGTH - 80;
 /// KOReader's parser hands on a text after this many characters of the file
 /// (`TEXT_SPLIT_SIZE` in `lvxml.cpp`).
 const TEXT_SPLIT: usize = 8192;
+/// The most marks looked at behind a cut. No letter has as many.
+const MAX_MARKS: usize = 32;
 /// A tab in `<pre>` goes to the next multiple of this.
 const TAB: u32 = 8;
 
@@ -423,8 +425,11 @@ impl Walk {
                 if at > skip {
                     self.count(1, false);
                 }
+                // For its tabs, KOReader counts the line end as the first
+                // column of the next line (`ExpandTabs`), also one that it
+                // leaves out after `<pre>`.
                 if let Some(piece) = &mut self.piece {
-                    piece.column = 0;
+                    piece.column = 1;
                 }
             }
             if !line.is_empty() {
@@ -662,7 +667,7 @@ fn behind_letter(raw: &str, from: usize, cut: usize) -> usize {
     {
         cut = cut.max(amp + end + 2);
     }
-    let marks: usize = raw.get(cut..).unwrap_or_default().chars().take_while(|&c| nfc::is_mark(c)).map(char::len_utf8).sum();
+    let marks: usize = raw.get(cut..).unwrap_or_default().chars().take(MAX_MARKS).take_while(|&c| nfc::is_mark(c)).map(char::len_utf8).sum();
     cut + marks
 }
 
@@ -831,10 +836,11 @@ mod tests {
         for (word, path) in [
             // No `\r` there, and none of the line end after `<pre>`.
             ("one", "/pre[1]/text()[1].0"),
-            // The tab is eight spaces at a line's start, and five behind " if".
-            ("two", "/pre[1]/text()[1].12"),
-            ("if", "/pre[1]/text()[1].17"),
-            ("three", "/pre[1]/text()[1].24"),
+            // A line starts at column 1, so the tab there is seven spaces,
+            // and the one behind " if" four.
+            ("two", "/pre[1]/text()[1].11"),
+            ("if", "/pre[1]/text()[1].16"),
+            ("three", "/pre[1]/text()[1].22"),
             ("after", "/p[1]/text()[1].0"),
         ] {
             let pointer = format!("/body/DocFragment[3]/body{path}");
@@ -848,17 +854,22 @@ mod tests {
     #[test]
     fn long_texts_are_cut_where_koreader_cuts_them() {
         // (tag, a word with its space, how it reads, how many fit, its
-        // characters there). The tab is six spaces, and the line end one.
-        for (tag, word, text, fit, chars) in
-            [("p", "abcdefg ", "abcdefg", 1024, 8), ("p", "abcdefgh ", "abcdefgh", 910, 9), ("p", "a&amp;b ", "a&b", 1024, 4), ("pre", "ab\tcd\r\n", "ab\tcd", 1170, 11)]
-        {
+        // characters there, and how many more the first has). The tab is six
+        // spaces in a text's first line and five in the others, where the
+        // line end before counts as a column.
+        for (tag, word, text, fit, chars, more) in [
+            ("p", "abcdefg ", "abcdefg", 1024, 8, 0),
+            ("p", "abcdefgh ", "abcdefgh", 910, 9, 0),
+            ("p", "a&amp;b ", "a&b", 1024, 4, 0),
+            ("pre", "ab\tcd\r\n", "ab\tcd", 1170, 10, 1),
+        ] {
             let html = format!("<body><{tag}>{}</{tag}><p>next</p>", word.repeat(3000));
             let doc = xhtml_doc(&html, &Sheet::default(), &[]);
             let words: Vec<u32> = doc.text.match_indices(text).map(|(i, _)| i as u32).collect();
             assert_eq!(words.len(), 3000);
             for nth in [0, 1, fit - 1, fit, fit + 1, 2 * fit - 1, 2 * fit, 2999] {
                 let offset = words[nth];
-                let pointer = format!("/body/DocFragment[3]/body/{tag}[1]/text()[{}].{}", nth / fit + 1, nth % fit * chars);
+                let pointer = format!("/body/DocFragment[3]/body/{tag}[1]/text()[{}].{}", nth / fit + 1, nth % fit * chars + if nth % fit == 0 { 0 } else { more });
                 assert_eq!(pointer_of(&html, offset), pointer, "{word:?} {nth}");
                 assert_eq!(offset_of(&html, &pointer), Some(offset), "{pointer}");
             }
