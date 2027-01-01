@@ -14,7 +14,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use kinda_net::upload::{Refusal, Shelf, serve};
+use kinda_net::upload::{Door, Refusal, Served, Shelf, head, serve};
 
 struct Socket(TcpStream);
 
@@ -82,12 +82,19 @@ fn main() -> Result<(), Error> {
     fs::create_dir_all(&dir)?;
     let listener = TcpListener::bind("127.0.0.1:8017")?;
     println!("http://127.0.0.1:8017/4821, into {}", dir.display());
+    let door = Door::new("4821".into());
     for stream in listener.incoming() {
         let mut shelf = Folder { dir: dir.clone(), open: None };
         let mut socket = Socket(stream?);
         // As on Kinda, a connection nobody uses doesn't hold it up for long.
         socket.0.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-        println!("{:?}", block_on(serve(&mut socket, "4821", &mut shelf)));
+        let served = block_on(async {
+            match head(&mut socket).await {
+                Some(head) => serve(&mut socket, head, &door, &mut shelf).await,
+                None => Served::Nothing,
+            }
+        });
+        println!("{served:?}");
     }
     Ok(())
 }

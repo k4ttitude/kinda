@@ -229,8 +229,13 @@ impl Book {
         }
     }
 
+    pub fn is_epub(&self) -> bool {
+        matches!(self.format, Format::Epub(_))
+    }
+
     /// The XPointer KOReader has for `at` (see `xpointer`). Parses the
-    /// chapter again. `None` for a TXT: KOReader makes up markup for those.
+    /// chapter again. `None` for a TXT, as KOReader makes up markup for those,
+    /// and for a chapter whose markup is beyond what `Walk` follows.
     pub fn pointer(&self, storage: &mut impl Storage, at: Position) -> Result<Option<String>, OpenError> {
         match &self.format {
             Format::Txt(_) => Ok(None),

@@ -107,6 +107,25 @@ impl<S: Storage> Storage for Sandbox<S> {
         }
     }
 
+    /// What's written aside there starts anew (`at` 0), so nothing of the
+    /// user's file has to be copied first.
+    fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+        match test_path(path) {
+            _ if !self.on => self.inner.append(path, at, data),
+            Some(test) => self.inner.append(&test, at, data),
+            None => Err(StorageError::Io),
+        }
+    }
+
+    /// Only within the test folder: a book doesn't come or go in a test.
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        match (test_path(from), test_path(to)) {
+            _ if !self.on => self.inner.rename(from, to),
+            (Some(from), Some(to)) => self.inner.rename(&from, &to),
+            _ => Err(StorageError::Io),
+        }
+    }
+
     fn close(&mut self) {
         self.inner.close();
     }
@@ -163,6 +182,19 @@ mod tests {
             self.0.insert(path.into(), data.into());
             Ok(())
         }
+
+        fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
+            let file = self.0.entry(path.into()).or_default();
+            file.truncate(at as usize);
+            file.extend_from_slice(data);
+            Ok(())
+        }
+
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+            let data = self.0.remove(from).ok_or(StorageError::NotFound)?;
+            self.0.insert(to.into(), data);
+            Ok(())
+        }
     }
 
     const STATE: &str = "/.kinda/state.json";
@@ -187,6 +219,26 @@ mod tests {
         let mut files = s.inner.0;
         files.retain(|path, _| !path.starts_with(TEST_DIR));
         assert_eq!(files, card().0);
+    }
+
+    #[test]
+    fn files_arrive_in_the_test_folder_only() {
+        const PART: &str = "/.kinda/upload.part";
+        let mut s = Sandbox::new(card(), true);
+        s.append(PART, 0, b"half ").unwrap();
+        s.append(PART, 5, b"a font").unwrap();
+        s.rename(PART, "/.kinda/fonts/a.ttf").unwrap();
+        assert_eq!(s.read("/.kinda/fonts/a.ttf").unwrap(), b"half a font");
+        s.append(PART, 0, b"a book").unwrap();
+        assert_eq!(s.rename(PART, "/Books/b.epub"), Err(StorageError::Io));
+        assert_eq!(s.append("/a.epub", 4, b"x"), Err(StorageError::Io));
+        s.inner.0.retain(|path, _| !path.starts_with(TEST_DIR));
+        assert_eq!(s.inner.0, card().0);
+        // Without the sandbox they go where they should.
+        let mut s = Sandbox::new(card(), false);
+        s.append(PART, 0, b"a book").unwrap();
+        s.rename(PART, "/Books/b.epub").unwrap();
+        assert_eq!(s.read("/Books/b.epub").unwrap(), b"a book");
     }
 
     #[test]

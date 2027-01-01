@@ -44,8 +44,8 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net)
     frame.paint(|t| gfx::fill_rounded(t, address, RADIUS, TINT));
     frame.text(big, transfer.url(), Point::new(LEFT, address.top_left.y + (ADDRESS as i32 - big.line_height()) / 2), CONTENT_WIDTH, Align::Center, text::Paint::on(INK, TINT));
 
-    let code = Code::new(transfer.url());
-    let side = code.as_ref().map_or(0, Code::side);
+    let code = transfer.code();
+    let side = code.map_or(0, Code::side);
     let area = frame.take(side + GAP);
     if let Some(code) = code {
         let at = Point::new(LEFT, area.top_left.y);
@@ -61,10 +61,6 @@ pub fn screen<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net)
         }
     }
 
-    if let Some(name) = transfer.coming() {
-        frame.group(s::TRANSFER_COMING, None);
-        frame.row(&Row { chevron: false, lead: Some(Icon::Transfer), ..Row::link(name, Action::Nothing) }, false);
-    }
     if transfer.count() > 0 {
         frame.group(&format!("{} {}", s::TRANSFER_RECEIVED, transfer.count()), None);
         // As many as fit above the button.
@@ -89,7 +85,8 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// A QR code.
-struct Code {
+#[derive(Debug)]
+pub struct Code {
     /// Dark modules, row by row.
     dark: Vec<bool>,
     /// Modules a side, without the white around them.
@@ -98,7 +95,7 @@ struct Code {
 
 impl Code {
     /// `None` if `text` is empty or too long for `MAX_VERSION`.
-    fn new(text: &str) -> Option<Self> {
+    pub fn new(text: &str) -> Option<Self> {
         if text.is_empty() {
             return None;
         }

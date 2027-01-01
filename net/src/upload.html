@@ -19,7 +19,7 @@
 <p>Keep this page open until every file says "On Kinda". Then tap Stop on Kinda.</p>
 <script>
   const list = document.getElementById("list"), drop = document.getElementById("drop"), base = location.pathname.replace(/\/$/, "");
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), over = false;
   function add(files) {
     for (const file of files) {
       const item = list.appendChild(document.createElement("li")), state = document.createElement("span");
@@ -31,10 +31,17 @@
   }
   function send(file, state) {
     return new Promise(done => {
+      // Kinda shows a new address each time: no use asking at the old one.
+      if (over) { state.textContent = "Not sent. Open the address Kinda shows now."; return done(); }
       const request = new XMLHttpRequest();
       request.open("PUT", base + "/" + encodeURIComponent(file.name));
       request.upload.onprogress = e => state.textContent = Math.round(100 * e.loaded / (e.total || 1)) + "%";
-      request.onload = () => { state.textContent = request.status === 200 ? "On Kinda" : request.responseText; done(); };
+      request.onload = () => {
+        over = request.status === 404;
+        // It's taking a file from another browser.
+        if (request.status === 503) { state.textContent = "Waiting"; setTimeout(() => send(file, state).then(done), 3000); return; }
+        state.textContent = request.status === 200 ? "On Kinda" : request.responseText; done();
+      };
       request.onerror = () => { state.textContent = "Kinda didn't answer. Is File transfer still open there?"; done(); };
       request.send(file);
     });

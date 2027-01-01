@@ -3,7 +3,7 @@
 //! asks, and the reading place here never moves unless they pick the other
 //! one (`Page::Choose`).
 
-use alloc::{format, string::String};
+use alloc::{boxed::Box, format, string::String};
 
 use super::{
     Action, Refresh, Screen, Ui,
@@ -65,6 +65,8 @@ pub struct Theirs {
     /// Where it is in the book here. `None`: it couldn't be found, so going
     /// there goes by the percentage.
     pub at: Option<Position>,
+    /// It as the server has it.
+    place: Place,
 }
 
 /// What the sync screens show.
@@ -177,7 +179,11 @@ impl<S: Storage> Ui<S> {
                 let account = self.net.account().cloned().ok_or(Failed::Job(Failure::Sync(SyncError::SignIn)))?;
                 let (document, place) = self.sync_place()?;
                 let device_id = String::from(self.net.device_id());
-                (account, if *over { SyncTask::Send { document, place, device_id } } else { SyncTask::Sync { document, place, device_id } })
+                let task = match over {
+                    Some(seen) => SyncTask::Send { document, place, device_id, seen: Box::new(seen.clone()) },
+                    None => SyncTask::Sync { document, place, device_id },
+                };
+                (account, task)
             }
         };
         if networks.is_empty() {
@@ -192,7 +198,10 @@ impl<S: Storage> Ui<S> {
         let Self { reader, storage, .. } = self;
         let reader = reader.as_ref().ok_or(Failed::NoBook)?;
         let book = reader.book();
-        let pointer = book.pointer(storage, reader.position()).map_err(|_| Failed::Book)?.ok_or(Failed::NotEpub)?;
+        if !book.is_epub() {
+            return Err(Failed::NotEpub);
+        }
+        let pointer = book.pointer(storage, reader.position()).map_err(|_| Failed::Book)?.ok_or(Failed::Markup)?;
         let document = docid::of_file(|offset, buf| storage.read_at(&book.path, offset, buf)).map_err(|_| Failed::Book)?;
         Ok((document, Place { progress: pointer, percentage: f64::from(reader.progress()) }))
     }
@@ -247,6 +256,7 @@ impl<S: Storage> Ui<S> {
             spot: Spot { chapter: chapter_at(reader, at, progress), progress },
             sent_at: remote.timestamp.zip(zone).and_then(|(utc, zone)| net::local(utc, zone)),
             at,
+            place: remote.place,
         })
     }
 
@@ -269,10 +279,10 @@ impl<S: Storage> Ui<S> {
 
     /// Keeps this device's place, and has the server take it.
     pub(super) fn send_ours(&mut self) {
-        self.net.sync.theirs = None;
+        let Some(theirs) = self.net.sync.theirs.take() else { return };
         // Back from what comes of it leads to the sync screen.
         self.act(Action::Back);
-        self.start_net(Ask::Sync { over: true });
+        self.start_net(Ask::Sync { over: Some(theirs.place) });
     }
 }
 
@@ -301,11 +311,13 @@ pub fn error_text(e: SyncError) -> (&'static str, &'static str) {
         SyncError::Connect(ConnectError::Name) => (s::SYNC_NO_SERVER, s::SYNC_NO_SERVER_BODY),
         SyncError::Connect(ConnectError::Refused) | SyncError::Http(kinda_net::http::HttpError::Lost) => (s::SYNC_NO_ANSWER, s::SYNC_NO_ANSWER_BODY),
         SyncError::Connect(ConnectError::Certificate) => (s::SYNC_CERTIFICATE, s::SYNC_CERTIFICATE_BODY),
+        SyncError::Connect(ConnectError::Date) => (s::SYNC_DATE, s::SYNC_DATE_BODY),
         SyncError::Connect(ConnectError::Secure) => (s::SYNC_SECURE, s::SYNC_SECURE_BODY),
         SyncError::Connect(ConnectError::NoClock) => (s::SYNC_NO_CLOCK, s::SYNC_NO_CLOCK_BODY),
         SyncError::SignIn => (s::SYNC_SIGN_IN, s::SYNC_SIGN_IN_BODY),
         SyncError::Taken => (s::SYNC_TAKEN, s::SYNC_TAKEN_BODY),
         SyncError::Closed => (s::SYNC_CLOSED, s::SYNC_CLOSED_BODY),
+        SyncError::Status(301 | 302 | 303 | 307 | 308) => (s::SYNC_MOVED, s::SYNC_MOVED_BODY),
         SyncError::Status(500..) => (s::SYNC_BROKEN, s::SYNC_BROKEN_BODY),
         SyncError::Http(_) | SyncError::Status(_) | SyncError::Garbled => (s::SYNC_NOT_A_SERVER, s::SYNC_NOT_A_SERVER_BODY),
     }
@@ -319,7 +331,7 @@ impl<S: Storage> Ui<S> {
             Do::SignIn => self.sign_in(false),
             Do::Register => self.sign_in(true),
             Do::SignOut => self.sign_out(),
-            Do::Sync => self.start_net(Ask::Sync { over: false }),
+            Do::Sync => self.start_net(Ask::Sync { over: None }),
             Do::TakeTheirs => self.take_theirs(),
             Do::SendOurs => self.send_ours(),
             Do::Look | Do::Pick(_) | Do::OpenSaved(_) | Do::Connect(_) | Do::Forget(_) | Do::Key(_) | Do::Eye | Do::Cancel | Do::Again | Do::Transfer => {}
@@ -507,7 +519,13 @@ mod tests {
         let (_, pointer) = far(&mut ui);
         synced(&mut ui, remote(&pointer, 0.9));
         act(&mut ui, Do::SendOurs);
-        let Job::Sync { task: SyncTask::Send { .. }, .. } = taken(&mut ui) else { panic!("sending") };
+        // With what the user saw, also in another try.
+        let Job::Sync { task: SyncTask::Send { seen, .. }, .. } = taken(&mut ui) else { panic!("sending") };
+        assert_eq!(*seen, Place { progress: pointer.clone(), percentage: 0.9 });
+        ui.net_done(Done::Failed(Failure::TimedOut));
+        act(&mut ui, Do::Again);
+        let Job::Sync { task: SyncTask::Send { seen, .. }, .. } = taken(&mut ui) else { panic!("sending") };
+        assert_eq!(seen.progress, pointer);
         ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
         press(&mut ui, Action::Back);
         assert_eq!((ui.screen(), ui.reader().unwrap().position()), (Screen::Net(Page::Sync), here));

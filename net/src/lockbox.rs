@@ -5,7 +5,7 @@
 //! card and the device can read the id over USB, and so the passwords: the
 //! chip has no key store that Kinda could use without burning fuses for good.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, KeyInit as _, Nonce,
@@ -14,6 +14,8 @@ use chacha20poly1305::{
 use hmac::{Hmac, Mac as _};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroize;
+
+use crate::docid;
 
 /// The file's first bytes: what it is, and the version of this format.
 const MAGIC: &[u8; 4] = b"KLB1";
@@ -25,6 +27,8 @@ pub struct DeviceKey {
     encrypt: [u8; 32],
     /// Makes the nonces.
     nonce: [u8; 32],
+    /// Names the device to others.
+    name: [u8; 16],
 }
 
 impl DeviceKey {
@@ -37,7 +41,13 @@ impl DeviceKey {
             return None;
         }
         let part = |purpose: &[u8]| -> [u8; 32] { Sha256::new().chain_update(b"kinda lockbox 1 ").chain_update(purpose).chain_update(id).chain_update(mac).finalize().into() };
-        Some(Self { encrypt: part(b"encrypt "), nonce: part(b"nonce ") })
+        Some(Self { encrypt: part(b"encrypt "), nonce: part(b"nonce "), name: *part(b"name ").first_chunk()? })
+    }
+
+    /// What tells this device from the user's others on a sync server. It
+    /// gives away neither the chip's id nor the MAC address.
+    pub fn device_id(&self) -> String {
+        docid::hex(&self.name).to_ascii_uppercase()
     }
 
     /// Encrypts `plain`. The nonce comes from the text itself (as in SIV
@@ -79,6 +89,21 @@ impl core::fmt::Debug for DeviceKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_devices_name_tells_nothing_else() {
+        let (id, mac) = ([7, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [1, 2, 3, 4, 5, 6]);
+        let key = DeviceKey::from_chip(id, mac).unwrap();
+        let name = key.device_id();
+        assert!(name.len() == 32 && name == DeviceKey::from_chip(id, mac).unwrap().device_id());
+        // The MAC address alone doesn't lead to it.
+        let mut other = id;
+        other[0] ^= 1;
+        assert_ne!(name, DeviceKey::from_chip(other, mac).unwrap().device_id());
+        for secret in [&key.encrypt, &key.nonce] {
+            assert!(!docid::hex(secret).to_ascii_uppercase().contains(&name));
+        }
+    }
 
     const ID: [u8; 16] = *b"factory unique 1";
     const MAC: [u8; 6] = [1, 2, 3, 4, 5, 6];

@@ -8,7 +8,7 @@
 //! form data to take apart.
 
 use alloc::{format, string::String, vec::Vec};
-use core::future::Future;
+use core::{cell::Cell, future::Future};
 
 use embedded_io_async::{Read, Write};
 
@@ -20,8 +20,9 @@ pub const PIECE: usize = 16 << 10;
 const MAX_NAME: usize = 500;
 /// The page, with its script and styles in it.
 const PAGE: &str = include_str!("upload.html");
-/// After this many wrong codes, someone is guessing: 1 in 500 would hit.
-pub const MAX_WRONG_CODES: u32 = 20;
+/// After this many wrong codes, someone is guessing: with 9,000 codes, 1 in
+/// 450 would hit.
+const MAX_WRONG_CODES: u32 = 20;
 
 /// Why a file wasn't taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub enum Refusal {
     Card,
     /// Larger than a file on a FAT card can be.
     TooBig,
+    /// Another browser is sending one. This one may come later.
+    Busy,
 }
 
 impl Refusal {
@@ -41,7 +44,40 @@ impl Refusal {
             Refusal::Kind => "Kinda reads .epub, .txt, .ttf and .otf files.",
             Refusal::Card => "The SD card is full, was taken out, or gave an error.",
             Refusal::TooBig => "This file is too large for the SD card.",
+            Refusal::Busy => "Kinda is taking another file.",
         }
+    }
+}
+
+/// What lets a browser in: the code, until someone tried too many others.
+pub struct Door {
+    code: String,
+    wrong: Cell<u32>,
+}
+
+impl Door {
+    pub fn new(code: String) -> Self {
+        Self { code, wrong: Cell::new(0) }
+    }
+
+    /// Whether there were too many wrong codes. Nobody gets an answer then.
+    pub fn is_shut(&self) -> bool {
+        self.wrong.get() >= MAX_WRONG_CODES
+    }
+
+    /// What follows the code in `path`. `Err` if that isn't there.
+    fn open<'p>(&self, path: &'p str) -> Result<&'p str, Served> {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let (code, rest) = path.split_at(path.find('/').unwrap_or(path.len()));
+        if code == self.code {
+            return Ok(rest);
+        }
+        // Browsers ask for icons of several names by themselves.
+        if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Served::Nothing);
+        }
+        self.wrong.set(self.wrong.get().saturating_add(1));
+        Err(Served::WrongCode)
     }
 }
 
@@ -66,38 +102,57 @@ pub enum Served {
     File,
     /// A file didn't.
     NoFile,
-    /// The path had another code, or none.
+    /// The path had another code.
     WrongCode,
     /// Nothing useful: an idle connection, or not HTTP.
     Nothing,
 }
 
-/// Answers the one request on `stream`. It waits as long as `stream` does: the
-/// caller sets a limit.
-pub async fn serve<S: Read + Write>(stream: &mut S, code: &str, shelf: &mut impl Shelf) -> Served {
+/// A request, read up to the end of its headers and perhaps some further.
+pub struct Head {
+    read: Vec<u8>,
+    end: usize,
+}
+
+/// Reads a request's line and headers. `None` if none came, or it was turned
+/// away. A browser sends them at once: the caller sets a limit for it all.
+pub async fn head<S: Read + Write>(stream: &mut S) -> Option<Head> {
     let mut read = Vec::with_capacity(1024);
-    let head = loop {
+    loop {
         if let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end + 4;
+            return Some(Head { read, end: end + 4 });
         }
         if read.len() > MAX_HEAD {
             answer(stream, 431, "text/plain", "Too long.").await;
-            return Served::Nothing;
+            return None;
         }
         let mut piece = [0; 512];
         match stream.read(&mut piece).await {
             Ok(n @ 1..) => read.extend_from_slice(piece.get(..n).unwrap_or_default()),
-            Ok(0) | Err(_) => return Served::Nothing,
+            Ok(0) | Err(_) => return None,
         }
-    };
+    }
+}
+
+/// Answers the request that starts with `head`. It waits as long as `stream`
+/// and `shelf` do: the caller watches that files go on arriving.
+pub async fn serve<S: Read + Write>(stream: &mut S, head: Head, door: &Door, shelf: &mut impl Shelf) -> Served {
+    let Head { mut read, end: head } = head;
+    // Here, not only where requests are taken: several may be on their way
+    // when the last wrong code comes.
+    if door.is_shut() {
+        return Served::Nothing;
+    }
     let Some(request) = read.get(..head).and_then(Request::parse) else {
         answer(stream, 400, "text/plain", "That wasn't a request.").await;
         return Served::Nothing;
     };
-    let Some(path) = request.path.strip_prefix('/').and_then(|p| p.strip_prefix(code)) else {
-        answer(stream, 404, "text/plain", "Type the whole address on Kinda's screen, with the number at its end.").await;
-        // Browsers ask for an icon by themselves.
-        return if request.path == "/favicon.ico" { Served::Nothing } else { Served::WrongCode };
+    let path = match door.open(request.path) {
+        Ok(path) => path,
+        Err(served) => {
+            answer(stream, 404, "text/plain", "Type the whole address on Kinda's screen, with the number at its end.").await;
+            return served;
+        }
     };
     match (request.method, path) {
         ("GET", "" | "/") => {
@@ -118,7 +173,9 @@ pub async fn serve<S: Read + Write>(stream: &mut S, code: &str, shelf: &mut impl
                 }
                 Err(why) => {
                     if let Some(why) = why {
-                        answer(stream, 422, "text/plain", why.text()).await;
+                        // The page tries again after a 503.
+                        let status = if why == Refusal::Busy { 503 } else { 422 };
+                        answer(stream, status, "text/plain", why.text()).await;
                     }
                     Served::NoFile
                 }
@@ -219,6 +276,11 @@ impl<'a> Request<'a> {
                     return None;
                 }
             }
+            // In chunks, whose sizes would end up in the file. No browser
+            // sends a file so.
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return None;
+            }
         }
         Some(Self { method, path, size })
     }
@@ -260,6 +322,9 @@ mod tests {
 
     impl Shelf for Box_ {
         async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
+            if name == "busy.epub" {
+                return Err(Refusal::Busy);
+            }
             if !name.ends_with(".epub") {
                 return Err(Refusal::Kind);
             }
@@ -289,8 +354,40 @@ mod tests {
 
     fn served(request: &[u8], piece: usize, shelf: &mut Box_) -> (Served, String) {
         let mut stream = Script::new(request, piece);
-        let served = block_on(serve(&mut stream, "4821", shelf));
+        let served = through(&Door::new("4821".into()), &mut stream, shelf);
         (served, String::from_utf8(stream.sent).unwrap())
+    }
+
+    fn through(door: &Door, stream: &mut Script, shelf: &mut Box_) -> Served {
+        block_on(async {
+            match head(stream).await {
+                Some(head) => serve(stream, head, door, shelf).await,
+                None => Served::Nothing,
+            }
+        })
+    }
+
+    #[test]
+    fn guessing_shuts_the_door() {
+        let door = Door::new("4821".into());
+        let ask = |path: &str| {
+            let mut stream = Script::new(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), 99);
+            let served = through(&door, &mut stream, &mut Box_::default());
+            (served, !stream.sent.is_empty())
+        };
+        // What browsers ask for by themselves is no guess, however often.
+        for _ in 0..MAX_WRONG_CODES {
+            for path in ["/favicon.ico", "/apple-touch-icon.png", "/", "/robots.txt"] {
+                assert_eq!(ask(path), (Served::Nothing, true), "{path}");
+            }
+        }
+        for guess in 1000..1000 + MAX_WRONG_CODES {
+            assert!(!door.is_shut());
+            assert_eq!(ask(&format!("/{guess}")), (Served::WrongCode, true));
+        }
+        // From the last one on not even the right one helps.
+        assert!(door.is_shut());
+        assert_eq!(ask("/4821"), (Served::Nothing, false));
     }
 
     fn put(name: &str, size: &str, body: &[u8]) -> Vec<u8> {
@@ -326,6 +423,8 @@ mod tests {
         assert_eq!((shelf.files.len(), shelf.aborted), (0, 1));
         let (served_, answer) = served(&put("a.exe", "3", b"abc"), 999, &mut Box_::default());
         assert!(served_ == Served::NoFile && answer.ends_with(Refusal::Kind.text()));
+        let (served_, answer) = served(&put("busy.epub", "3", b"abc"), 999, &mut Box_::default());
+        assert!(served_ == Served::NoFile && answer.starts_with("HTTP/1.1 503"));
     }
 
     #[test]
@@ -362,6 +461,7 @@ mod tests {
             b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
             b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n",
             b"PUT /4821/a.epub HTTP/1.1\r\n\r\nno size",
+            b"PUT /4821/a.epub HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n",
             b"PUT /4821/%zz.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",
             b"PUT /4821/%F.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",
             b"PUT /4821/%FF.epub HTTP/1.1\r\nContent-Length: 1\r\n\r\na",

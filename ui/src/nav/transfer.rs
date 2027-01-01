@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     fonts::FONT_DIR,
+    screens::transfer::Code,
     storage::{Storage, StorageError, is_book, is_font},
 };
 
@@ -27,6 +28,11 @@ const MAX_STEM: usize = 240;
 const MAX_FILE: u64 = u32::MAX as u64;
 /// The most files of one name: "Dune (99).epub" is the last.
 const MAX_SAME: u32 = 99;
+/// The screen shows what happened once nothing did for this long. A panel
+/// update while the radio is on may come out uneven, so there are few.
+const QUIET_MS: u64 = 3000;
+/// Names Windows keeps for devices: a PC couldn't open or delete such a file.
+const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
 /// The files the screen lists.
 pub const LISTED: usize = 4;
 
@@ -42,6 +48,8 @@ pub struct Received {
 pub struct Transfer {
     /// Where the browser goes, once there is a network.
     url: String,
+    /// That as a QR code.
+    code: Option<Code>,
     /// The last files that arrived, the newest first, at most `LISTED`.
     received: Vec<Received>,
     /// How many arrived.
@@ -50,6 +58,12 @@ pub struct Transfer {
     visited: bool,
     /// The file arriving: where it goes, and how much of it is there.
     coming: Option<(Received, String, u64)>,
+    /// The library doesn't know of files that arrived.
+    fresh: bool,
+    /// When to show what isn't yet.
+    show_at: Option<u64>,
+    /// An input changed the screen, which doesn't wait for the file's end.
+    answering: bool,
 }
 
 impl Transfer {
@@ -69,20 +83,25 @@ impl Transfer {
         self.visited
     }
 
-    /// The name of the file arriving.
-    pub fn coming(&self) -> Option<&str> {
-        self.coming.as_ref().map(|(file, ..)| file.name.as_str())
+    pub fn code(&self) -> Option<&Code> {
+        self.code.as_ref()
+    }
+
+    pub(super) fn show_at(&self) -> Option<u64> {
+        self.show_at
     }
 }
 
 impl<S: Storage> Ui<S> {
     pub(super) fn start_transfer(&mut self) {
         self.net.transfer = Transfer::default();
+        self.drop_part();
         self.start_net(Ask::Serve);
     }
 
     /// The server runs at `url`: shows it. The job goes on.
     pub fn serving(&mut self, url: String) {
+        self.net.transfer.code = Code::new(&url);
         self.net.transfer.url = url;
         if let Some(top) = self.stack.last_mut().filter(|s| matches!(s, Screen::Net(Page::Busy(_)))) {
             *top = Screen::Net(Page::Transfer);
@@ -93,11 +112,39 @@ impl<S: Storage> Ui<S> {
     /// A browser opened the page.
     pub fn visited(&mut self) {
         if !core::mem::replace(&mut self.net.transfer.visited, true) {
+            self.show_transfer_soon();
+        }
+    }
+
+    /// Whether a file is arriving, so the screen isn't drawn: the radio works
+    /// hardest then. An answer to the user's own input doesn't wait.
+    pub fn holds_draws(&self) -> bool {
+        self.net.transfer.coming.is_some() && !self.net.transfer.answering
+    }
+
+    /// An input is answered on the transfer screen.
+    pub(super) fn answer_now(&mut self) {
+        self.net.transfer.answering = true;
+    }
+
+    /// The screen was drawn.
+    pub(super) fn transfer_drawn(&mut self) {
+        self.net.transfer.answering = false;
+    }
+
+    fn show_transfer_soon(&mut self) {
+        self.net.transfer.show_at = Some(self.clock_ms.saturating_add(QUIET_MS));
+    }
+
+    /// Shows what arrived, once it's quiet.
+    pub(super) fn tick_transfer(&mut self) {
+        if self.net.transfer.show_at.is_some_and(|at| self.clock_ms >= at) {
+            self.net.transfer.show_at = None;
             self.mark(Refresh::Partial);
         }
     }
 
-    /// A file comes. Shows its name: a large one takes a while.
+    /// A file comes. The browser shows how far it is, not Kinda.
     ///
     /// # Errors
     ///
@@ -110,8 +157,10 @@ impl<S: Storage> Ui<S> {
         let dir = if is_font(&name) { FONT_DIR } else { BOOK_DIR };
         let path = self.free_path(dir, &name).map_err(|_| Refusal::Card)?;
         self.storage.append(PART, 0, &[]).map_err(|_| Refusal::Card)?;
-        self.net.transfer.coming = Some((Received { name, size }, path, 0));
-        self.mark(Refresh::Partial);
+        let transfer = &mut self.net.transfer;
+        transfer.coming = Some((Received { name, size }, path, 0));
+        // Its end sets a new time.
+        transfer.show_at = None;
         Ok(())
     }
 
@@ -138,12 +187,13 @@ impl<S: Storage> Ui<S> {
     /// It's incomplete, or the card gave an error. It's gone then.
     pub fn upload_end(&mut self) -> Result<(), Refusal> {
         let (file, path, got) = self.net.transfer.coming.take().ok_or(Refusal::Card)?;
-        self.mark(Refresh::Partial);
+        self.show_transfer_soon();
         if got != file.size || self.storage.rename(PART, &path).is_err() {
             self.drop_part();
             return Err(Refusal::Card);
         }
         let transfer = &mut self.net.transfer;
+        transfer.fresh = true;
         transfer.count = transfer.count.saturating_add(1);
         transfer.received.insert(0, file);
         transfer.received.truncate(LISTED);
@@ -154,19 +204,27 @@ impl<S: Storage> Ui<S> {
     pub fn upload_abort(&mut self) {
         if self.net.transfer.coming.take().is_some() {
             self.drop_part();
-            self.mark(Refresh::Partial);
+            self.show_transfer_soon();
         }
     }
 
     fn drop_part(&mut self) {
-        // Left there, the next file replaces it.
+        // The card's code logs why it couldn't. The next file replaces it.
         self.storage.remove(PART).unwrap_or(());
     }
 
-    /// The transfer is over, however it ended.
+    /// Deletes what a power cut left of a file, at the start.
+    pub(super) fn drop_old_part(&mut self) {
+        if self.storage.size(PART).is_ok() {
+            self.drop_part();
+        }
+    }
+
+    /// The transfer is over, however it ended, or there was none.
     pub(super) fn transfer_over(&mut self) {
         self.upload_abort();
-        if self.net.transfer.count > 0 {
+        self.net.transfer.show_at = None;
+        if core::mem::take(&mut self.net.transfer.fresh) {
             // The card has new books: the library lists them again, and home
             // when it comes up.
             self.library = None;
@@ -200,7 +258,11 @@ fn clean_name(name: &str) -> Option<String> {
     stem.truncate(stem.floor_char_boundary(MAX_STEM));
     // A dot in front hides a file, and FAT drops spaces and dots at the end.
     let stem = stem.trim_matches([' ', '.']);
-    let name = format!("{}.{}", if stem.is_empty() { "file" } else { stem }, extension.to_ascii_lowercase());
+    // "con.old.txt" is a device too.
+    let device = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let numbered = device.strip_prefix("com").or_else(|| device.strip_prefix("lpt")).is_some_and(|n| n.len() == 1 && n.bytes().all(|b| matches!(b, b'1'..=b'9')));
+    let mark = if numbered || RESERVED.contains(&device.as_str()) { "_" } else { "" };
+    let name = format!("{mark}{}.{}", if stem.is_empty() { "file" } else { stem }, extension.to_ascii_lowercase());
     (is_book(&name) || is_font(&name)).then_some(name)
 }
 
@@ -208,7 +270,7 @@ fn clean_name(name: &str) -> Option<String> {
 mod tests {
     use super::{
         super::{
-            Action,
+            Action, Overlay,
             net::{Do, Failed, tests::press},
             tests::*,
         },
@@ -216,9 +278,15 @@ mod tests {
     };
     use crate::{
         Event, Key,
+        light::Light,
+        screens,
+        statusbar::Battery,
+        view::Frame,
         net::{Access, Change, Done, Failure, Job, Ssid},
         storage::MemStorage,
     };
+
+    use embedded_graphics::prelude::Point;
 
     type Ui = super::super::Ui<MemStorage>;
 
@@ -282,11 +350,10 @@ mod tests {
     #[test]
     fn a_file_that_doesnt_arrive_leaves_nothing() {
         let mut ui = running(MemStorage::default());
-        let clean = |ui: &Ui| assert!(!ui.storage.files.keys().any(|p| p == PART || p.starts_with("/Books")) && ui.net.transfer.coming().is_none());
+        let clean = |ui: &Ui| assert!(!ui.storage.files.keys().any(|p| p == PART || p.starts_with("/Books")) && !ui.holds_draws());
         ui.upload_begin("a.epub", 9).unwrap();
         ui.upload_piece(b"half").unwrap();
-        assert_eq!(ui.net.transfer.coming(), Some("a.epub"));
-        rendered(&mut ui);
+        assert!(ui.holds_draws());
         ui.upload_abort();
         clean(&ui);
         // Too short, too long, and a card that's full.
@@ -326,6 +393,10 @@ mod tests {
             (" a . .epub", Some("a.epub")),
             ("what? a \"b\":*.txt", Some("what_ a _b___.txt")),
             ("a\nb\0.txt", Some("a_b_.txt")),
+            ("Con.txt", Some("_Con.txt")),
+            ("lpt1.old.epub", Some("_lpt1.old.epub")),
+            ("Contact.epub", Some("Contact.epub")),
+            ("com10.epub", Some("com10.epub")),
             ("state.json", None),
             ("epub", None),
             ("", None),
@@ -346,15 +417,92 @@ mod tests {
         assert_eq!(ui.upload_begin("big.epub", MAX_FILE + 1), Err(Refusal::TooBig));
     }
 
+    /// Each update is drawn with the radio on, so there are few.
+    #[test]
+    fn the_screen_waits_until_its_quiet() {
+        let mut ui = running(MemStorage::default());
+        ui.tick(10_000);
+        ui.visited();
+        for i in 0..20 {
+            ui.tick(10_100 + i * 200);
+            send(&mut ui, &format!("{i}.epub"), b"book").unwrap();
+            assert_eq!(rendered(&mut ui), None, "{i}");
+        }
+        ui.upload_begin("large.epub", 9).unwrap();
+        ui.tick(60_000);
+        assert_eq!((rendered(&mut ui), ui.holds_draws()), (None, true));
+        ui.upload_piece(b"all of it").unwrap();
+        ui.upload_end().unwrap();
+        assert_eq!((rendered(&mut ui), ui.deadline()), (None, Some(60_000 + QUIET_MS)));
+        ui.tick(60_000 + QUIET_MS);
+        assert_eq!((rendered(&mut ui), ui.net.transfer.count(), ui.deadline()), (Some(Refresh::Partial), 21, None));
+        // A second visit is no news.
+        ui.visited();
+        ui.tick(100_000);
+        assert_eq!(rendered(&mut ui), None);
+    }
+
+    #[test]
+    fn the_low_battery_dialog_closes() {
+        let low = |ui: &mut Ui| ui.set_battery(Some(Battery { percent: 5, charging: false }));
+        let shown = |ui: &Ui| matches!(ui.overlay(), Some(Overlay::LowBattery(_)));
+        for close in [Event::Key(Key::Next), Event::Key(Key::Home)] {
+            let mut ui = running(MemStorage::default());
+            low(&mut ui);
+            rendered(&mut ui);
+            assert!(shown(&ui));
+            ui.handle(close);
+            assert!(!shown(&ui) && !ui.net_stopping(), "{close:?}");
+            assert!(rendered(&mut ui).is_some());
+        }
+        // Its OK, also while a file comes: that's drawn at once.
+        let mut ui = running(MemStorage::default());
+        low(&mut ui);
+        rendered(&mut ui);
+        ui.upload_begin("a.epub", 9).unwrap();
+        let ok = (380..1216).step_by(4).map(|y| Point::new(342, y)).find(|&p| {
+            let mut frame = Frame::hit_test(p);
+            screens::overlay::build(&mut frame, Overlay::LowBattery(5), Light::default());
+            frame.hit() == Some(Action::CloseOverlay)
+        });
+        ui.handle(Event::Tap(ok.expect("an OK button")));
+        assert!(!shown(&ui) && !ui.net_stopping() && !ui.holds_draws());
+        assert!(rendered(&mut ui).is_some() && ui.holds_draws());
+        // Not drawn yet: inputs go to what the user sees.
+        let mut ui = running(MemStorage::default());
+        ui.upload_begin("a.epub", 9).unwrap();
+        low(&mut ui);
+        ui.handle(Event::Key(Key::Home));
+        assert!(shown(&ui) && ui.net_stopping());
+        // Holding POWER sleeps, as over any dialog.
+        let mut ui = running(MemStorage::default());
+        low(&mut ui);
+        rendered(&mut ui);
+        ui.handle(Event::KeyHold(Key::Power));
+        assert!(ui.wants_sleep() && ui.net_stopping());
+    }
+
+    #[test]
+    fn what_a_power_cut_left_goes_and_the_library_lists_once() {
+        let mut ui = Ui::new(MemStorage::with(&[(PART, b"half a book")]));
+        assert!(!ui.storage.files.contains_key(PART));
+        ui = running(ui.storage);
+        send(&mut ui, "a.epub", b"book").unwrap();
+        ui.net_done(Done::Stopped);
+        assert!(ui.library.is_none());
+        ui.act(Action::Open(Screen::Library { page: 0 }));
+        rendered(&mut ui);
+        assert!(ui.library.is_some());
+        // Another job brings no books.
+        ui.transfer_over();
+        assert!(ui.library.is_some());
+    }
+
     #[test]
     fn keys_stop_it_and_it_never_sleeps_meanwhile() {
         let mut ui = running(MemStorage::default());
         ui.tick(3 * 3_600_000);
         assert!(!ui.wants_sleep());
-        ui.visited();
-        assert_eq!(rendered(&mut ui), Some(Refresh::Partial));
-        ui.visited();
-        assert_eq!(rendered(&mut ui), None);
         ui.handle(Event::Key(Key::Next));
         assert!(!ui.net_stopping());
         ui.handle(Event::Key(Key::Home));

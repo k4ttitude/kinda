@@ -6,9 +6,11 @@
 //! own tasks run on core 0 above everything of Kinda's, for longer than the
 //! 130 µs a panel scan has to spare, so a phase would start late. File
 //! transfer is the exception: its address is only known once the radio is on,
-//! so its screen has to be drawn then. Nothing is sent or answered during
-//! those updates, and a late phase still drives a whole period (see
-//! `serve_files`).
+//! so its screen has to be drawn then. It's drawn again only once nothing
+//! arrived for some seconds, and never while a file does (`Ui::holds_draws`).
+//! Kinda sends and answers nothing during those updates, but the driver may
+//! still delay a scan, and a pixel then keeps its voltage for longer. Whether
+//! that shows hasn't been measured with a network joined.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{cell::Cell, net::Ipv4Addr};
@@ -44,7 +46,7 @@ use kinda_net::{
     server::Server,
     sntp,
     tls::{Connection, Tls, Trust},
-    upload::{self, Refusal, Served, Shelf},
+    upload::{self, Door, Refusal, Served, Shelf},
 };
 use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid};
 
@@ -86,6 +88,9 @@ const SYNC_LIMIT: Duration = Duration::from_secs(45);
 /// A socket's buffers, in PSRAM.
 const RECEIVE_BYTES: usize = 8 << 10;
 const SEND_BYTES: usize = 4 << 10;
+/// For a request's line and headers, which browsers send at once. Without it
+/// a few slow connections would keep everyone else out.
+const HEAD_LIMIT: Duration = Duration::from_secs(10);
 /// For the end of an answer to reach the browser.
 const GOODBYE_LIMIT: Duration = Duration::from_secs(3);
 /// File transfer with nothing coming in ends after this: the radio takes far
@@ -194,7 +199,13 @@ impl Radio {
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
             // First of all: a certificate is checked against the time.
-            let asked = network_time(stack).await;
+            let asked = network_time(stack).await.filter(|&asked| {
+                let likely = sntp::is_likely(asked, utc);
+                if !likely {
+                    log::warn!("wifi: the time server's answer is far behind Kinda's clock, and isn't used");
+                }
+                likely
+            });
             // Kinda's clock may be wrong, but it's the best there is.
             let utc = asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S));
             let mut dialer = Dialer::new(stack, utc);
@@ -216,7 +227,7 @@ impl Radio {
             // radio is on.
             let code = alloc::format!("{}", 1000 + Rng::new().random() % 9000);
             desk.say(Said::Ready(alloc::format!("http://{a}.{b}.{c}.{d}/{code}"))).await;
-            let session = Session { desk, code: &code, one_file: Mutex::new(()), last: Cell::new(Instant::now()), wrong: Cell::new(0) };
+            let session = Session { desk, door: Door::new(code), one_file: Mutex::new(()), last: Cell::new(Instant::now()) };
             // Browsers open connections they then don't use: one of those
             // mustn't keep the real one out.
             let servers = join3(session.listen(stack), session.listen(stack), session.listen(stack));
@@ -277,12 +288,11 @@ impl Desk {
 /// What the listening sockets share.
 struct Session<'a> {
     desk: &'a Desk,
-    code: &'a str,
+    door: Door,
     /// Held while a file arrives: the card takes one at a time.
     one_file: Mutex<NoopRawMutex, ()>,
     /// When something last came in.
     last: Cell<Instant>,
-    wrong: Cell<u32>,
 }
 
 impl Session<'_> {
@@ -298,7 +308,10 @@ impl Session<'_> {
                 continue;
             }
             let mut shelf = ToDesk { session: self, turn: None };
-            let served = upload::serve(&mut socket, self.code, &mut shelf).await;
+            let served = match with_timeout(HEAD_LIMIT, upload::head(&mut socket)).await {
+                Ok(Some(head)) => upload::serve(&mut socket, head, &self.door, &mut shelf).await,
+                Ok(None) | Err(_) => Served::Nothing,
+            };
             drop(shelf);
             // What became of it, not what it was: names are private.
             log::info!("upload: {served:?}");
@@ -308,12 +321,18 @@ impl Session<'_> {
                     self.desk.say(Said::Visited).await;
                 }
                 Served::File | Served::NoFile => self.last.set(Instant::now()),
-                Served::WrongCode => self.wrong.set(self.wrong.get().saturating_add(1)),
-                Served::Nothing => {}
+                Served::WrongCode | Served::Nothing => {}
             }
-            // The answer has to leave before the socket goes.
+            // The answer has to leave before the socket goes. A browser still
+            // sending a file that was refused has to get that far too: cut
+            // off, some never read the answer.
             socket.close();
-            if with_timeout(GOODBYE_LIMIT, socket.flush()).await.is_err() {
+            let goodbye = async {
+                let mut rest = [0; 256];
+                while served == Served::NoFile && matches!(socket.read(&mut rest).await, Ok(1..)) {}
+                socket.flush().await
+            };
+            if !matches!(with_timeout(GOODBYE_LIMIT, goodbye).await, Ok(Ok(()))) {
                 socket.abort();
             }
         }
@@ -323,18 +342,19 @@ impl Session<'_> {
     async fn watch(&self) -> Failure {
         loop {
             Timer::after(WATCH_EVERY).await;
-            if self.wrong.get() >= upload::MAX_WRONG_CODES {
+            if self.door.is_shut() {
                 log::warn!("upload: too many wrong codes");
                 return Failure::Guessed;
             }
-            if self.last.get().elapsed() > IDLE_LIMIT && self.one_file.try_lock().is_ok() {
+            // Also in the middle of a file, if its next piece takes as long.
+            if self.last.get().elapsed() > IDLE_LIMIT {
                 return Failure::Idle;
             }
         }
     }
 }
 
-/// Hands a file to the UI loop. Waits for its turn first.
+/// Hands a file to the UI loop, one at a time.
 struct ToDesk<'s> {
     session: &'s Session<'s>,
     turn: Option<MutexGuard<'s, NoopRawMutex, ()>>,
@@ -342,7 +362,9 @@ struct ToDesk<'s> {
 
 impl Shelf for ToDesk<'_> {
     async fn begin(&mut self, name: &str, size: u64) -> Result<(), Refusal> {
-        self.turn = Some(self.session.one_file.lock().await);
+        // Not waiting for it: a browser that hears nothing for 15 s is cut off.
+        self.turn = Some(self.session.one_file.try_lock().map_err(|_| Refusal::Busy)?);
+        self.session.last.set(Instant::now());
         self.session.desk.ask(Said::Begin { name: String::from(name), size }).await.map(drop)
     }
 
@@ -462,6 +484,10 @@ impl kosync::Connect for Dialer<'_> {
             ConnectError::Refused
         })?;
         let Some(trust) = trust else { return Ok(Connection::Plain(socket)) };
+        if Trng::try_new().is_err() {
+            log::error!("wifi: no true random numbers, so no secure connection");
+            return Err(ConnectError::Secure);
+        }
         let started = Instant::now();
         let secure = Tls::connect(socket, &server.host, &trust).await;
         log::info!("wifi: secure connection {} in {} ms", if secure.is_ok() { "made" } else { "refused" }, started.elapsed().as_millis());
@@ -470,8 +496,8 @@ impl kosync::Connect for Dialer<'_> {
 }
 
 /// Random bytes for TLS, from the chip's true random numbers: it has those
-/// only while the radio is on. Without them there's no TLS, rather than one
-/// with keys that could be guessed.
+/// only while the radio is on. Without them `rustls-rustcrypto` panics, rather
+/// than make keys that could be guessed, so `Dialer::connect` looks first.
 fn random_bytes(buf: &mut [u8]) -> Result<(), getrandom::Error> {
     let trng = Trng::try_new().map_err(|_| getrandom::Error::UNSUPPORTED)?;
     trng.read(buf);

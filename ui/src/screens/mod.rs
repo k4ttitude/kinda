@@ -17,7 +17,7 @@ pub(crate) use reader::state as reader_state;
 mod stats;
 mod statusbar;
 mod sync;
-mod transfer;
+pub(crate) mod transfer;
 mod typography;
 mod usb_drive;
 mod wifi;

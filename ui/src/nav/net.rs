@@ -1,18 +1,19 @@
 //! The network in the UI. Every use of the radio is a job: the user starts
 //! it, a screen says so, the firmware takes it (`take_net_job`) once that
 //! screen is drawn, and nothing draws until it's done (`net_done`). So the
-//! radio never runs during a panel update, whose timing is tight.
+//! radio doesn't run during a panel update, whose timing is tight. Only file
+//! transfer draws while it runs (see `transfer`), as seldom as it can.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use super::{
     Action, Event, Refresh, Screen, Ui,
     sync::{Field, Sync},
-    transfer::Transfer,
+    transfer::Transfer, Overlay,
 };
 use crate::{
     Key as Button,
-    net::{self, Access, Account, Change, DeviceKey, Done, Failure, Job, Lock, Network, Online, Secret, Settings, Ssid},
+    net::{self, Access, Account, Change, DeviceKey, Done, Failure, Job, Lock, Network, Online, Place, Secret, Settings, Ssid, sntp},
     stats::Timestamp,
     storage::Storage,
     strings as s,
@@ -122,6 +123,8 @@ pub enum Failed {
     NoBook,
     /// The open book is a text file.
     NotEpub,
+    /// Its markup is nested beyond what `Walk` follows.
+    Markup,
     /// The book couldn't be read.
     Book,
 }
@@ -133,8 +136,9 @@ pub(super) enum Ask {
     Job(Job),
     /// Sign in to `account`, or make it if it's `new`.
     Account { account: Account, new: bool },
-    /// Sync the open book's place, `over` whatever the server has.
-    Sync { over: bool },
+    /// Sync the open book's place, `over` the one the user saw there and
+    /// gave up.
+    Sync { over: Option<Place> },
     /// Take files from a browser.
     Serve,
 }
@@ -352,12 +356,14 @@ impl<S: Storage> Ui<S> {
 
     /// What this device is called on a sync server, beside its name. Call it
     /// once after `new`.
+    /// `id` is for a chip that has none of its own, so no key either.
     pub fn set_device_id(&mut self, id: String) {
         self.net.device_id = id;
     }
 
     /// The job the user started, once. The firmware does it with the radio,
-    /// then calls `net_done`, and meanwhile draws nothing. Call it after
+    /// then calls `net_done`, and meanwhile draws nothing, except during file
+    /// transfer. Call it after
     /// drawing, so the screen that says what runs is up.
     #[must_use]
     pub fn take_net_job(&mut self) -> Option<Job> {
@@ -425,6 +431,12 @@ impl<S: Storage> Ui<S> {
 
     /// An event while a job waits or runs.
     pub(super) fn handle_net_busy(&mut self, event: Event) {
+        // File transfer draws while it runs, so the dialog may be up. Not
+        // drawn yet, it doesn't count: the user sees what's under it.
+        if self.overlay_drawn && matches!(self.overlay, Some(Overlay::LowBattery(_))) {
+            self.handle_event(event);
+            return self.answer_now();
+        }
         match event {
             Event::Tap(point) => {
                 if let Some(Action::Net(Do::Cancel)) = self.action_at(point) {
@@ -665,7 +677,14 @@ impl<S: Storage> Ui<S> {
     /// the clock holds local time, and the user sets it by hand once. What
     /// that time is ahead of UTC is the zone, which stays until the user sets
     /// the clock by hand again (summer time, a journey).
+    ///
+    /// A time far behind a clock whose zone is known isn't believed: that
+    /// clock was right once, and the answer may be fake.
     pub(super) fn take_network_time(&mut self, utc: u64) -> ClockNote {
+        let own = self.net.settings.zone_min.and_then(|zone| net::utc_of(self.now()?.0, Some(zone)));
+        if !sntp::is_likely(utc, own) {
+            return ClockNote::Odd;
+        }
         let zone = match (self.net.settings.zone_min, self.now()) {
             (Some(zone), _) => zone,
             (None, None) => return ClockNote::NotSet,
@@ -1026,6 +1045,14 @@ pub(super) mod tests {
         ui.set_time(Some(Timestamp(hanoi().0 + 3 * 86_400)));
         assert_eq!(ui.take_network_time(UTC), ClockNote::Odd);
         assert_eq!(ui.take_clock_request(), None);
+        // Nor is one whose zone is known, by years: that's no answer of a
+        // real time server.
+        ui.set_time(Some(hanoi()));
+        assert_eq!(ui.take_network_time(UTC), ClockNote::Set);
+        assert!(ui.take_clock_request().is_some());
+        ui.set_time(Some(Timestamp(hanoi().0 + 700 * 86_400)));
+        assert_eq!((ui.take_network_time(UTC), ui.take_clock_request()), (ClockNote::Odd, None));
+        ui.set_time(None);
         // No time server: the join still counts.
         found(&mut ui, &[network("cafe", -50, Lock::Open)]);
         press(&mut ui, Action::Net(Do::Pick(0)));
@@ -1064,6 +1091,19 @@ pub(super) mod tests {
         assert!(ui.net.can_seal(), "the device is the same");
         ui.open(Screen::Net(Page::Wifi { page: 0 }));
         assert_eq!(names(&ui), ["theirs"]);
+    }
+
+    /// Not only with the next change: a power cut may come before that.
+    #[test]
+    fn what_waited_is_saved_once_the_card_is_back() {
+        let mut ui = joined("home", "password1");
+        ui.storage_mut().out = true;
+        ui.change_net(Change::Joined(Access { ssid: Ssid::new(b"cafe").unwrap(), password: None }));
+        let mut card = core::mem::take(ui_storage(&mut ui));
+        card.out = false;
+        assert!(ui.card_came(card, super::super::Came::Same));
+        let card = core::mem::take(ui_storage(&mut ui));
+        assert_eq!(names(&opened(card)).len(), 2);
     }
 
     fn ui_storage(ui: &mut Ui) -> &mut MemStorage {

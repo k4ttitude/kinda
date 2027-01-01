@@ -10,7 +10,7 @@
 //! handshake's state are on the heap, which on the device is PSRAM.
 
 use alloc::{sync::Arc, vec, vec::Vec};
-use core::time::Duration;
+use core::{task::Poll, time::Duration};
 
 use embedded_io_async::{ErrorKind, ErrorType, Read, Write};
 use rustls::{
@@ -148,8 +148,16 @@ impl<S: Read + Write> Tls<S> {
     /// Processes what came in, and sends what has to go out, until the
     /// session waits for something. Takes `text` and sends it encrypted once
     /// the session can.
+    ///
+    /// A step of the handshake computes without a pause: the key exchange,
+    /// or the whole check of the certificates. How long that takes on the
+    /// device isn't measured yet. No panel update runs meanwhile, but inputs
+    /// wait, so they get their turn between the steps.
     async fn advance(&mut self, text: &mut Option<&[u8]>) -> Result<Advanced, Failed> {
         loop {
+            if self.session.is_handshaking() {
+                pause().await;
+            }
             let incoming = self.incoming.get_mut(..self.received).ok_or(Failed::Unexpected)?;
             let UnbufferedStatus { mut discard, state } = self.session.process_tls_records(incoming);
             let mut done = None;
@@ -245,11 +253,29 @@ fn encode(out: &mut Vec<u8>, mut write: impl FnMut(&mut [u8]) -> Result<usize, O
     Err(Failed::Unexpected)
 }
 
-/// Only a certificate that's wrong is the user's business. A signature that
-/// can't be checked may be Kinda's own limit.
+/// What to tell the user. No case lets the connection go on. A signature of a
+/// kind Kinda can't check is its own limit, not the certificate's fault.
 fn certificate_error(why: &CertificateError) -> ConnectError {
     log_reason(why);
-    ConnectError::Certificate
+    #[expect(clippy::wildcard_enum_match_arm, reason = "the rest are faults of the certificate itself, and rustls may add others")]
+    match why {
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } | CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => ConnectError::Date,
+        CertificateError::UnsupportedSignatureAlgorithmContext { .. } | CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => ConnectError::Secure,
+        _ => ConnectError::Certificate,
+    }
+}
+
+/// Lets Kinda's other tasks run.
+async fn pause() {
+    let mut paused = false;
+    core::future::poll_fn(|cx| {
+        if core::mem::replace(&mut paused, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// What was wrong with the certificate, in words without the host's name.
@@ -512,8 +538,8 @@ mod tests {
     fn refuses_a_certificate_that_isnt_good() {
         let refused = |host: &str, trust: &Trust| ask(&server(EC, &TLS13, b"hi"), host, trust).err();
         assert_eq!(refused("other.test", &trust(IN_2027)), Some(ConnectError::Certificate), "another host's");
-        assert_eq!(refused("books.test", &trust(IN_2029)), Some(ConnectError::Certificate), "expired");
-        assert_eq!(refused("books.test", &trust(IN_2026)), Some(ConnectError::Certificate), "not valid yet");
+        assert_eq!(refused("books.test", &trust(IN_2029)), Some(ConnectError::Date), "expired");
+        assert_eq!(refused("books.test", &trust(IN_2026)), Some(ConnectError::Date), "not valid yet");
         assert_eq!(refused("books.test", &Trust::public(IN_2027).unwrap()), Some(ConnectError::Certificate), "signed by nobody known");
         assert_eq!(refused("192.168.1.5", &trust(IN_2027)), Some(ConnectError::Certificate), "an address");
         // Nothing was asked of any of them.

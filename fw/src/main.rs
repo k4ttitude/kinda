@@ -240,8 +240,9 @@ async fn main(_spawner: Spawner) {
     log::info!("ui ready in {} ms (state, recent books, covers)", started.elapsed().as_millis());
     // About shows the firmware crate's version: the one release tags carry.
     ui.set_version(env!("CARGO_PKG_VERSION"));
-    ui.set_device_key(device_key());
-    ui.set_device_id(kinda_net::kosync::device_id(mac()));
+    let key = device_key();
+    ui.set_device_id(key.as_ref().map_or_else(|| kinda_net::kosync::device_id(mac()), DeviceKey::device_id));
+    ui.set_device_key(key);
     ui.set_battery(first_reading.ok().map(battery_of));
     if first_reading.as_ref().is_ok_and(gauge::Reading::critical) {
         // Too low to boot: save nothing new, sleep before the panel draws.
@@ -1622,7 +1623,7 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
 }
 
 /// File transfer, from the radio's start until the user stops it. The server
-/// runs only while `lap` waits: not during a panel update, and not while a
+/// runs only while `lap` waits: not during one of the few panel updates, and not while a
 /// piece of a file is written to the card, which blocks for up to 500 ms. The
 /// radio itself stays on through both. Returns what was shown last.
 async fn serve_files(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, radio: &mut radio::Radio, job: &Job, critical: &mut bool) -> Seen {
@@ -1900,7 +1901,7 @@ async fn share_card(
 /// input, a battery reading, the UI's deadline or `news`. Returns the
 /// reading, if that came.
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
-    if view.redraw(ui).await {
+    if !ui.holds_draws() && view.redraw(ui).await {
         return None;
     }
     let links = view.links;

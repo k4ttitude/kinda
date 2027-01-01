@@ -635,6 +635,8 @@ pub struct Ui<S: Storage> {
     drawn: Option<Covered>,
     /// When the overlay goes by itself, on the `tick` clock.
     overlay_until: Option<u64>,
+    /// The last draw had an overlay up.
+    overlay_drawn: bool,
     /// Milliseconds since start, from the last `tick`.
     clock_ms: u64,
     /// When the last input came, on the `tick` clock: auto-sleep counts from it.
@@ -820,6 +822,7 @@ impl<S: Storage> Ui<S> {
     fn boxed(storage: S) -> Box<Self> {
         let mut ui = Self::unread(storage);
         ui.read_card();
+        ui.drop_old_part();
         ui
     }
 
@@ -878,6 +881,7 @@ impl<S: Storage> Ui<S> {
             page_kept: false,
             drawn: None,
             overlay_until: None,
+            overlay_drawn: false,
             clock_ms: 0,
             input_ms: 0,
             sleep_wanted: false,
@@ -1184,6 +1188,7 @@ impl<S: Storage> Ui<S> {
             self.sleep_wanted = true;
         }
         self.mark_if_bar_clock_changed();
+        self.tick_transfer();
     }
 
     /// Whether a modal popup (loading or indexing) is up. Part of what the
@@ -1220,7 +1225,7 @@ impl<S: Storage> Ui<S> {
     /// inputs), that's now.
     pub fn deadline(&self) -> Option<u64> {
         let work = (self.job_due() || self.library_work() || self.dictionary_work()).then_some(self.clock_ms);
-        [self.overlay_until, self.sleep_at(), work, self.repeat_at(), self.bar_clock_deadline()].into_iter().flatten().min()
+        [self.overlay_until, self.sleep_at(), work, self.repeat_at(), self.bar_clock_deadline(), self.net.transfer().show_at()].into_iter().flatten().min()
     }
 
     /// When Kinda sleeps if nothing happens, unless it never does.
@@ -2351,6 +2356,8 @@ impl<S: Storage> Ui<S> {
             self.wait_for_restyle();
         }
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
+        self.overlay_drawn = self.overlay.is_some();
+        self.transfer_drawn();
         if let Some(note) = self.loading() {
             let drawn = self.render_loading(target, note);
             if drawn.is_err() {

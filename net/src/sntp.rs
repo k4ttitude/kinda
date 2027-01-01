@@ -47,11 +47,39 @@ pub fn parse(answer: &[u8], cookie: u64) -> Option<u64> {
     (EARLIEST_UNIX_S..LATEST_UNIX_S).contains(&unix).then_some(unix)
 }
 
+/// How far back network time may move a clock that's known to be right.
+const MAX_BACK_S: u64 = 24 * 60 * 60;
+
+/// Whether to believe the network's `utc` with Kinda's own clock at `own`.
+/// Anyone on the network can fake an answer, and an old date would bring
+/// expired certificates back to life. A clock may fall behind, but it doesn't
+/// run ahead by a day.
+pub fn is_likely(utc: u64, own: Option<u64>) -> bool {
+    own.is_none_or(|own| utc.saturating_add(MAX_BACK_S) >= own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const COOKIE: u64 = 0x0123_4567_89AB_CDEF;
+
+    #[test]
+    fn a_known_clock_isnt_moved_back_by_years() {
+        let now = EARLIEST_UNIX_S + 100 * MAX_BACK_S;
+        for (utc, own, likely) in [
+            (now, None, true),
+            (now, Some(now + 300), true),
+            (now, Some(now + MAX_BACK_S), true),
+            (now, Some(now + MAX_BACK_S + 1), false),
+            (EARLIEST_UNIX_S, Some(now), false),
+            // Its battery was empty for a while.
+            (now, Some(EARLIEST_UNIX_S), true),
+            (u64::MAX, Some(now), true),
+        ] {
+            assert_eq!(is_likely(utc, own), likely, "{utc} {own:?}");
+        }
+    }
 
     fn answer(unix: u64) -> [u8; PACKET] {
         let mut p = [0; PACKET];

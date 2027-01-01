@@ -194,7 +194,7 @@ fn failed<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, net: &Net) {
         Failed::NoNetwork => (s::WIFI, Icon::WifiOff, Some((s::WIFI_LOOK, Action::Open(Screen::Net(Page::Wifi { page: 0 }))))),
         // Another try can't change what kind of network or book it is.
         Failed::Unsupported => (s::WIFI, Icon::WifiOff, None),
-        Failed::NoBook | Failed::NotEpub | Failed::Book => (s::SYNC, Icon::Book, None),
+        Failed::NoBook | Failed::NotEpub | Failed::Markup | Failed::Book => (s::SYNC, Icon::Book, None),
     };
     frame.header(title, true);
     if let Some((label, action)) = next {
@@ -222,6 +222,7 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
         Failed::NoNetwork => (s::SYNC_NO_NETWORK, s::SYNC_NO_NETWORK_BODY),
         Failed::NoBook => (s::SYNC_NEEDS_BOOK, s::SYNC_NEEDS_BOOK_BODY),
         Failed::NotEpub => (s::SYNC_NEEDS_EPUB, s::SYNC_NEEDS_EPUB_BODY),
+        Failed::Markup => (s::SYNC_MARKUP, s::SYNC_MARKUP_BODY),
         Failed::Book => (s::SYNC_BOOK_ERROR, s::SYNC_BOOK_ERROR_BODY),
     }
 }
@@ -248,12 +249,12 @@ mod tests {
 
     fn sync_errors() -> impl Iterator<Item = SyncError> {
         use crate::net::ConnectError::*;
-        [Name, Refused, Certificate, Secure, NoClock].into_iter().map(SyncError::Connect).chain([SyncError::SignIn, SyncError::Taken, SyncError::Closed, SyncError::Status(404), SyncError::Status(502), SyncError::Garbled])
+        [Name, Refused, Certificate, Date, Secure, NoClock].into_iter().map(SyncError::Connect).chain([SyncError::SignIn, SyncError::Taken, SyncError::Closed, SyncError::Status(404), SyncError::Status(301), SyncError::Status(502), SyncError::Garbled])
     }
 
     #[test]
     fn every_failure_fits_its_screen() {
-        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut, Failure::Idle, Failure::Guessed].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
+        let all: Vec<Failed> = [Failure::Radio, Failure::OutOfReach, Failure::Password, Failure::Refused, Failure::NoAddress, Failure::TimedOut, Failure::Idle, Failure::Guessed].into_iter().map(Failed::Job).chain([Failed::Unsupported, Failed::NoNetwork, Failed::NoBook, Failed::NotEpub, Failed::Markup, Failed::Book]).chain(sync_errors().map(|e| Failed::Job(Failure::Sync(e)))).collect();
         for failed in all {
             let (title, body) = failure_text(failed);
             assert!(text::REGULAR_30.wrap(body, EMPTY_WIDTH as i32, usize::MAX).count() <= EMPTY_LINES, "{failed:?}");

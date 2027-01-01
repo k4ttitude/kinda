@@ -65,7 +65,8 @@ pub trait Storage {
 
     /// Writes `data` at `at`, the end of the file so far; 0 starts the file
     /// anew. For files too large for memory: write one aside, then `rename`
-    /// it. Storage that doesn't say otherwise can't.
+    /// it. Storage that doesn't say otherwise can't, so one around another
+    /// has to pass it on.
     fn append(&mut self, path: &str, at: u64, data: &[u8]) -> Result<(), StorageError> {
         let (_, _, _) = (path, at, data);
         Err(StorageError::Io)
@@ -170,6 +171,14 @@ impl Storage for NoCard {
     }
 
     fn write(&mut self, _: &str, _: &[u8]) -> Result<(), StorageError> {
+        Err(StorageError::NoCard)
+    }
+
+    fn append(&mut self, _: &str, _: u64, _: &[u8]) -> Result<(), StorageError> {
+        Err(StorageError::NoCard)
+    }
+
+    fn rename(&mut self, _: &str, _: &str) -> Result<(), StorageError> {
         Err(StorageError::NoCard)
     }
 }

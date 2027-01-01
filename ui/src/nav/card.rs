@@ -166,6 +166,7 @@ impl<S: Storage> Ui<S> {
         self.save_device();
         self.save_status_bar();
         self.save_dictionary();
+        self.save_net();
         self.show_what_changed(book, was_out, &old_look);
         Ok(())
     }

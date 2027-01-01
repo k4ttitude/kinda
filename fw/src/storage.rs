@@ -382,8 +382,21 @@ impl Storage for SdStorage<'_> {
         let root = fs.root_dir();
         // All of the file first, then its new name.
         fs.flush().map_err(error)?;
-        Self::create_dirs(&root, rel(to))?;
-        root.rename(rel(from), &root, rel(to)).map_err(error)?;
+        let to = rel(to);
+        Self::create_dirs(&root, to)?;
+        // Never over another: what follows would delete it.
+        match root.open_file(to) {
+            Err(fatfs::Error::NotFound) => {}
+            Ok(_) => return Err(StorageError::Io),
+            Err(e) => return Err(error(e)),
+        }
+        // `rename` takes the old name away before it makes the new one. If the
+        // folder has to grow for that and the card is full, the file is lost
+        // and its space with it. So the new name is made once beforehand: if
+        // that works, the folder has room.
+        root.create_file(to).map(drop).map_err(error)?;
+        root.remove(to).map_err(error)?;
+        root.rename(rel(from), &root, to).map_err(error)?;
         fs.flush().map_err(error)
     }
 

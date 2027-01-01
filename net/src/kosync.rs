@@ -2,7 +2,7 @@
 //! server the user picks. Protocol notes with sources:
 //! https://github.com/pid1/kosync-conformance (SPEC.md).
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{fmt, future::Future};
 
 use embedded_io_async::{Read, Write};
@@ -80,6 +80,8 @@ pub enum ConnectError {
     /// The certificate isn't good for this host: expired, self-signed, or
     /// someone else's.
     Certificate,
+    /// It's out of date by the time Kinda knows, which may be wrong itself.
+    Date,
     /// The secure connection failed for another reason.
     Secure,
     /// The time isn't known, so no certificate can be checked.
@@ -185,8 +187,9 @@ pub enum Task {
     Register,
     /// Send the place of `document` unless the server has another.
     Sync { document: String, place: Place, device_id: String },
-    /// Send it over whatever the server has.
-    Send { document: String, place: Place, device_id: String },
+    /// Send it over the place `seen` there, which the user gave up. If
+    /// another device sent one since, they're asked again.
+    Send { document: String, place: Place, device_id: String, seen: Box<Place> },
 }
 
 /// Does `task`. `Synced::Sent` also says that an account is good.
@@ -195,7 +198,15 @@ pub async fn run(net: &mut impl Connect, account: &Account, task: &Task) -> Resu
         Task::SignIn => sign_in(net, account).await?,
         Task::Register => register(net, account).await?,
         Task::Sync { document, place, device_id } => return sync(net, account, document, place, device_id).await,
-        Task::Send { document, place, device_id } => push(net, account, document, place, device_id).await?,
+        Task::Send { document, place, device_id, seen } => {
+            if let Some(remote) = pull(net, account, document).await?
+                && remote.place != **seen
+                && remote.place.progress != place.progress
+            {
+                return Ok(Synced::Other(remote));
+            }
+            push(net, account, document, place, device_id).await?;
+        }
     }
     Ok(Synced::Sent)
 }
@@ -233,8 +244,9 @@ pub async fn sync(net: &mut impl Connect, account: &Account, document: &str, pla
     Ok(Synced::Sent)
 }
 
-/// What tells this device from the user's others, made from its MAC address,
-/// which the server needn't know.
+/// What tells this device from the user's others, for a chip without an id of
+/// its own (`DeviceKey::device_id`). It's made from the MAC address, and
+/// whoever tries all 16 million of a maker's can work that out.
 pub fn device_id(mac: [u8; 6]) -> String {
     docid::md5_hex(&format!("kinda {}", docid::hex(&mac))).to_ascii_uppercase()
 }
@@ -378,10 +390,10 @@ fn remote(body: &[u8]) -> Result<Option<Remote>, SyncError> {
     let stored: Stored = serde_json::from_slice(body).map_err(|_| SyncError::Garbled)?;
     // KOReader itself tells an unknown book by this field missing.
     let Some(percentage) = stored.percentage else { return Ok(None) };
-    let progress = stored.progress.unwrap_or_default();
-    if !(0.0..=1.0).contains(&percentage) || progress.len() > MAX_PROGRESS {
-        return Err(SyncError::Garbled);
-    }
+    // An odd one must not end syncing for this book: the user sees about
+    // where it is, and may send their own over it.
+    let percentage = percentage.clamp(0.0, 1.0);
+    let progress = stored.progress.filter(|p| p.len() <= MAX_PROGRESS).unwrap_or_default();
     let mut device: String = stored.device.unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
     if let Some((cut, _)) = device.char_indices().nth(MAX_DEVICE) {
         device.truncate(cut);
@@ -545,6 +557,15 @@ mod tests {
                 assert_eq!(other.place, at(theirs));
                 assert_eq!(pull(&mut net, &me, DOC).await.unwrap().unwrap().place, at(theirs), "still there");
             }
+            // The user stays at their place, having seen 0.1. Another device
+            // sends 0.7 before that: they're asked again.
+            let send = |seen: f64| Task::Send { document: DOC.into(), place: at(0.3), device_id: "kinda".into(), seen: Box::new(at(seen)) };
+            push(&mut net, &me, DOC, &at(0.7), "kobo").await.unwrap();
+            let Ok(Synced::Other(other)) = run(&mut net, &me, &send(0.1)).await else { panic!("asked") };
+            assert_eq!(other.place, at(0.7));
+            assert_eq!(pull(&mut net, &me, DOC).await.unwrap().unwrap().place, at(0.7), "still there");
+            assert_eq!(run(&mut net, &me, &send(0.7)).await, Ok(Synced::Sent));
+            assert_eq!(pull(&mut net, &me, DOC).await.unwrap().unwrap().place, at(0.3));
             assert_eq!(sync(&mut net, &account("minh", "x"), DOC, &at(0.3), "kinda").await, Err(SyncError::SignIn));
         });
         let id = device_id([1, 2, 3, 4, 5, 6]);
@@ -582,15 +603,17 @@ mod tests {
         for none in ["{}", r#"{"document":"x"}"#, r#"{"percentage":null}"#, r#"{"percentage":"NaN"}"#] {
             assert_eq!(pulled(none), Ok(None), "{none}");
         }
+        // An odd place is still one the user can choose, or send theirs over.
+        let long = format!(r#"{{"percentage":1.0001,"progress":"{}"}}"#, "x".repeat(MAX_PROGRESS + 1));
+        assert_eq!(pulled(&long).unwrap().unwrap().place, Place { progress: String::new(), percentage: 1.0 });
+        assert_eq!(pulled(r#"{"percentage":-0.1}"#).unwrap().unwrap().place.percentage, 0.0);
     }
 
     #[test]
     fn bad_answers_are_errors() {
-        for bad in ["", "[]", "5", "null", "{", r#"{"percentage":1.5}"#, r#"{"percentage":-0.1}"#] {
+        for bad in ["", "[]", "5", "null", "{"] {
             assert_eq!(pulled(bad), Err(SyncError::Garbled), "{bad}");
         }
-        let long = format!(r#"{{"percentage":0.5,"progress":"{}"}}"#, "x".repeat(MAX_PROGRESS + 1));
-        assert_eq!(pulled(&long), Err(SyncError::Garbled));
         // Nested as deep as an answer can be, in a field that's read, in
         // one that isn't, and never closed. On a stack like the device's.
         let deep = |open: &str, close: &str| format!("{}{}", open.repeat(1000), close.repeat(1000));

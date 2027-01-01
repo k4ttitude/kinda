@@ -11,6 +11,7 @@ pub use kinda_net::{
     lockbox::DeviceKey,
     secret::Secret,
     server::{BadAddress, Server},
+    sntp,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;

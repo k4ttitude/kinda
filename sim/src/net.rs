@@ -152,8 +152,6 @@ enum Step {
     OtherDevice(&'static str, f64),
     /// A browser sends these files (names and KB).
     Files(&'static [(&'static str, u64)]),
-    /// One more starts to arrive.
-    Coming(&'static str),
 }
 
 const TOP: i32 = 2 + 48 + 96;
@@ -164,7 +162,7 @@ const FOOT_2: i32 = FOOT - 76;
 /// Every network screen as a picture in `dir`. The card needs an EPUB, and
 /// reading sync a server: `tools/kosync_mock.py` on its usual port.
 pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
-    use Step::{Coming, Files, Nothing, OtherDevice, Press, Taps, Text};
+    use Step::{Files, Nothing, OtherDevice, Press, Taps, Text};
     std::fs::create_dir_all(dir)?;
     let tap = |x, y| Taps(vec![(x, y)]);
     let failed = |why| Some(Done::Failed(why));
@@ -233,7 +231,6 @@ pub fn shots(dir: &Path, storage: DirStorage) -> Result<(), Box<dyn Error>> {
             ("home-for-transfer", Press(Key::Home), None),
             ("transfer-starting", Taps(vec![(150, 1165), (300, TOP + 6 * 120 + 60)]), None),
             ("transfer-ready", Nothing, None),
-            ("transfer-coming", Coming("Middlemarch.epub"), None),
             ("transfer-received", Files(&[("Lục Vân Tiên.txt", 96), ("Walden.epub", 420), ("The Count of Monte Cristo, unabridged.epub", 1843)]), None),
             ("transfer-stopped", tap(300, FOOT), None),
             ("home-with-new-books", Press(Key::Home), None),
@@ -277,16 +274,14 @@ fn wifi_and_sync(dir: &Path, storage: DirStorage, steps: Vec<Shot>) -> Result<()
                 mock.read_to_end(&mut vec![])?;
                 vec![]
             }
-            Step::Coming(name) => {
-                ui.visited();
-                ui.upload_begin(name, 1 << 20).map_err(|why| format!("{why:?}"))?;
-                vec![]
-            }
             Step::Files(files) => {
-                ui.upload_abort();
+                ui.visited();
                 for &(name, kb) in files {
                     receive(&mut ui, name, kb).map_err(|why| format!("{why:?}"))?;
                 }
+                // Shown once it's quiet.
+                ms += 5000;
+                ui.tick(ms);
                 vec![]
             }
         };
