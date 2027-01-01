@@ -293,7 +293,7 @@ impl Radio {
     }
 }
 
-/// How the server, which has the radio, and the UI loop, which has the card
+/// How the job, which has the radio, and the UI loop, which has the card
 /// and the screen, talk: one says something and waits for the answer.
 pub struct Desk {
     said: Channel<NoopRawMutex, Said, 1>,
@@ -320,7 +320,7 @@ impl Desk {
         Self { said: Channel::new(), answer: Signal::new() }
     }
 
-    /// What the server says next.
+    /// What the job says next.
     pub async fn listen(&self) -> Said {
         self.said.receive().await
     }
@@ -329,8 +329,8 @@ impl Desk {
         self.answer.signal(answer);
     }
 
-    /// Has the icon drawn. Returns only once it is, so that no server waits
-    /// for the panel, and a job that's over at once still shows it.
+    /// Has the icon drawn. Returns only once that was tried, so that no server
+    /// waits for the panel, and a job that's over at once still shows it.
     async fn connected(&self) {
         #[expect(clippy::let_underscore_must_use, reason = "only files are refused")]
         let _ = self.ask(Said::Connected).await;

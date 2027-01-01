@@ -1495,8 +1495,8 @@ async fn ui_loop(
             // Only without a card, which the screen has to say, or to sleep.
             continue;
         }
-        // Only once the panel shows what runs, with its rails off: neither is
-        // tried again while the job runs.
+        // Only once the panel shows what runs, with its rails off: the job
+        // shouldn't begin with an update that waits.
         if !power.signaled()
             && view.settled()
             && ui.net_waits()
@@ -1899,7 +1899,7 @@ async fn share_card(
     end
 }
 
-/// One lap of the UI loop while the card is lent: draws, then waits for an
+/// One lap of the UI loop while the card is lent or a job has the radio: draws, then waits for an
 /// input, a battery reading, the UI's deadline or `news`. Returns the
 /// reading, if that came.
 async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool, news: impl Future<Output = ()>) -> Option<gauge::Reading> {
@@ -1914,9 +1914,7 @@ async fn lap(ui: &mut Ui<Card<'_>>, view: &mut View<'_, '_>, critical: &mut bool
     }
     let links = view.links;
     let shown = ui.seen();
-    // An update that was missed isn't tried while draws are held: its time,
-    // once past, would only keep the loop from waiting.
-    let retry_at = if held { view.screen.rails_off_at } else { view.retry_at() };
+    let retry_at = view.retry_at();
     let deadline = async {
         match ui.deadline().map(Instant::from_millis).into_iter().chain(retry_at).min() {
             Some(at) => Timer::at(at).await,

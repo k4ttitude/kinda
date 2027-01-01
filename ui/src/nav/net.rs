@@ -897,6 +897,29 @@ pub(super) mod tests {
         }
     }
 
+    /// Looking for networks joins none: nothing is drawn. Nor does the address
+    /// of an earlier file transfer let a later job draw.
+    #[test]
+    fn a_job_that_isnt_connected_draws_nothing() {
+        let mut ui = joined("home", "password1");
+        ui.act(Action::Open(Screen::Net(Page::Wifi { page: 0 })));
+        press(&mut ui, Action::Net(Do::Look));
+        taken(&mut ui);
+        assert!(ui.holds_draws() && !ui.net_connected());
+        ui.net_done(Done::Stopped);
+        ui.act(Action::Open(Screen::Settings));
+        press(&mut ui, Action::Net(Do::Transfer));
+        taken(&mut ui);
+        ui.serving("http://192.168.1.23/4821".into());
+        rendered(&mut ui);
+        assert!(!ui.holds_draws() && ui.net_connected());
+        ui.net_done(Done::Stopped);
+        ui.act(Action::Open(Screen::DateTime));
+        press(&mut ui, Action::Net(Do::Time));
+        taken(&mut ui);
+        assert!(ui.holds_draws() && !ui.net_connected(), "the address is an old one");
+    }
+
     /// The low battery dialog that came up with the icon can be closed.
     #[test]
     fn a_dialog_over_a_running_job_closes() {
