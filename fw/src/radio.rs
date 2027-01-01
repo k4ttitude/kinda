@@ -405,6 +405,10 @@ async fn scan(radio: &mut WifiController<'_>) -> Result<Vec<Network>, Failure> {
     let found = with_timeout(SCAN_LIMIT, radio.scan_async(&config)).await.map_err(|_| Failure::TimedOut)?.map_err(radio_error)?;
     // How many, never which: the names tell where the user is.
     log::info!("wifi: {} networks found", found.len());
+    #[cfg(feature = "radio-test")]
+    for ap in &found {
+        log::info!("radio test: a network on channel {} at {} dBm", ap.channel, ap.signal_strength);
+    }
     Ok(found.into_iter().filter_map(|ap| Some(Network { ssid: Ssid::new(ap.ssid.as_bytes())?, lock: lock_of(ap.auth_method), dbm: ap.signal_strength })).collect())
 }
 

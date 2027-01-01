@@ -9,8 +9,9 @@ restarts Kinda. Build with stack sizes in the ELF, then run this:
         CARGO_TARGET_DIR=$HOME/.cache/cargo-targets/stack cargo build --release
     python3 ../tools/stack_use.py ~/.cache/cargo-targets/stack/riscv32imafc-unknown-none-elf/release/kinda-fw
 
-It adds up the frames along every chain of direct calls. Calls through a
-pointer (`dyn`, the executor's tasks, interrupts) aren't followed, and
+It adds up the frames along every chain of direct calls, and of those in
+POINTERS. Other calls through a pointer (`dyn`, the executor's tasks,
+interrupts) aren't followed, and
 recursion counts once, so the true depth may be larger. Exits with 1 if the
 deepest chain leaves less than MARGIN of the main stack. Needs LLVM's tools.
 """
@@ -30,6 +31,19 @@ IMPOSSIBLE = [
     # its first frame, where none may be, goes deep: 57.2 KB in all, which
     # fits too (2027-01-01).
     ("PngDecoder<", "::decode_into_inner", "::decode_headers"),
+]
+
+# Calls through a pointer, as parts of (caller, callee): a secure connection is
+# full of them. Each caller may reach each callee here, which is more than it
+# does, never less.
+POINTERS = [
+    ("rustls::conn::ConnectionCore<", "as rustls::common_state::State<"),
+    ("as rustls::common_state::State<", "as rustls::verify::ServerCertVerifier>::verify"),
+    ("as rustls::common_state::State<", "as rustls::crypto::ActiveKeyExchange>::"),
+    ("as rustls::common_state::State<", "as rustls::crypto::SupportedKxGroup>::"),
+    ("rustls::client::hs::", "as rustls::crypto::SupportedKxGroup>::"),
+    ("as rustls::verify::ServerCertVerifier>::verify", "as rustls_pki_types::SignatureVerificationAlgorithm>::verify_signature"),
+    ("webpki::", "as rustls_pki_types::SignatureVerificationAlgorithm>::verify_signature"),
 ]
 
 
@@ -62,6 +76,16 @@ def prune(calls, names):
                 callees -= {c for c in callees if callee in names[c]}
 
 
+def add_pointers(calls, names):
+    """The calls in `POINTERS`. Fails if one names nothing, as after an update."""
+    for part, callee in POINTERS:
+        callers, callees = ([n for n, full in names.items() if p in full] for p in (part, callee))
+        if not callers or not callees:
+            sys.exit(f"no such call any more, see POINTERS: {part} to {callee}")
+        for caller in callers:
+            calls[caller] |= set(callees) - {caller}
+
+
 def deepest(frames, calls):
     """The deepest chain from each function, as (bytes, next function)."""
     depth, active = {}, set()
@@ -91,6 +115,7 @@ def main():
     everything = sorted(set(frames) | set(calls) | set().union(*calls.values()))
     names = dict(zip(everything, run("llvm-cxxfilt", text="\n".join(everything)).split("\n")))
     prune(calls, names)
+    add_pointers(calls, names)
     depth = deepest(frames, calls)
     stack = int(re.search(r"^\.stack\s+(\d+)", run("llvm-size", "-A", elf), re.M)[1])
     wanted = sys.argv[2:] or [max(depth, key=lambda n: depth[n][0])]

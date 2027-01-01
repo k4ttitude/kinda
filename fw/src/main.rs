@@ -732,6 +732,8 @@ fn device_key() -> Option<DeviceKey> {
     if key.is_none() {
         log::warn!("the chip has no id of its own: passwords won't be saved");
     }
+    #[cfg(feature = "radio-test")]
+    log::info!("radio test: the chip has an id of its own: {}", key.is_some());
     key
 }
 
