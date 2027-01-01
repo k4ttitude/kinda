@@ -19,7 +19,7 @@ mod stats;
 mod status_bar;
 mod usb_drive;
 
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 
@@ -805,9 +805,24 @@ fn shown_cover(old: &Shelf, path: &str, (w, h): (u16, u16)) -> Option<Rc<Image>>
 impl<S: Storage> Ui<S> {
     /// Starts on home, with the whole screen to draw.
     pub fn new(storage: S) -> Self {
+        *Self::boxed(storage)
+    }
+
+    /// `new`, on the heap while it reads the card: making a cover there takes
+    /// over 36 KB of the firmware's stack, and a `Ui` is over 3 KB more.
+    fn boxed(storage: S) -> Box<Self> {
+        let mut ui = Self::unread(storage);
+        ui.read_card();
+        ui
+    }
+
+    /// With nothing read from the card. Not inlined, so its copy on the stack
+    /// is gone before the card is read.
+    #[inline(never)]
+    fn unread(storage: S) -> Box<Self> {
         let mut stack = Vec::with_capacity(MAX_DEPTH);
         stack.push(Screen::Home);
-        let mut ui = Self {
+        Box::new(Self {
             stack,
             dirty: Some(Refresh::Screen),
             style: 0,
@@ -872,25 +887,27 @@ impl<S: Storage> Ui<S> {
             lookups: 0,
             looked_up: false,
             clean_lookups: false,
-        };
-        let state = progress::load_state(&mut ui.storage);
-        ui.settings = restored(&state);
+        })
+    }
+
+    fn read_card(&mut self) {
+        let state = progress::load_state(&mut self.storage);
+        self.settings = restored(&state);
         if let Some(render) = state.render {
-            ui.render = render.clamped();
-            ui.darkness_row_drawn = ui.render.antialias;
+            self.render = render.clamped();
+            self.darkness_row_drawn = self.render.antialias;
         }
         if let Some(ruled) = state.ruled {
-            ui.ruled = ruled.clamped();
+            self.ruled = ruled.clamped();
         }
-        ui.dictionary = lookup::Dictionaries::from_state(&state);
-        ui.load_stats();
-        ui.recent_from(&state);
-        if let Ok(device) = Device::load(&mut ui.storage) {
-            ui.device = device;
-            ui.device_loaded = true;
+        self.dictionary = lookup::Dictionaries::from_state(&state);
+        self.load_stats();
+        self.recent_from(&state);
+        if let Ok(device) = Device::load(&mut self.storage) {
+            self.device = device;
+            self.device_loaded = true;
         }
-        ui.load_status_bar();
-        ui
+        self.load_status_bar();
     }
 
     /// Home's books, from the saved state: the current book with its

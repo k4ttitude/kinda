@@ -52,7 +52,7 @@ impl<S: Storage> Ui<S> {
     /// card: nothing notes which of its values changed, so keeping one would
     /// put defaults over all the others.
     pub fn start_over(&mut self, storage: S) {
-        let mut new = Self::new(storage);
+        let mut new = Self::boxed(storage);
         new.version = self.version;
         new.power = core::mem::take(&mut self.power);
         (new.now, new.now_set_ms) = (self.now, self.now_set_ms);
@@ -74,7 +74,7 @@ impl<S: Storage> Ui<S> {
         new.save_dictionary();
         // It's shown once per level: not seen yet, it has to stay.
         new.overlay = self.overlay.filter(|o| matches!(o, Overlay::LowBattery(_)));
-        *self = new;
+        *self = *new;
     }
 
     /// Shows where the drive stands.

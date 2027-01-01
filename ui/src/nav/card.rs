@@ -128,7 +128,7 @@ impl<S: Storage> Ui<S> {
         if self.save_waiting(&mut storage, book, same_history).is_err() {
             return Err(storage);
         }
-        let mut new = Self::new(storage);
+        let mut new = Self::boxed(storage);
         // The last read: had the card gone before it, it would fail too.
         let state = progress::try_load_state(&mut new.storage);
         if state == Err(StorageError::NoCard) {

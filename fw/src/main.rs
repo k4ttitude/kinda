@@ -11,6 +11,9 @@ mod core1;
 mod epd;
 mod gauge;
 mod light;
+mod radio;
+#[cfg(feature = "radio-test")]
+mod radio_test;
 #[cfg(feature = "remote")]
 mod remote;
 mod rtc;
@@ -112,6 +115,8 @@ const RAILS_RETRY: Duration = Duration::from_secs(1);
 
 #[esp_hal::main]
 async fn main(_spawner: Spawner) {
+    #[cfg(feature = "radio-test")]
+    radio_test::paint_stack();
     // esp-hal starts the S31 at 160 MHz; text shaping and rasterizing want all 320.
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
 
@@ -127,6 +132,8 @@ async fn main(_spawner: Spawner) {
 
     // The heap is the 16 MB PSRAM; it holds the screen images.
     esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
+    // Second, so that everything else still goes to the PSRAM.
+    radio::add_heap();
 
     log::info!("Kinda booted");
 
@@ -195,9 +202,7 @@ async fn main(_spawner: Spawner) {
         .with_data1(peripherals.GPIO21)
         .with_data2(peripherals.GPIO22)
         .with_data3(peripherals.GPIO23);
-    // Built in place in .bss: `StaticCell::init` built the 32 KB value on the stack first.
-    static BOUNCE: ConstStaticCell<sd::Bounce> = ConstStaticCell::new(sd::Bounce([0; sd::BOUNCE_BLOCKS * sd::BLOCK]));
-    let storage = mount_card(sd::Card::new(slot, BOUNCE.take()), Slot::new(), None, settled_at);
+    let storage = mount_card(sd::Card::new(slot, sd::take_bounce()), Slot::new(), None, settled_at);
     // Untouched until the user opens the USB drive.
     let usb_port = usb::Port { controller: peripherals.USB_HS, switch: peripherals.GPIO36 };
 
@@ -244,7 +249,7 @@ async fn main(_spawner: Spawner) {
     }
     // The saved key holds apply from the first press.
     links.holds.signal(ui.hold_keys());
-    join3(
+    let loops = join3(
         input_loop(
             &board,
             &boot_key,
@@ -254,8 +259,10 @@ async fn main(_spawner: Spawner) {
         ),
         ui_loop(ui, &mut screen, &mut panel, &board, &links, usb_port, links.power.signaled()),
         light::run(cool, warm, &links.light),
-    )
-    .await;
+    );
+    #[cfg(feature = "radio-test")]
+    let loops = embassy_futures::join::join(loops, radio_test::run(peripherals.WIFI));
+    loops.await;
 }
 
 /// The card's storage, or why there's none (the library then says so).

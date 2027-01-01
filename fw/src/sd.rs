@@ -10,6 +10,11 @@
 
 use kinda_usb::watch::Probe;
 
+use core::{
+    mem::MaybeUninit,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use esp_hal::{
     Blocking,
     delay::Delay,
@@ -19,12 +24,33 @@ use esp_hal::{
 };
 
 pub const BLOCK: usize = 512;
-/// Blocks per transfer through the bounce buffer: 32 KiB of internal SRAM.
-pub const BOUNCE_BLOCKS: usize = 64;
+/// Blocks per transfer through the bounce buffer: 16 KiB of internal SRAM, in
+/// the 64 KiB the bootloader leaves. It was 32 KiB among the other statics
+/// until Wi-Fi, whose own statics take 34 KiB, would have left the main stack
+/// half its size.
+pub const BOUNCE_BLOCKS: usize = 32;
+/// The bounce buffer's size.
+pub const BOUNCE_BYTES: usize = BOUNCE_BLOCKS * BLOCK;
 
 /// The bounce buffer: 64-byte aligned, for cache-line maintenance.
 #[repr(C, align(64))]
-pub struct Bounce(pub [u8; BOUNCE_BLOCKS * BLOCK]);
+pub struct Bounce(pub [u8; BOUNCE_BYTES]);
+
+/// The bounce buffer, zeroed. Call it once.
+pub fn take_bounce() -> &'static mut Bounce {
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    #[esp_hal::ram(reclaimed)]
+    static mut BOUNCE: MaybeUninit<Bounce> = MaybeUninit::uninit();
+    assert!(!TAKEN.swap(true, Ordering::Relaxed), "the bounce buffer is taken once, at boot");
+    let bounce = (&raw mut BOUNCE).cast::<Bounce>();
+    // SAFETY: the swap above lets one caller through, ever, so this is the
+    // only reference. Zeroed in place (not built on the stack), and a byte
+    // array is valid as all zeros.
+    unsafe {
+        bounce.write_bytes(0, 1);
+        &mut *bounce
+    }
+}
 
 /// Clock while the card is identified (the spec's limit is 400 kHz).
 const INIT_HZ: u32 = 400_000;
@@ -447,7 +473,7 @@ impl<'d> Card<'d> {
 
     /// Reads whole blocks from `lba` into `out` (a multiple of 512 bytes).
     pub fn read(&mut self, mut lba: u32, out: &mut [u8]) -> Result<(), SdError> {
-        for chunk in out.chunks_mut(BOUNCE_BLOCKS * BLOCK) {
+        for chunk in out.chunks_mut(BOUNCE_BYTES) {
             let blocks = chunk.len() / BLOCK;
             self.transfer(false, lba, blocks)?;
             chunk.copy_from_slice(&self.bounce.0[..chunk.len()]);
@@ -459,7 +485,7 @@ impl<'d> Card<'d> {
     /// Writes whole blocks from `data` (a multiple of 512 bytes) at `lba`,
     /// and returns once the card has stored them.
     pub fn write(&mut self, mut lba: u32, data: &[u8]) -> Result<(), SdError> {
-        for chunk in data.chunks(BOUNCE_BLOCKS * BLOCK) {
+        for chunk in data.chunks(BOUNCE_BYTES) {
             let blocks = chunk.len() / BLOCK;
             self.bounce.0[..chunk.len()].copy_from_slice(chunk);
             self.store_bounce(lba, blocks)?;

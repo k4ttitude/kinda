@@ -222,11 +222,11 @@ impl<I: EndpointIn, O: EndpointOut> Pipe for Bulk<I, O> {
 
 /// The SD card, with its bounce buffer in internal SRAM as the transfer
 /// buffer: a block goes from the card's DMA to the USB FIFO without a copy
-/// in between. The card and USB take turns, at 11 and 10 MB/s, so a PC reads
-/// 5 MB/s (measured).
+/// in between. The card and USB take turns, at 11 and 10 MB/s, so a PC read
+/// 5 MB/s with a 32 KB buffer (measured; not yet with the 16 KB one).
 ///
 /// Each transfer blocks, as every use of the SD driver does: a read for
-/// about 3 ms (32 KB at 25 MHz, 4 bits), a write also while the card stores
+/// about 1.5 ms (16 KB at 25 MHz, 4 bits), a write also while the card stores
 /// it, which may take 500 ms, and an error for as long as it takes to
 /// identify the card again, up to 1.5 s.
 struct SharedCard<'a, 'd>(&'a mut sd::Card<'d>);

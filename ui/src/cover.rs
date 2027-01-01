@@ -3,7 +3,7 @@
 //! kept on the card under `/.kinda/covers/`, so later draws only read a small
 //! file.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 use embedded_graphics::{pixelcolor::Gray4, prelude::*, primitives::Rectangle};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
@@ -156,39 +156,67 @@ pub(crate) const MAX_SOURCE_BYTES: u64 = 4 << 20;
 /// whole gives its first pass instead (`dc`), an eighth of the size, if that
 /// still fills at least half of `largest`, the biggest box it's for.
 fn decode(data: &[u8], largest: (u16, u16)) -> Result<Luma, CoverError> {
-    let options = DecoderOptions::default().set_max_width(MAX_SIDE).set_max_height(MAX_SIDE);
     if data.starts_with(&[0xFF, 0xD8]) {
-        let mut jpeg = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options.jpeg_set_out_colorspace(ColorSpace::Luma));
-        jpeg.decode_headers().map_err(|_| CoverError::Bad)?;
-        let info = jpeg.info().ok_or(CoverError::Bad)?;
-        let (width, height) = (usize::from(info.width), usize::from(info.height));
-        let out = jpeg.output_buffer_size().ok_or(CoverError::Bad)?;
-        let components = usize::from(info.components);
-        // A sequential JPEG whose first scan lacks some components is
-        // decoded like a progressive one (zune-jpeg 0.5.15 mcu.rs:173-185).
-        let whole_frame = info.sof.is_progressive() || first_scan_components(data).is_none_or(|n| n != components);
-        if let Err(e) = check_budget(width, height, data.len(), jpeg_work(width, height, components, whole_frame), out) {
-            return if info.sof.is_progressive() { first_pass(data, largest) } else { Err(e) };
-        }
-        let mut pixels = alloc_out(out)?;
-        jpeg.decode_into(&mut pixels).map_err(|_| CoverError::Bad)?;
-        return luma(width, height, pixels, 1);
+        decode_jpeg(data, largest)
+    } else if data.starts_with(b"\x89PNG") {
+        decode_png(data)
+    } else {
+        Err(CoverError::Bad)
     }
-    if data.starts_with(b"\x89PNG") {
-        let options = options.png_set_strip_to_8bit(true).png_set_add_alpha_channel(false);
-        let mut png = zune_png::PngDecoder::new_with_options(ZCursor::new(data), options);
-        png.decode_headers().map_err(|_| CoverError::Bad)?;
-        let (width, height) = png.dimensions().ok_or(CoverError::Bad)?;
-        let channels = png.colorspace().ok_or(CoverError::Bad)?.num_components();
-        let sixteen = png.depth() == Some(zune_core::bit_depth::BitDepth::Sixteen);
-        let interlaced = png.info().is_some_and(|i| i.interlace_method == zune_png::InterlaceMethod::Adam7);
-        let out = png.output_buffer_size().ok_or(CoverError::Bad)?;
-        check_budget(width, height, data.len(), png_work(width, height, channels, sixteen, interlaced, data.len()), out)?;
-        let mut pixels = alloc_out(out)?;
-        png.decode_into(&mut pixels).map_err(|_| CoverError::Bad)?;
-        return luma(width, height, pixels, channels);
+}
+
+fn options() -> DecoderOptions {
+    DecoderOptions::default().set_max_width(MAX_SIDE).set_max_height(MAX_SIDE)
+}
+
+/// A decoder on the heap: it holds its tables, over 10 KB. Not inlined, so the
+/// copy on the stack is gone before the decoder runs.
+#[inline(never)]
+fn jpeg_decoder(data: &[u8]) -> Box<zune_jpeg::JpegDecoder<ZCursor<&[u8]>>> {
+    Box::new(zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options().jpeg_set_out_colorspace(ColorSpace::Luma)))
+}
+
+/// As `jpeg_decoder`.
+#[inline(never)]
+fn png_decoder(data: &[u8]) -> Box<zune_png::PngDecoder<ZCursor<&[u8]>>> {
+    let options = options().png_set_strip_to_8bit(true).png_set_add_alpha_channel(false);
+    Box::new(zune_png::PngDecoder::new_with_options(ZCursor::new(data), options))
+}
+
+/// Not inlined, as `read_source` says.
+#[inline(never)]
+fn decode_jpeg(data: &[u8], largest: (u16, u16)) -> Result<Luma, CoverError> {
+    let mut jpeg = jpeg_decoder(data);
+    jpeg.decode_headers().map_err(|_| CoverError::Bad)?;
+    let info = jpeg.info().ok_or(CoverError::Bad)?;
+    let (width, height) = (usize::from(info.width), usize::from(info.height));
+    let out = jpeg.output_buffer_size().ok_or(CoverError::Bad)?;
+    let components = usize::from(info.components);
+    // A sequential JPEG whose first scan lacks some components is
+    // decoded like a progressive one (zune-jpeg 0.5.15 mcu.rs:173-185).
+    let whole_frame = info.sof.is_progressive() || first_scan_components(data).is_none_or(|n| n != components);
+    if let Err(e) = check_budget(width, height, data.len(), jpeg_work(width, height, components, whole_frame), out) {
+        return if info.sof.is_progressive() { first_pass(data, largest) } else { Err(e) };
     }
-    Err(CoverError::Bad)
+    let mut pixels = alloc_out(out)?;
+    jpeg.decode_into(&mut pixels).map_err(|_| CoverError::Bad)?;
+    luma(width, height, pixels, 1)
+}
+
+/// Not inlined, as `read_source` says.
+#[inline(never)]
+fn decode_png(data: &[u8]) -> Result<Luma, CoverError> {
+    let mut png = png_decoder(data);
+    png.decode_headers().map_err(|_| CoverError::Bad)?;
+    let (width, height) = png.dimensions().ok_or(CoverError::Bad)?;
+    let channels = png.colorspace().ok_or(CoverError::Bad)?.num_components();
+    let sixteen = png.depth() == Some(zune_core::bit_depth::BitDepth::Sixteen);
+    let interlaced = png.info().is_some_and(|i| i.interlace_method == zune_png::InterlaceMethod::Adam7);
+    let out = png.output_buffer_size().ok_or(CoverError::Bad)?;
+    check_budget(width, height, data.len(), png_work(width, height, channels, sixteen, interlaced, data.len()), out)?;
+    let mut pixels = alloc_out(out)?;
+    png.decode_into(&mut pixels).map_err(|_| CoverError::Bad)?;
+    luma(width, height, pixels, channels)
 }
 
 /// How many components the first scan of a JPEG holds (the SOS segment's
@@ -533,6 +561,11 @@ fn make_boxes(storage: &mut impl Storage, source: &str, hash: u64, boxes: &[(u16
 }
 
 /// The compressed picture of `source`, refusing one over `MAX_SOURCE_BYTES`.
+///
+/// Never inlined, nor is `decode`: the compiler merged the unzipper's and both
+/// picture decoders' buffers into one 29.6 KB frame in `make_boxes`, under
+/// which the PNG decoder needs 36 KB more. The firmware's stack has about 62 KB.
+#[inline(never)]
 fn read_source(storage: &mut impl Storage, source: &str) -> Result<Vec<u8>, CoverError> {
     if is_image(source) {
         if storage.size(source)? > MAX_SOURCE_BYTES {
