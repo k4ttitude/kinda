@@ -2900,7 +2900,9 @@ pub(super) mod tests {
         let (before, pages) = (ui.reader().unwrap().position(), ui.reader().unwrap().page_in_chapter().1);
         tap(&mut ui, 342, 600); // menu
         ui.act(Action::Open(Screen::typography(0)));
-        ui.act(Action::Choose(Stepped::LetterSpacing));
+        rendered(&mut ui);
+        tap(&mut ui, 300, panel_row(3)); // under Line spacing
+        assert_eq!(ui.screen(), Screen::Typography { page: 0, chosen: Some(Stepped::LetterSpacing) });
         rendered(&mut ui);
         ui.act(Action::Step(Stepped::LetterSpacing, -1));
         assert_eq!((ui.settings.letter_spacing, rendered(&mut ui)), (0, None), "nothing below 0");
@@ -3012,10 +3014,10 @@ pub(super) mod tests {
         ui.act(Action::Open(Screen::typography(0)));
         // The last three rows: Text weight, Anti-aliasing, Text darkness.
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(5));
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(4));
+        tap(&mut ui, 200, panel_row(5));
         assert!(!ui.render.antialias, "the toggle's whole row takes the tap");
         // Off: the darkness row is gone with its - and +, and a tap where it
         // was does nothing.
@@ -3023,24 +3025,24 @@ pub(super) mod tests {
         assert_eq!(ui.screen(), none);
         rendered(&mut ui);
         for x in [200, MINUS_X, PLUS_X] {
-            tap(&mut ui, x, panel_row(5));
+            tap(&mut ui, x, panel_row(6));
             assert_eq!((ui.screen(), ui.render.darkness), (none, Render::default().darkness));
         }
         // Back on, with a second tap queued before the redraw, where the
         // darkness row is about to appear: the panel hasn't shown that row,
         // so the tap is dropped. After the redraw the row takes taps.
-        tap(&mut ui, 200, panel_row(4));
-        assert!(ui.render.antialias);
         tap(&mut ui, 200, panel_row(5));
+        assert!(ui.render.antialias);
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), none, "a tap on a row not yet drawn");
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(5));
+        tap(&mut ui, 200, panel_row(6));
         assert_eq!(ui.screen(), style(Stepped::Darkness));
         rendered(&mut ui);
-        tap(&mut ui, 200, panel_row(3));
+        tap(&mut ui, 200, panel_row(4));
         assert_eq!(ui.screen(), style(Stepped::Weight));
         rendered(&mut ui);
-        tap(&mut ui, PLUS_X, panel_row(3));
+        tap(&mut ui, PLUS_X, panel_row(4));
         assert_eq!(ui.render.weight16, 4);
         ui.act(Action::Open(Screen::typography(1)));
         // Alignment leads the Layout tab: its Left button, then the rows.
@@ -3205,7 +3207,7 @@ pub(super) mod tests {
     #[test]
     fn holding_plus_stops_at_the_limit() {
         // Text weight goes to +2 px in steps of a quarter, on a gray update.
-        let mut ui = holding_plus(0, 3, Stepped::Weight);
+        let mut ui = holding_plus(0, 4, Stepped::Weight);
         let mut ms = 1000;
         while rendered(&mut ui).is_some() {
             ms += REPEAT_MS;
@@ -3273,7 +3275,7 @@ pub(super) mod tests {
         rendered(&mut ui);
         ui.act(Action::SetAntiAlias(true));
         ui.act(Action::Choose(Stepped::Darkness));
-        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(5))));
+        ui.handle(Event::LongPress(Point::new(PLUS_X, panel_row(6))));
         assert_eq!(ui.render.darkness, Render::default().darkness);
     }
 

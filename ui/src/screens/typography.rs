@@ -27,7 +27,7 @@ use crate::{
 pub const PAGES: u8 = s::TYPOGRAPHY_TABS.len() as u8;
 
 /// Height of the panel's preview box (`.preview.short`): four lines of
-/// sample text at the default size. The Layout tab's seven rows then end
+/// sample text at the default size. Seven rows, the most on a tab, then end
 /// 48 px above the tabs. The same on every tab, so the box keeps its height.
 const PANEL_PREVIEW: u32 = 228;
 
@@ -48,6 +48,7 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
             number(frame, Stepped::Size, true);
             // Line spacing stays here, not under Layout: it's the one I change often.
             number(frame, Stepped::LineSpacing, true);
+            number(frame, Stepped::LetterSpacing, true);
             number(frame, Stepped::Weight, true);
             // Darkness only shows in gray edges, so its row is there only
             // while anti-aliasing is on; off, the toggle ends the tab.
@@ -79,8 +80,7 @@ pub fn panel<D: DrawTarget<Color = Gray4>>(frame: &mut Frame<'_, D>, engine: Opt
             frame.row(&Row::link(s::RULED_LINES, open(Screen::RuledLines)), true);
             let hintings = [Hinting::Off, Hinting::Light, Hinting::Full];
             let on = hintings.iter().position(|&h| h == render.hinting).unwrap_or(0);
-            frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), true);
-            number(frame, Stepped::LetterSpacing, false);
+            frame.choice(s::HINTING, &s::HINTINGS, on, &hintings.map(Action::SetHinting), false);
         }
     }
 }
@@ -402,10 +402,10 @@ mod tests {
     #[test]
     fn the_style_tab_ends_with_anti_aliasing_and_darkness() {
         let on = page_taps(0, LABELS, true);
-        let above = [open(Screen::Fonts { page: 0 }), step(Stepped::Size), step(Stepped::LineSpacing), step(Stepped::Weight)];
+        let above = [open(Screen::Fonts { page: 0 }), step(Stepped::Size), step(Stepped::LineSpacing), step(Stepped::LetterSpacing), step(Stepped::Weight)];
         assert_eq!(actions(&on), [&above[..], &[Action::SetAntiAlias(false), step(Stepped::Darkness)]].concat());
         assert!(stacked(&on), "{on:?}");
-        assert!(on[5].1.end <= TABS_TOP);
+        assert!(on[6].1.end <= TABS_TOP);
         // Off: the toggle is the last row, in the same place, and nothing
         // under it takes a tap.
         let off = page_taps(0, LABELS, false);
@@ -415,15 +415,15 @@ mod tests {
         for (antialias, taps) in [(true, &on), (false, &off)] {
             let at_switch = page_taps(0, switch, antialias);
             let toggle = at_switch.iter().find(|(action, _)| *action == Action::SetAntiAlias(!antialias));
-            assert_eq!(toggle.map(|(_, rows)| rows), Some(&taps[4].1), "anti-aliasing {antialias}");
+            assert_eq!(toggle.map(|(_, rows)| rows), Some(&taps[5].1), "anti-aliasing {antialias}");
         }
-        assert_eq!(off[..5].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>(), on[..5].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>());
+        assert_eq!(off[..6].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>(), on[..6].iter().map(|(_, rows)| rows.clone()).collect::<alloc::vec::Vec<_>>());
     }
 
     #[test]
     fn a_chosen_row_has_minus_and_plus_and_the_others_stay() {
         let layout = [Stepped::ParagraphSpacing, Stepped::Indent].into_iter().chain(Side::ALL.map(Stepped::Margin));
-        let style = [Stepped::Size, Stepped::LineSpacing, Stepped::Weight, Stepped::Darkness];
+        let style = [Stepped::Size, Stepped::LineSpacing, Stepped::LetterSpacing, Stepped::Weight, Stepped::Darkness];
         for (page, which) in layout.map(|w| (1, w)).chain(style.map(|w| (0, w))) {
             let by = spec(which).by;
             // The + is 88 px wide and ends 8 px from the safe area's edge,

@@ -543,7 +543,7 @@ TYPOGRAPHY_TABS = ["Style", "Layout", "Features"]
 def typography():
     return screen(strip(), header("Typography"), preview(SAMPLE, "short"),
                   rows(row("Font", value="Literata"), step_row("Size", "32 px", on=True), step_row("Line spacing", "1.5"),
-                       step_row("Text weight", "0 px"), setting("Anti-aliasing", toggle(True)),
+                       step_row("Letter spacing", "0 px"), step_row("Text weight", "0 px"), setting("Anti-aliasing", toggle(True)),
                        step_row("Text darkness", "50%")),
                   bottom_tabs(TYPOGRAPHY_TABS, "Style"))
 
