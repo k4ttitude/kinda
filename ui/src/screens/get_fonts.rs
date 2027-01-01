@@ -177,6 +177,13 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_server_isnt_taken_for_another_file() {
+        for (status, text) in [(429, s::FONT_BUSY), (500, s::FONT_BUSY), (503, s::FONT_BUSY), (404, s::FONT_CHANGED), (302, s::FONT_CHANGED)] {
+            assert_eq!(reason(Failure::Font(FontError::Status(status))), text, "{status}");
+        }
+    }
+
+    #[test]
     fn sizes_and_reasons_fit_their_lines() {
         assert_eq!((megabytes(600_148).as_str(), megabytes(2_995_620).as_str()), ("0.6 MB", "2.9 MB"));
         use ConnectError as C;

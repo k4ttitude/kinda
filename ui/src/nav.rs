@@ -635,8 +635,8 @@ pub struct Ui<S: Storage> {
     drawn: Option<Covered>,
     /// When the overlay goes by itself, on the `tick` clock.
     overlay_until: Option<u64>,
-    /// The last draw had an overlay up.
-    overlay_drawn: bool,
+    /// What the last draw had up.
+    overlay_drawn: Option<Overlay>,
     /// Milliseconds since start, from the last `tick`.
     clock_ms: u64,
     /// When the last input came, on the `tick` clock: auto-sleep counts from it.
@@ -880,7 +880,7 @@ impl<S: Storage> Ui<S> {
             page_kept: false,
             drawn: None,
             overlay_until: None,
-            overlay_drawn: false,
+            overlay_drawn: None,
             clock_ms: 0,
             input_ms: 0,
             sleep_wanted: false,
@@ -2360,7 +2360,7 @@ impl<S: Storage> Ui<S> {
             self.wait_for_restyle();
         }
         let Some(refresh) = self.dirty.take() else { return Ok(None) };
-        self.overlay_drawn = self.overlay.is_some();
+        self.overlay_drawn = self.overlay;
         self.transfer_drawn();
         if let Some(note) = self.loading() {
             let drawn = self.render_loading(target, note);

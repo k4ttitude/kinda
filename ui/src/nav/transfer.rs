@@ -336,7 +336,9 @@ mod tests {
         rendered(&mut ui);
         let Some(Job::Serve { networks }) = ui.take_net_job() else { panic!("a server") };
         assert_eq!(networks.len(), 1);
+        assert!(ui.holds_draws(), "joining: there's no address to show yet");
         ui.serving(URL.into());
+        assert!(!ui.holds_draws(), "the address is shown");
         assert_eq!((rendered(&mut ui), ui.screen()), (Some(Refresh::Screen), Screen::Net(Page::Transfer)));
         ui
     }
@@ -523,6 +525,17 @@ mod tests {
         // Not drawn yet: inputs go to what the user sees.
         let mut ui = running(MemStorage::default());
         ui.upload_begin("a.epub", 9).unwrap();
+        low(&mut ui);
+        ui.handle(Event::Key(Key::Home));
+        assert!(shown(&ui) && ui.net_stopping());
+        // Nor if something else was up at the last draw.
+        let mut ui = running(MemStorage::default());
+        ui.set_battery(Some(Battery { percent: 50, charging: false }));
+        ui.set_battery(Some(Battery { percent: 50, charging: true }));
+        rendered(&mut ui);
+        assert!(matches!(ui.overlay(), Some(Overlay::Charging(_))));
+        ui.upload_begin("a.epub", 9).unwrap();
+        ui.tick(600_000);
         low(&mut ui);
         ui.handle(Event::Key(Key::Home));
         assert!(shown(&ui) && ui.net_stopping());

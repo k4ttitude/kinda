@@ -1746,6 +1746,7 @@ fn take_reading<S: Storage>(ui: &mut Ui<S>, links: &Links, reading: Option<gauge
     if reading.is_some_and(|r| r.critical()) {
         log::warn!("battery critical: {reading:?}");
         *critical = true;
+        ui.battery_critical();
         links.power.signal(());
     }
 }

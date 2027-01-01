@@ -215,6 +215,8 @@ pub struct Net {
     pub(super) transfer: Transfer,
     /// The family that didn't come the last time, and why.
     pub(super) font_failed: Option<(u8, Failure)>,
+    /// See `Ui::battery_critical`.
+    pub(super) in_a_hurry: bool,
     online: Option<Online>,
     failed: Option<Failed>,
     clock_note: ClockNote,
@@ -463,7 +465,7 @@ impl<S: Storage> Ui<S> {
     pub(super) fn handle_net_busy(&mut self, event: Event) {
         // File transfer draws while it runs, so the dialog may be up. Not
         // drawn yet, it doesn't count: the user sees what's under it.
-        if self.overlay_drawn && matches!(self.overlay, Some(Overlay::LowBattery(_))) {
+        if let (Some(Overlay::LowBattery(_)), Some(Overlay::LowBattery(_))) = (self.overlay_drawn, self.overlay) {
             self.handle_event(event);
             return self.answer_now();
         }

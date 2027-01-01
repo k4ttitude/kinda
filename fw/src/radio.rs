@@ -57,14 +57,16 @@ use kinda_ui::net::{Access, Done, Failure, Job, Lock, Network, Online, Ssid, net
 const HEAP_BYTES: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE - crate::sd::BOUNCE_BYTES - ALIGNING;
 /// Lost at most to the bounce buffer's 64-byte alignment.
 const ALIGNING: usize = 64;
-/// The radio doesn't start with less: what looking for networks took at most,
-/// 32,792 bytes (device, 2027-01-01), and a little more. A stack for one of
-/// the driver's threads that doesn't fit is a panic, not an error.
+/// The radio doesn't start with less: what looking for networks took in the
+/// lowest sample, 32,792 bytes (device, 2027-01-01), and a little more. A stack
+/// for one of the driver's threads that doesn't fit is a panic, not an error.
+/// The first start needs `HEAP_KEPT` on top.
 const HEAP_NEEDED: usize = 33 << 10;
 /// What the driver keeps from its first start on, until Kinda restarts: its
 /// timer task, whose 8 KB stack is never given back ("the timer queue cannot
 /// be stopped", `esp-radio-rtos-driver/src/timer.rs`). 8,648 bytes on the
-/// device, no more after six starts.
+/// device, and no more after six looks for networks. Joining one hasn't been
+/// measured.
 const HEAP_KEPT: usize = 8704;
 // Or the radio would start only once.
 const _: () = assert!(HEAP_BYTES - HEAP_KEPT >= HEAP_NEEDED);
@@ -127,8 +129,8 @@ pub fn add_heap() {
 /// time. The 6 fixed ones are 10 KB. The 8 + 8 others, 26 KB, come and go with
 /// the frames, and don't all fit at once: looking for networks left 7,624
 /// bytes at its lowest (device, 2027-01-01). A frame to send that finds no
-/// room is dropped with a warning (`send_data_locked` in esp-radio), and TCP
-/// sends it again. How the closed part of the driver takes it when receiving
+/// room waits for some, and Kinda sends no other meanwhile (`tx_retry` in
+/// esp-radio). How the closed part of the driver takes it when receiving
 /// isn't known, nor how much is left with a network joined.
 fn buffers() -> ControllerConfig {
     ControllerConfig::default()
@@ -141,11 +143,13 @@ fn buffers() -> ControllerConfig {
 
 pub struct Radio {
     wifi: WIFI<'static>,
+    /// A start was tried, so the driver may have what it keeps.
+    started: bool,
 }
 
 impl Radio {
     pub fn new(wifi: WIFI<'static>) -> Self {
-        Self { wifi }
+        Self { wifi, started: false }
     }
 
     /// Does `job`, from the radio's start to its end. Every wait in it has a
@@ -183,7 +187,7 @@ impl Radio {
     /// update runs, and an input made meanwhile is only read late.
     fn on(&mut self) -> Result<WifiController<'_>, Failure> {
         let free = esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into());
-        if free < HEAP_NEEDED {
+        if free < if self.started { HEAP_NEEDED } else { HEAP_NEEDED + HEAP_KEPT } {
             log::error!("wifi: only {free} bytes of the radio's heap are free");
             return Err(Failure::Radio);
         }
@@ -192,6 +196,8 @@ impl Radio {
             log::warn!("wifi: the driver kept more than its timer task: {free} bytes of its heap are free");
         }
         let started = Instant::now();
+        // Before the start: one that fails halfway may leave the timer task too.
+        self.started = true;
         let mut radio = WifiController::new(self.wifi.reborrow(), buffers()).map_err(radio_error)?;
         // Without these two it may still work.
         if let Err(e) = radio.set_max_tx_power(TX_POWER) {

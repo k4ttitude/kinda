@@ -101,6 +101,12 @@ impl<S: Storage> Ui<S> {
         matches!(self.net.last_ask(), Some(Ask::Font(_)))
     }
 
+    /// The battery is nearly empty: the device goes off as soon as what it has
+    /// to save is saved. Nothing that can wait holds that up.
+    pub fn battery_critical(&mut self) {
+        self.net.in_a_hurry = true;
+    }
+
     /// A font job is over: `why` it failed, if it did. What came before that
     /// stays, and another try gets the rest.
     pub(super) fn font_done(&mut self, why: Option<Failure>) {
@@ -110,7 +116,7 @@ impl<S: Storage> Ui<S> {
         self.net.forget_ask();
         // Not on the way to sleep: it reads from every font file. The next
         // opening lists them.
-        if !self.sleep_wanted {
+        if !self.sleep_wanted && !self.net.in_a_hurry {
             self.list_fonts();
         }
     }
@@ -185,6 +191,30 @@ mod tests {
         assert_eq!((missing(&mut ui), ui.net.font_failed), ([false, true, true, true], None));
         ui.net_done(Done::Stopped);
         assert_eq!((ui.screen(), ui.net.font_failed), (Screen::Net(Page::Fonts { get: true, page: 0 }), None));
+    }
+
+    /// A card that gave an error lists no fonts: what's there isn't got again.
+    #[test]
+    fn the_fonts_are_listed_afresh_before_any_is_got() {
+        let mut ui = opened(true);
+        let inter: &[u8] = include_bytes!("../../fonts/Inter-Regular.ttf");
+        ui.storage.files.insert(format!("{FONT_DIR}/Inter.ttf"), inter.to_vec());
+        ui.families.clear();
+        press(&mut ui, Action::Net(Do::GetFont(0)));
+        assert!(ui.families.iter().any(|f| f.name == "Inter"));
+    }
+
+    #[test]
+    fn the_way_to_sleep_lists_no_fonts() {
+        for critical in [false, true] {
+            let mut ui = opened(true);
+            press(&mut ui, Action::Net(Do::GetFont(0)));
+            missing(&mut ui);
+            ui.families.clear();
+            if critical { ui.battery_critical() } else { ui.handle(Event::KeyHold(Key::Power)) }
+            ui.net_done(Done::Stopped);
+            assert!(ui.families.is_empty(), "{critical}");
+        }
     }
 
     /// The screen shows nothing of it, so all else can wait.

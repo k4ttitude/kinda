@@ -62,9 +62,9 @@ impl Trust {
             .map_err(|_| ConnectError::Secure)?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        // A sync makes two connections at most, and a font four. A handshake
-        // computes for some 0.2 s (see `Tls::advance`), so resuming would save
-        // little of the time a font takes.
+        // A sync makes two connections at most, and a font four. Whether a
+        // full handshake each time costs enough to resume them isn't known:
+        // see `Tls::advance` for what was measured.
         config.resumption = Resumption::disabled();
         Ok(Self(Arc::new(config)))
     }
@@ -151,13 +151,14 @@ impl<S: Read + Write> Tls<S> {
     /// session waits for something. Takes `text` and sends it encrypted once
     /// the session can.
     ///
-    /// A step of the handshake computes without a pause. On the device
-    /// (2027-01-01) the key exchange takes 15 ms with X25519, which is offered
-    /// first, 24 with P-256 and 131 with P-384. Checking one P-256 signature
-    /// takes 49 ms, and a server's certificates have two or three, all in one
-    /// step. So that's some 150 ms, worked out, and longer with P-384. No
-    /// panel update runs meanwhile, but inputs wait, so they get their turn
-    /// between the steps.
+    /// A step of the handshake computes without a pause. The longest checks
+    /// all of a server's signatures, two or three. On the device (2027-01-01)
+    /// one takes 49 ms with P-256. The default sync server has three with
+    /// P-384 (2027-01-01), which wasn't measured: from the key exchange's
+    /// times, 24 ms with P-256 and 131 with P-384, it may be 270 ms each, so
+    /// 0.8 s in all. The fonts' server has RSA, not measured either. No panel
+    /// update runs meanwhile, but inputs wait, so they get their turn between
+    /// the steps.
     async fn advance(&mut self, text: &mut Option<&[u8]>) -> Result<Advanced, Failed> {
         loop {
             if self.session.is_handshaking() {

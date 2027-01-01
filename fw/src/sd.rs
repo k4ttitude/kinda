@@ -28,7 +28,8 @@ pub const BLOCK: usize = 512;
 /// the 64 KiB the bootloader leaves. It was 32 KiB among the other statics
 /// until Wi-Fi, whose own statics take 34 KiB, would have left the main stack
 /// half its size. 16 MB then read in 1,926 ms instead of 1,778, 8% slower
-/// (device, 2027-01-01). Opening a book reads for about 10 ms, so that's 1 ms.
+/// (device, 2027-01-01). Opening a book spent
+/// 9.5 of 1,440 ms reading, so that's under 1 ms.
 pub const BOUNCE_BLOCKS: usize = 32;
 /// The bounce buffer's size.
 pub const BOUNCE_BYTES: usize = BOUNCE_BLOCKS * BLOCK;
