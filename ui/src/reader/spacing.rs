@@ -25,7 +25,8 @@ pub const LETTER_SPACINGS: core::ops::RangeInclusive<u8> = 0..=6;
 fn joins(c: char) -> bool {
     matches!(
         u32::from(c),
-        0x600..=0x7FF // Arabic, Syriac, its supplements, Thaana, N'Ko
+        0x600..=0x77F // Arabic, Syriac, Arabic supplement; Thaana after it doesn't join
+        | 0x7C0..=0x7FF // N'Ko
         | 0x840..=0x8FF // Mandaic, Syriac and Arabic extensions
         | 0x1800..=0x18AF // Mongolian
         | 0xA840..=0xA87F // Phags-pa
@@ -205,6 +206,8 @@ mod tests {
         let glyphs: Vec<Glyph> = text.char_indices().map(|(at, _)| Glyph { id: 5, advance16: 100, cluster: at as u32, x_offset16: 0, y_offset16: 0, family: 0 }).collect();
         let after: Vec<i32> = (0..glyphs.len()).map(|i| after16(text, &glyphs, i, text.len() as u32, 3)).collect();
         assert_eq!(after, [0, 0, 0, 0, 48, 48, 48]);
+        // Thaana sits between joined scripts, but its letters stand alone.
+        assert_eq!(['\u{77F}', '\u{780}', '\u{7BF}', '\u{7C0}'].map(joins), [true, false, false, true]);
     }
 
     #[test]
