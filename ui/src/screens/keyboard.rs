@@ -179,7 +179,7 @@ mod tests {
 
     fn hit(layer: Layer, at: Point) -> Option<Action> {
         let mut frame = Frame::hit_test(at);
-        keyboard(&mut frame, layer, "Join");
+        keyboard(&mut frame, layer, "Connect");
         frame.hit()
     }
 
@@ -218,7 +218,7 @@ mod tests {
         for (typed, eye) in [("", None), ("https://a-very-long-name.for-a-sync-server.example.com:7200/and/a/path", None), (&"W".repeat(63), Some(Typed::Hidden))] {
             let mut frame = Frame::draw(&mut target);
             field(&mut frame, "Password", typed, eye, s::PASSWORD_KEPT);
-            keyboard(&mut frame, Layer::Lower, "Join");
+            keyboard(&mut frame, Layer::Lower, "Connect");
             assert!(frame.rest().size.height > 0);
         }
     }

@@ -131,7 +131,7 @@ pub enum Failed {
     /// The clock stays as it was.
     Clock(ClockError),
     Unsupported,
-    /// A sync, without a network to do it over.
+    /// No saved network to do it over.
     NoNetwork,
     /// Without a book open.
     NoBook,
@@ -460,7 +460,7 @@ impl<S: Storage> Ui<S> {
                     self.net_failed(Failed::Clock(why));
                 }
             }
-            Done::Synced(synced) => self.synced(synced),
+            Done::Synced { synced, utc } => self.synced(synced, utc),
             Done::Failed(Failure::Password) if matches!(self.net.last, Some(Ask::Job(Job::Join(_)))) => {
                 // Type it again, also where a saved one is out of date.
                 self.net.clear_typed();
@@ -1164,20 +1164,25 @@ pub(super) mod tests {
         let mut ui = joined("home", "password1");
         let before = ui.now();
         update_clock(&mut ui, None);
+        assert_eq!((ui.now(), ui.take_clock_request()), (before, None));
         assert_eq!(ui.net.failed(), Some(Failed::Clock(ClockError::NoAnswer)));
         rendered(&mut ui);
         press(&mut ui, Action::Net(Do::Again));
         assert!(matches!(taken(&mut ui), Job::Time { .. }));
         ui.net_done(Done::Failed(Failure::OutOfReach));
         assert_eq!(ui.net.failed(), Some(Failed::Job(Failure::OutOfReach)));
+        // Never set: it says so at once, not after connecting.
         ui.set_time(None);
-        update_clock(&mut ui, Some(UTC));
-        assert_eq!((ui.net.failed(), ui.take_clock_request()), (Some(Failed::Clock(ClockError::NotSet)), None));
+        ui.handle(Event::Key(Button::Home));
+        ui.act(Action::Open(Screen::DateTime));
+        press(&mut ui, Action::Net(Do::Time));
+        rendered(&mut ui);
+        assert_eq!((ui.take_net_job(), ui.net.failed()), (None, Some(Failed::Clock(ClockError::NotSet))));
         ui.act(Action::Back);
         assert_eq!(ui.screen(), Screen::DateTime, "to set it by hand");
-        assert!(before.is_some());
         // Without a saved network there's nothing to ask over.
         let mut ui = Ui::new(MemStorage::default());
+        ui.set_time(before);
         ui.act(Action::Open(Screen::DateTime));
         press(&mut ui, Action::Net(Do::Time));
         rendered(&mut ui);

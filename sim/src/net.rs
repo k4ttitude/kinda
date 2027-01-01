@@ -55,7 +55,7 @@ pub fn run(job: &Job, utc: Option<u64>) -> Done {
         Job::Join(_) => Done::Joined(Online { address: [192, 168, 1, 23] }),
         Job::Time { .. } => Done::Time(utc),
         Job::Sync { account, task, .. } => match block_on(kosync::run(&mut Host { utc }, account, task)) {
-            Ok(synced) => Done::Synced(synced),
+            Ok(synced) => Done::Synced { synced, utc },
             Err(e) => Done::Failed(Failure::Sync(e)),
         },
         // `serve` and `fonts` do these.

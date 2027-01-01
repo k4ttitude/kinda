@@ -52,7 +52,7 @@ use crate::{
     view::{CONTENT_WIDTH, Frame, LEFT, Row},
 };
 
-/// What screens show besides placeholders: the open book, the library and
+/// What screens show: the open book, the library and
 /// home's books.
 pub struct Ctx<'a> {
     pub reader: Option<&'a Reader>,

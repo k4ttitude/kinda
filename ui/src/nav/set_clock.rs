@@ -1,5 +1,5 @@
 //! The "Date and time" screen's side of the clock. The UI can't reach the
-//! RTC: "Set" leaves a request, the firmware (or the sim) takes it before
+//! RTC: "Set", or the time from "Update over Wi-Fi", leaves a request, the firmware (or the sim) takes it before
 //! the next draw, writes the time and says whether that worked. Only then
 //! does the UI take the time over.
 
@@ -31,7 +31,7 @@ pub(super) enum Request {
 const SYNC_SLACK_S: u64 = 1;
 
 impl<S: Storage> Ui<S> {
-    /// The time the user just set, once. Write it to the RTC, then call
+    /// The time the user just set or had updated, once. Write it to the RTC, then call
     /// `clock_written`, before the next `render`.
     #[must_use]
     pub fn take_clock_request(&mut self) -> Option<Timestamp> {

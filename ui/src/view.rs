@@ -200,7 +200,7 @@ pub struct Frame<'t, D: DrawTarget<Color = Gray4>> {
     battery: Option<Battery>,
     /// The time the strip shows, `None` while the clock is unset.
     clock: Option<DateTime>,
-    /// Whether the Wi-Fi radio is on, for the strip.
+    /// Whether the strip has a Wi-Fi icon: Kinda is on a network.
     wifi: bool,
 }
 
@@ -233,7 +233,7 @@ impl<'t, D: DrawTarget<Color = Gray4>> Frame<'t, D> {
         self
     }
 
-    /// Sets whether the strip shows Wi-Fi as on.
+    /// Sets whether the strip has a Wi-Fi icon.
     pub fn with_wifi(mut self, on: bool) -> Self {
         self.wifi = on;
         self

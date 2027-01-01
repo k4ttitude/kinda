@@ -237,9 +237,9 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            let mut dialer = Dialer::with_time(stack, utc).await;
+            let (mut dialer, asked) = Dialer::with_time(stack, utc).await;
             let synced = with_timeout(SYNC_LIMIT, kosync::run(&mut dialer, account, task)).await.map_err(|_| Failure::TimedOut)?.map_err(Failure::Sync)?;
-            Ok(Done::Synced(synced))
+            Ok(Done::Synced { synced, utc: asked })
         })
         .await
     }
@@ -253,7 +253,7 @@ impl Radio {
         let mut radio = self.on()?;
         connect_any(&mut radio, networks).await?;
         online(&radio, async |stack, _| {
-            let mut dialer = Dialer::with_time(stack, utc).await;
+            let (mut dialer, _) = Dialer::with_time(stack, utc).await;
             net_fonts::download(&mut dialer, files.clone(), &mut ToCard(desk)).await.map_err(Failure::Font)?;
             Ok(Done::Fonts)
         })
@@ -523,9 +523,9 @@ impl<'s> Dialer<'s> {
     }
 
     /// One that knows the time, as certificates are checked against it: what
-    /// a time server says. Kinda's own clock stays as it is. `utc` is Kinda's own, if it has any: it
+    /// a time server says, which comes back too. `utc` is Kinda's own, if it has any: it
     /// may be wrong, but it's the best there is when no server answers.
-    async fn with_time(stack: Stack<'s>, utc: Option<u64>) -> Self {
+    async fn with_time(stack: Stack<'s>, utc: Option<u64>) -> (Self, Option<u64>) {
         let asked = network_time(stack).await.filter(|&asked| {
             let likely = sntp::is_likely(asked, utc);
             if !likely {
@@ -533,7 +533,7 @@ impl<'s> Dialer<'s> {
             }
             likely
         });
-        Self::new(stack, asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S)))
+        (Self::new(stack, asked.or(utc.filter(|&utc| utc >= sntp::EARLIEST_UNIX_S))), asked)
     }
 
     async fn address(&self, host: &str) -> Result<IpAddress, ConnectError> {

@@ -156,7 +156,8 @@ fn reason(why: Failure) -> &'static str {
         Failure::Font(FontError::Http(_)) => s::FONT_DROPPED,
         // Too many downloads from this address, or trouble of its own.
         Failure::Font(FontError::Status(429 | 500..)) => s::FONT_BUSY,
-        Failure::Font(FontError::Status(_) | FontError::Changed) => s::FONT_CHANGED,
+        Failure::Font(FontError::Status(_)) => s::FONT_MISSING,
+        Failure::Font(FontError::Changed) => s::FONT_CHANGED,
         Failure::Font(FontError::Card) => s::FONT_CARD,
         Failure::Radio | Failure::Sync(_) | Failure::Idle | Failure::Guessed => s::FONT_RADIO,
         Failure::TimedOut => s::FONT_TIMED_OUT,
@@ -179,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_busy_server_isnt_taken_for_another_file() {
-        for (status, text) in [(429, s::FONT_BUSY), (500, s::FONT_BUSY), (503, s::FONT_BUSY), (404, s::FONT_CHANGED), (302, s::FONT_CHANGED)] {
+        for (status, text) in [(429, s::FONT_BUSY), (500, s::FONT_BUSY), (503, s::FONT_BUSY), (404, s::FONT_MISSING), (302, s::FONT_MISSING)] {
             assert_eq!(reason(Failure::Font(FontError::Status(status))), text, "{status}");
         }
     }

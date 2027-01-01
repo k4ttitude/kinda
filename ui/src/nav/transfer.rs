@@ -322,7 +322,7 @@ mod tests {
         storage::MemStorage,
     };
 
-    use embedded_graphics::prelude::Point;
+    use embedded_graphics::{pixelcolor::Gray4, prelude::*};
 
     type Ui = super::super::Ui<MemStorage>;
 
@@ -334,13 +334,51 @@ mod tests {
         ui.act(Action::Open(Screen::Settings));
         press(&mut ui, Action::Net(Do::Transfer));
         rendered(&mut ui);
+        assert!(!ui.net_connected(), "not yet");
         let Some(Job::Serve { networks }) = ui.take_net_job() else { panic!("a server") };
         assert_eq!(networks.len(), 1);
+        assert!(!ui.net_connected(), "still joining");
         assert!(ui.holds_draws(), "joining: there's no address to show yet");
         ui.serving(URL.into());
         assert!(!ui.holds_draws(), "the address is shown");
         assert_eq!((rendered(&mut ui), ui.screen()), (Some(Refresh::Screen), Screen::Net(Page::Transfer)));
         ui
+    }
+
+    /// Design note: the strip's icon says "connected", and there's none for
+    /// "off".
+    #[test]
+    fn the_wifi_icon_shows_only_while_connected() {
+        let mut ui = running(MemStorage::default());
+        assert!(ui.net_connected());
+        ui.show(Overlay::LowBattery(5), None);
+        assert!(ui.net_connected(), "under a dialog too");
+        ui.net_done(Done::Stopped);
+        assert!(!ui.net_connected());
+        let ink = |wifi| {
+            let mut drawn = Ink(0);
+            let mut frame = crate::view::Frame::draw(&mut drawn).with_wifi(wifi);
+            frame.strip("12:00");
+            frame.finish().unwrap();
+            drawn.0
+        };
+        assert!(ink(true) > ink(false), "an icon more, not another one");
+    }
+
+    /// Counts the pixels drawn left of the battery icon, right of the middle.
+    struct Ink(u32);
+    impl OriginDimensions for Ink {
+        fn size(&self) -> Size {
+            crate::SCREEN_SIZE
+        }
+    }
+    impl DrawTarget for Ink {
+        type Color = Gray4;
+        type Error = core::convert::Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Gray4>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
+            self.0 += pixels.into_iter().filter(|Pixel(at, color)| (400..590).contains(&at.x) && color.luma() < 8).count() as u32;
+            Ok(())
+        }
     }
 
     fn send(ui: &mut Ui, name: &str, data: &[u8]) -> Result<(), Refusal> {

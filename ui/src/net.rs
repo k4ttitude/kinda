@@ -116,8 +116,10 @@ pub enum Done {
     Joined(Online),
     /// The time in seconds since 1970, UTC, if a time server answered.
     Time(Option<u64>),
-    /// The server did what was asked.
-    Synced(Synced),
+    /// The server did what was asked. `utc` is the time as in `Time`. It
+    /// tells the local time of another device's place, and leaves the clock
+    /// alone.
+    Synced { synced: Synced, utc: Option<u64> },
     /// All files of the font came.
     Fonts,
     Failed(Failure),

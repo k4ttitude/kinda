@@ -224,7 +224,7 @@ fn failure_text(failed: Failed) -> (&'static str, &'static str) {
         Failed::Job(why) => match why {
             Failure::Radio => (s::WIFI_RADIO, s::WIFI_RADIO_BODY),
             Failure::OutOfReach => (s::WIFI_OUT_OF_REACH, s::WIFI_OUT_OF_REACH_BODY),
-            Failure::Password => (s::WIFI_REFUSED, s::WRONG_PASSWORD),
+            Failure::Password => (s::WIFI_REFUSED, s::WIFI_PASSWORD_CHANGED),
             Failure::Refused => (s::WIFI_REFUSED, s::WIFI_REFUSED_BODY),
             Failure::NoAddress => (s::WIFI_NO_ADDRESS, s::WIFI_NO_ADDRESS_BODY),
             Failure::TimedOut => (s::WIFI_TIMED_OUT, s::WIFI_TIMED_OUT_BODY),

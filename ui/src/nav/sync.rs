@@ -7,7 +7,7 @@ use alloc::{boxed::Box, format, string::String};
 
 use super::{
     Action, Refresh, Screen, Ui,
-    net::{Ask, Do, Failed, Page},
+    net::{Ask, ClockError, Do, Failed, Page},
 };
 use crate::{
     net::{self, Account, BadAddress, Change, ConnectError, Failure, Job, Place, Remote, Secret, Server, SyncError, SyncTask, Synced, docid, kosync},
@@ -172,6 +172,8 @@ impl<S: Storage> Ui<S> {
         let networks = self.net.networks().to_vec();
         let (account, task) = match ask {
             Ask::Job(job) => return Ok(job.clone()),
+            // No use connecting first: see `take_network_time`.
+            Ask::Time if self.now().is_none() && self.net.zone_min().is_none() => return Err(Failed::Clock(ClockError::NotSet)),
             Ask::Serve | Ask::Time if networks.is_empty() => return Err(Failed::NoNetwork),
             Ask::Time => return Ok(Job::Time { networks }),
             Ask::Serve => return Ok(Job::Serve { networks }),
@@ -209,7 +211,7 @@ impl<S: Storage> Ui<S> {
     }
 
     /// What the server made of a sync job.
-    pub(super) fn synced(&mut self, synced: Synced) {
+    pub(super) fn synced(&mut self, synced: Synced, utc: Option<u64>) {
         let account = match self.net.last_ask() {
             Some(Ask::Account { account, .. }) => Some(account.clone()),
             Some(Ask::Job(_) | Ask::Time | Ask::Sync { .. } | Ask::Serve | Ask::Font(_)) | None => None,
@@ -224,7 +226,7 @@ impl<S: Storage> Ui<S> {
         self.net.sync.agreed = match synced {
             Synced::Sent => Agreed::Sent,
             Synced::Same => Agreed::Same,
-            Synced::Other(remote) => match self.theirs(remote) {
+            Synced::Other(remote) => match self.theirs(remote, utc) {
                 Some(theirs) => {
                     self.net.sync.theirs = Some(theirs);
                     self.push(Screen::Net(Page::Choose));
@@ -237,7 +239,10 @@ impl<S: Storage> Ui<S> {
     }
 
     /// Where `remote` is in the open book. `None` if that's the page shown.
-    fn theirs(&mut self, remote: Remote) -> Option<Theirs> {
+    fn theirs(&mut self, remote: Remote, utc: Option<u64>) -> Option<Theirs> {
+        // Without a known zone, this clock against the server's time tells it,
+        // for this line only: only "Update over Wi-Fi" keeps one.
+        let zone = self.net.zone_min().or_else(|| net::zone_of(self.now()?.0, utc?));
         let Self { reader, storage, .. } = self;
         let reader = reader.as_ref()?;
         // A card error too: the percentage is all there is then.
@@ -247,7 +252,6 @@ impl<S: Storage> Ui<S> {
         }
         // Fits: it's between 0 and 1.
         let progress = remote.place.percentage as f32;
-        let zone = self.net.zone_min();
         Some(Theirs {
             device: if remote.device.trim().is_empty() { String::from(s::SYNC_OTHER_DEVICE) } else { remote.device },
             spot: Spot { chapter: chapter_at(reader, at, progress), progress },
@@ -400,7 +404,7 @@ mod tests {
         typed(&mut ui, Field::Password, "sen-hong");
         act(&mut ui, Do::SignIn);
         taken(&mut ui);
-        ui.net_done(Done::Synced(Synced::Sent));
+        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
         rendered(&mut ui);
         ui
     }
@@ -408,7 +412,7 @@ mod tests {
     fn synced(ui: &mut Ui, synced: Synced) {
         act(ui, Do::Sync);
         let Job::Sync { task: SyncTask::Sync { .. }, .. } = taken(ui) else { panic!("a sync") };
-        ui.net_done(Done::Synced(synced));
+        ui.net_done(Done::Synced { synced, utc: Some(UTC) });
         rendered(ui);
     }
 
@@ -427,7 +431,7 @@ mod tests {
         let Job::Sync { networks, account, task: SyncTask::SignIn, utc } = taken(&mut ui) else { panic!("signing in") };
         assert_eq!((networks.len(), account.user.as_str(), account.server.secure, utc), (1, "minh", true, Some(UTC + 7 * 3600)));
         assert!(ui.net.account().is_none(), "not before the server said yes");
-        ui.net_done(Done::Synced(Synced::Sent));
+        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
         assert_eq!((ui.screen(), ui.net.account()), (Screen::Net(Page::Sync), Some(&account)));
         assert!(ui.take_clock_request().is_none(), "the clock is left alone");
         // Signed in after a restart, with only the MD5.
@@ -471,7 +475,7 @@ mod tests {
         let at = reader.book().find_pointer(storage, &place.progress).unwrap().expect("found");
         assert!(reader.shows(at));
         let position = reader.position();
-        ui.net_done(Done::Synced(Synced::Sent));
+        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
         assert_eq!((ui.screen(), ui.net.sync().agreed()), (Screen::Net(Page::Agreed), Agreed::Sent));
         assert_eq!(ui.reader().unwrap().position(), position);
     }
@@ -523,7 +527,7 @@ mod tests {
         act(&mut ui, Do::Again);
         let Job::Sync { task: SyncTask::Send { seen, .. }, .. } = taken(&mut ui) else { panic!("sending") };
         assert_eq!(seen.progress, pointer);
-        ui.net_done(Done::Synced(Synced::Sent));
+        ui.net_done(Done::Synced { synced: Synced::Sent, utc: None });
         press(&mut ui, Action::Back);
         assert_eq!((ui.screen(), ui.reader().unwrap().position()), (Screen::Net(Page::Sync), here));
     }

@@ -265,7 +265,7 @@ pub const MINUTE: &str = "Minute";
 pub const MINUS_TEN: &str = "-10";
 pub const PLUS_TEN: &str = "+10";
 pub const SET: &str = "Set";
-pub const SET_CLOCK_NOTE: &str = "The clock changes only when you tap Set or Update over Wi-Fi.";
+pub const SET_CLOCK_NOTE: &str = "Updating over Wi-Fi keeps your time zone. After a trip or a change to summer time, set the hour yourself.";
 pub const CANT_SET_CLOCK: &str = "Can't set the clock";
 pub const CLOCK_FAILED: &str = "Kinda's clock didn't take the new time. Go back and try again.";
 /// From Sunday, as `clock::DateTime::weekday` counts.

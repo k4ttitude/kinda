@@ -1646,7 +1646,7 @@ fn job_ended<S: Storage>(ui: &mut Ui<S>, links: &Links, job: &Job, done: Done, s
         Job::Fonts { .. } => "fonts",
     };
     let end = match &done {
-        Done::Found(_) | Done::Joined(_) | Done::Time(_) | Done::Synced(_) | Done::Fonts => "done",
+        Done::Found(_) | Done::Joined(_) | Done::Time(_) | Done::Synced { .. } | Done::Fonts => "done",
         Done::Failed(_) => "failed",
         Done::Stopped => "stopped",
     };
